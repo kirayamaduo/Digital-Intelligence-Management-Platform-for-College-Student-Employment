@@ -1,0 +1,43 @@
+import { createRouter, createWebHashHistory } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
+
+const routes = [
+  {
+    path: '/login',
+    name: 'Login',
+    component: () => import('../views/auth/Login.vue'),
+    meta: { requiresAuth: false }
+  },
+  {
+    path: '/',
+    component: () => import('../layouts/AdminLayout.vue'),
+    meta: { requiresAuth: true },
+    redirect: '/dashboard',
+    children: [
+      { path: 'dashboard', name: 'Dashboard', component: () => import('../views/dashboard/index.vue') },
+      { path: 'users', name: 'Users', component: () => import('../views/users/index.vue') },
+      { path: 'datacollection', name: 'DataCollection', component: () => import('../views/datacollection/index.vue') },
+      { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
+      { path: 'review', name: 'Review', component: () => import('../views/review/index.vue') },
+      { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
+      { path: 'settings', name: 'Settings', component: () => import('../views/settings/index.vue') },
+      { path: 'cleaning', name: 'Cleaning', component: () => import('../views/cleaning/index.vue') },
+    ]
+  }
+]
+
+const router = createRouter({
+  history: createWebHashHistory(),
+  routes
+})
+
+router.beforeEach((to, from, next) => {
+  const auth = useAuthStore()
+  if (to.meta.requiresAuth && !localStorage.getItem('access_token')) {
+    next('/login')
+  } else {
+    next()
+  }
+})
+
+export default router

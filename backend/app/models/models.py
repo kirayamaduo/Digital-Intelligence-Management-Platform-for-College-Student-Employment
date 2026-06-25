@@ -1,0 +1,257 @@
+"""SQLAlchemy ORM 模型"""
+import enum
+from datetime import datetime, timezone
+from sqlalchemy import (
+    Column, Integer, String, Text, Boolean, Float, DateTime, Date,
+    Enum, JSON, ForeignKey, UniqueConstraint, Index
+)
+from sqlalchemy.orm import relationship
+from ..db.database import Base
+
+
+class UserRole(str, enum.Enum):
+    ADMIN = "admin"
+    USER = "user"
+
+
+class UserStatus(str, enum.Enum):
+    ACTIVE = "active"
+    DISABLED = "disabled"
+    BANNED = "banned"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String(50), unique=True, nullable=False, index=True)
+    email = Column(String(100), unique=True, nullable=False)
+    hashed_password = Column(String(255), nullable=False)
+    nickname = Column(String(50), default="")
+    role = Column(Enum(UserRole), default=UserRole.USER, nullable=False)
+    status = Column(Enum(UserStatus), default=UserStatus.ACTIVE, nullable=False)
+    is_verified = Column(Boolean, default=False)
+
+    # 用户画像-职业偏好
+    major = Column(String(100), default="")
+    target_position = Column(String(100), default="")
+    target_city = Column(String(50), default="")
+    current_stage = Column(String(50), default="")
+
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    last_login_at = Column(DateTime, nullable=True)
+
+    login_logs = relationship("LoginLog", back_populates="user", lazy="selectin")
+
+
+class LoginLog(Base):
+    __tablename__ = "login_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    ip_address = Column(String(45), default="")
+    user_agent = Column(String(255), default="")
+    login_time = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    user = relationship("User", back_populates="login_logs", lazy="joined")
+
+
+# ---------- 数据采集 ----------
+
+class DataSource(Base):
+    """数据源配置"""
+    __tablename__ = "data_sources"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False)
+    url = Column(String(500), nullable=False)
+    scraper_type = Column(String(50), default="static")  # static / api / rss
+    frequency = Column(String(20), default="daily")  # hourly / daily / weekly
+    selector_config = Column(JSON, default=dict)
+    headers = Column(JSON, default=dict)
+    status = Column(String(20), default="active")
+    last_run_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    tasks = relationship("CollectionTask", back_populates="source", lazy="selectin")
+
+
+class CollectionTask(Base):
+    """采集任务记录"""
+    __tablename__ = "collection_tasks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_id = Column(Integer, ForeignKey("data_sources.id"), nullable=False)
+    status = Column(String(20), default="pending")  # pending / running / success / failed
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    records_found = Column(Integer, default=0)
+    records_inserted = Column(Integer, default=0)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    source = relationship("DataSource", back_populates="tasks", lazy="joined")
+
+
+# ---------- 数仓分层 ----------
+
+class OddsCollectedRecord(Base):
+    """ODS层 - 原始采集记录"""
+    __tablename__ = "ods_collected_records"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_id = Column(Integer, ForeignKey("data_sources.id"), nullable=False)
+    task_id = Column(Integer, ForeignKey("collection_tasks.id"), nullable=True)
+    raw_content = Column(Text, nullable=False)
+    url = Column(String(500), default="")
+    etag = Column(String(100), nullable=True)
+    collected_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    processed = Column(Boolean, default=False)
+
+
+class DwdJobPost(Base):
+    """DWD层 - 岗位明细"""
+    __tablename__ = "dwd_job_posts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(200), nullable=False)
+    company = Column(String(200), default="")
+    salary_min = Column(Float, nullable=True)
+    salary_max = Column(Float, nullable=True)
+    city = Column(String(50), default="")
+    district = Column(String(50), default="")
+    education = Column(String(30), default="")
+    experience = Column(String(30), default="")
+    category = Column(String(50), default="")
+    description = Column(Text, default="")
+    source = Column(String(100), default="")
+    source_url = Column(String(500), default="")
+    publish_date = Column(Date, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_job_city", "city"),
+        Index("idx_job_category", "category"),
+        Index("idx_job_publish", "publish_date"),
+    )
+
+
+class DwdCareerArticles(Base):
+    """DWD层 - 政策/资讯"""
+    __tablename__ = "dwd_career_articles"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(300), nullable=False)
+    summary = Column(Text, default="")
+    content = Column(Text, default="")
+    source = Column(String(100), default="")
+    source_url = Column(String(500), default="")
+    publish_date = Column(Date, nullable=True)
+    tags = Column(JSON, default=list)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class DwsSourceDailyStats(Base):
+    """DWS层 - 按天/渠道统计"""
+    __tablename__ = "dws_source_daily_stats"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    stat_date = Column(Date, nullable=False)
+    source_id = Column(Integer, ForeignKey("data_sources.id"), nullable=True)
+    source_name = Column(String(100), default="")
+    success_count = Column(Integer, default=0)
+    fail_count = Column(Integer, default=0)
+    new_records = Column(Integer, default=0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    UniqueConstraint("stat_date", "source_id", name="uq_stat_date_source")
+
+
+class DwsLocationStats(Base):
+    """DWS层 - 地域分布"""
+    __tablename__ = "dws_location_stats"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    stat_date = Column(Date, nullable=False)
+    city = Column(String(50), nullable=False)
+    job_count = Column(Integer, default=0)
+    longitude = Column(Float, nullable=True)
+    latitude = Column(Float, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+# ---------- 数字员工 ----------
+
+class Agent(Base):
+    """数字员工/Agent 配置"""
+    __tablename__ = "agents"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False)
+    role_type = Column(String(50), nullable=False)  # policy_analyst / data_analyst / safety_auditor
+    system_prompt = Column(Text, default="")
+    skills = Column(JSON, default=list)  # ["query_career_data", "analyze_message_safety", ...]
+    model = Column(String(50), default="deepseek-chat")
+    temperature = Column(Float, default=0.7)
+    status = Column(String(20), default="active")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+# ---------- 社交聊天 ----------
+
+class ChatRoom(Base):
+    """聊天室"""
+    __tablename__ = "chat_rooms"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False)
+    description = Column(String(500), default="")
+    room_type = Column(String(20), default="group")  # group / match_group
+    tags = Column(JSON, default=list)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ChatRoomMember(Base):
+    """聊天室成员"""
+    __tablename__ = "chat_room_members"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    room_id = Column(Integer, ForeignKey("chat_rooms.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    joined_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    is_muted = Column(Boolean, default=False)
+
+    UniqueConstraint("room_id", "user_id", name="uq_room_user")
+
+
+class ChatMessage(Base):
+    """聊天消息"""
+    __tablename__ = "chat_messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    room_id = Column(Integer, ForeignKey("chat_rooms.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    Index("idx_chat_room_time", "room_id", "created_at")
+
+
+# ---------- 内容审核 ----------
+
+class ModerationRecord(Base):
+    """审核记录"""
+    __tablename__ = "moderation_records"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    message_id = Column(Integer, ForeignKey("chat_messages.id"), nullable=False)
+    risk_level = Column(String(20), default="normal")  # normal / low / medium / high
+    risk_category = Column(String(50), default="")
+    analysis = Column(Text, default="")
+    reviewed = Column(Boolean, default=False)
+    action_taken = Column(String(50), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    reviewed_at = Column(DateTime, nullable=True)

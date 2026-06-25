@@ -1,0 +1,222 @@
+"""FastAPI 应用入口"""
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+import os
+import sqlite3
+
+from .core.config import settings
+from .db.database import init_db, close_db, async_session_factory
+from .models import models  # noqa: ensure all models imported
+from .models.models import Agent as AgentModel, User
+from .services.ws_manager import manager
+from .skills import builtin_skills  # noqa: register built-in skills at startup
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend
+from .ai.llm_service import llm_service
+from sqlalchemy import select
+import re
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期管理"""
+    # Startup
+    print(f"🚀 {settings.APP_NAME} v{settings.APP_VERSION} starting...")
+    try:
+        await init_db()
+        print("✅ 数据库表已就绪")
+    except Exception as e:
+        print(f"⚠️ 数据库初始化警告: {e}")
+        print("   -- 请确保MySQL已启动，或使用SQLite fallback模式")
+    yield
+    # Shutdown
+    await close_db()
+    print("👋 应用已关闭")
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
+
+# CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Register API routers
+app.include_router(auth.router)
+app.include_router(users.router)
+app.include_router(datacollection.router)
+app.include_router(agents.router)
+app.include_router(dashboard.router)
+app.include_router(chat.router)
+app.include_router(moderation.router)
+app.include_router(admin.router)
+app.include_router(recommend.router)
+
+
+# ---------- WebSocket 端点 ----------
+
+@app.websocket("/ws/chat/{room_id}")
+async def websocket_chat(websocket: WebSocket, room_id: int):
+    """WebSocket聊天端点"""
+    # For simplicity, accept any connection
+    await websocket.accept()
+    
+    try:
+        # Wait for auth message first
+        auth_data = await websocket.receive_json()
+        user_id = auth_data.get("user_id")
+        username = auth_data.get("username", f"User_{user_id}")
+        
+        if not user_id:
+            await websocket.send_json({"type": "error", "message": "请提供用户信息"})
+            await websocket.close()
+            return
+        
+        await manager.connect(websocket, room_id, user_id)
+        
+        # Notify room
+        await manager.broadcast(room_id, {
+            "type": "system",
+            "content": f"{username} 加入了聊天室",
+            "timestamp": str(__import__("datetime").datetime.now()),
+        })
+        
+        while True:
+            data = await websocket.receive_json()
+            msg_type = data.get("type", "message")
+            
+            if msg_type == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+            
+            if msg_type == "message":
+                content = data.get("content", "").strip()
+                if not content:
+                    continue
+                
+                # --- @机器人 检测 ---
+                # 格式: @机器人名 问题内容
+                mention_match = re.match(r"^@(\S+)\s*(.*)", content)
+                is_mention = False
+                
+                if mention_match:
+                    agent_name = mention_match.group(1)
+                    question = mention_match.group(2) or "你好"
+                    
+                    try:
+                        # 查找Agent：遍历所有在线Agent对比名称
+                        found_agent = None
+                        async with async_session_factory() as session:
+                            result = await session.execute(
+                                select(AgentModel).where(AgentModel.status == "active")
+                            )
+                            for agent in result.scalars():
+                                if agent.name == agent_name:
+                                    found_agent = agent
+                                    break
+                        
+                        if found_agent:
+                            is_mention = True
+                            sp = found_agent.system_prompt or f"你是{found_agent.name}，一个AI助手。"
+                            
+                            # 获取用户画像
+                            user_result = await session.execute(select(User).where(User.id == user_id))
+                            u = user_result.scalar_one_or_none()
+                            if u:
+                                parts = [f"专业：{u.major}", f"目标岗位：{u.target_position}", f"目标城市：{u.target_city}"]
+                                valid = [p for p in parts if p.split("：")[1]]
+                                if valid:
+                                    sp += "\n用户背景：" + "，".join(valid)
+                            
+                            reply = await llm_service.chat(
+                                messages=[{"role": "system", "content": sp}, {"role": "user", "content": question}],
+                                provider="deepseek", temperature=found_agent.temperature or 0.7,
+                            )
+                            
+                            await manager.broadcast(room_id, {"type": "agent_reply", "agent_name": found_agent.name, "agent_id": found_agent.id, "content": reply, "reply_to": content, "timestamp": str(__import__("datetime").datetime.now())})
+                            await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": str(__import__("datetime").datetime.now())})
+                        else:
+                            await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": str(__import__("datetime").datetime.now())})
+                    except Exception as e:
+                        print(f"@mention error: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        try:
+                            await manager.broadcast(room_id, {"type": "system", "content": f"AI助手响应异常，请稍后重试", "timestamp": str(__import__("datetime").datetime.now())})
+                        except: pass
+                
+                if not is_mention:
+                    # 普通消息，正常广播
+                    message_payload = {
+                        "type": "message",
+                        "room_id": room_id,
+                        "user_id": user_id,
+                        "username": username,
+                        "content": content,
+                        "timestamp": str(__import__("datetime").datetime.now()),
+                    }
+                    await manager.broadcast(room_id, message_payload)
+                
+                # Store to DB (fire-and-forget)
+                try:
+                    async with async_session_factory() as session:
+                        from .models.models import ChatMessage as ChatMsgModel
+                        msg = ChatMsgModel(
+                            room_id=room_id,
+                            user_id=user_id,
+                            content=content,
+                        )
+                        session.add(msg)
+                        await session.commit()
+                except:
+                    pass  # DB store failure is non-critical for chat
+    
+    except WebSocketDisconnect:
+        manager.disconnect(websocket, room_id)
+        await manager.broadcast(room_id, {
+            "type": "system",
+            "content": f"用户离开了聊天室",
+            "timestamp": str(__import__("datetime").datetime.now()),
+        })
+    except Exception as e:
+        manager.disconnect(websocket, room_id)
+        print(f"WebSocket error: {e}")
+        try:
+            await websocket.send_json({"type": "error", "message": f"服务异常: {str(e)[:100]}"})
+        except:
+            pass
+
+
+# ---------- 静态文件服务 ----------
+
+static_dir = os.path.join(os.path.dirname(__file__), "static")
+os.makedirs(static_dir, exist_ok=True)
+app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+# ---------- 根路由 ----------
+
+@app.get("/")
+async def root():
+    return {
+        "app": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "docs": "/docs",
+        "status": "running",
+    }
+
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy", "timestamp": str(__import__("datetime").datetime.now())}

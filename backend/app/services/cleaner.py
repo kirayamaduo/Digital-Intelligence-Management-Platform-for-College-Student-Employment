@@ -1,0 +1,297 @@
+"""数据清洗与标准化服务 - 智能清洗管道
+
+功能：
+1. 薪资量化：统一转为 K/月（如 10K-15K/月）
+2. 城市标准化：统一到地级市（如 成都市→成都、四川成都→成都）
+3. 重复检测：基于标题+公司+城市去重
+4. 学历标准化：本科→本科、硕士及以上→硕士
+5. 岗位分类：基于标题关键词自动归类
+"""
+import re
+import hashlib
+from datetime import datetime
+from typing import Optional
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+# ---- 城市标准化映射 ----
+CITY_MAP = {
+    "成都": "成都", "成都市": "成都", "四川成都": "成都", "蓉": "成都",
+    "绵阳": "绵阳", "绵阳市": "绵阳", "四川绵阳": "绵阳",
+    "重庆": "重庆", "重庆市": "重庆",
+    "北京": "北京", "北京市": "北京",
+    "上海": "上海", "上海市": "上海",
+    "广州": "广州", "广州市": "广州", "广东广州": "广州",
+    "深圳": "深圳", "深圳市": "深圳", "广东深圳": "深圳",
+    "杭州": "杭州", "杭州市": "杭州", "浙江杭州": "杭州",
+    "武汉": "武汉", "武汉市": "武汉", "湖北武汉": "武汉",
+    "西安": "西安", "西安市": "西安", "陕西西安": "西安",
+    "南京": "南京", "南京市": "南京", "江苏南京": "南京",
+}
+
+
+# ---- 学历标准化 ----
+EDUCATION_MAP = {
+    "不限": "不限", "学历不限": "不限",
+    "大专": "大专", "专科": "大专",
+    "本科": "本科", "学士": "本科", "大学本科": "本科",
+    "硕士": "硕士", "研究生": "硕士", "硕士研究生": "硕士",
+    "博士": "博士", "博士研究生": "博士",
+    "MBA": "硕士", "EMBA": "硕士",
+}
+
+
+# ---- 岗位分类关键词 ----
+CATEGORY_KEYWORDS = {
+    "前端": ["前端", "HTML", "CSS", "JavaScript", "Vue", "React", "小程序", "H5", "Web前端", "移动端"],
+    "后端": ["后端", "Java", "Spring", "Go", "Golang", "Python后端", "PHP", "C#", ".NET", "微服务"],
+    "算法": ["算法", "机器学习", "深度学习", "NLP", "CV", "推荐系统", "LLM", "大模型", "AI"],
+    "数据": ["数据分析", "大数据", "数据开发", "数据仓库", "ETL", "BI", "数据挖掘", "数仓"],
+    "产品": ["产品经理", "产品运营", "产品助理", "产品总监", "产品专家"],
+    "设计": ["UI", "UX", "视觉设计", "交互设计", "平面设计", "美工"],
+    "测试": ["测试", "QA", "测试开发", "自动化测试", "功能测试"],
+    "运维": ["运维", "DevOps", "SRE", "运维开发", "DBA", "数据库管理"],
+    "嵌入式": ["嵌入式", "C/C++", "单片机", "ARM", "Linux驱动", "RTOS"],
+    "运营": ["运营", "新媒体", "内容运营", "用户运营", "社群运营"],
+}
+
+
+def extract_salary(text: str) -> tuple[Optional[float], Optional[float], str]:
+    """从文本中提取薪资范围，统一转为 K/月 格式
+    
+    支持格式：
+    - 10K-15K → (10, 15, "K/月")
+    - 10k-15k → (10, 15, "K/月")
+    - 10000-15000元/月 → (10, 15, "K/月")
+    - 8-12K → (8, 12, "K/月")
+    - 15K以上 → (15, None, "K/月")
+    - 面议 → (None, None, "面议")
+    - 200-300/天 → (4, 6, "K/月")  # 按22工作日折算
+    """
+    if not text:
+        return None, None, "面议"
+    
+    text = text.strip()
+    
+    # 面议
+    if "面议" in text or "薪资面议" in text:
+        return None, None, "面议"
+    
+    # K 格式
+    k_match = re.search(r'(\d+(?:\.\d+)?)\s*[Kk]\s*[-–—to到至]+\s*(\d+(?:\.\d+)?)\s*[Kk]', text)
+    if k_match:
+        return float(k_match.group(1)), float(k_match.group(2)), "K/月"
+    
+    # 单K格式
+    single_k = re.search(r'(\d+(?:\.\d+)?)\s*[Kk]\s*以上', text)
+    if single_k:
+        return float(single_k.group(1)), None, "K/月"
+    single_k = re.search(r'(\d+(?:\.\d+)?)\s*[Kk]', text)
+    if single_k:
+        return None, float(single_k.group(1)), "K/月"
+    
+    # 元/月 格式
+    yuan_match = re.search(r'(\d+)\s*[-–—to到至]+\s*(\d+)\s*元', text)
+    if yuan_match:
+        return round(float(yuan_match.group(1)) / 1000, 1), round(float(yuan_match.group(2)) / 1000, 1), "K/月"
+    
+    single_yuan = re.search(r'(\d+)\s*元', text)
+    if single_yuan:
+        return None, round(float(single_yuan.group(1)) / 1000, 1), "K/月"
+    
+    # 日薪格式（按22天折算）
+    daily = re.search(r'(\d+)\s*[-–—to到至]+\s*(\d+)\s*[/每]天', text)
+    if daily:
+        return round(float(daily.group(1)) * 22 / 1000, 1), round(float(daily.group(2)) * 22 / 1000, 1), "K/月"
+    
+    return None, None, "未解析"
+
+
+def standardize_city(raw_city: str) -> str:
+    """标准化城市名称到地级市"""
+    if not raw_city:
+        return "未知"
+    raw = raw_city.strip()
+    return CITY_MAP.get(raw, raw)
+
+
+def standardize_education(raw: str) -> str:
+    """标准化学历要求"""
+    if not raw:
+        return "不限"
+    raw = raw.strip()
+    return EDUCATION_MAP.get(raw, raw)
+
+
+def classify_job(title: str) -> str:
+    """基于标题关键词进行岗位分类"""
+    if not title:
+        return "其他"
+    for category, keywords in CATEGORY_KEYWORDS.items():
+        for kw in keywords:
+            if kw.lower() in title.lower():
+                return category
+    return "其他"
+
+
+def extract_experience(text: str) -> str:
+    """提取经验要求"""
+    if not text:
+        return "不限"
+    if "不限" in text or "无经验" in text or "应届" in text:
+        return "应届/不限"
+    exp_match = re.search(r'(\d+)\s*[-–—to到至]+\s*(\d+)\s*年', text)
+    if exp_match:
+        return f"{exp_match.group(1)}-{exp_match.group(2)}年"
+    exp_single = re.search(r'(\d+)\s*年以上', text)
+    if exp_single:
+        return f"{exp_single.group(1)}+年"
+    return text[:20] if text else "不限"
+
+
+def compute_fingerprint(title: str, company: str, city: str) -> str:
+    """计算数据指纹用于去重"""
+    raw = f"{title}|{company}|{city}"
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def format_salary_display(salary_min: Optional[float], salary_max: Optional[float], unit: str) -> str:
+    """格式化薪资显示"""
+    if unit == "面议" or unit == "未解析":
+        return unit
+    if salary_min and salary_max:
+        return f"{salary_min}-{salary_max}{unit}"
+    elif salary_min:
+        return f"{salary_min}{unit}起"
+    elif salary_max:
+        return f"至{salary_max}{unit}"
+    return unit
+
+
+async def clean_job_record(
+    db: AsyncSession,
+    title: str,
+    company: str = "",
+    salary_text: str = "",
+    city: str = "",
+    education: str = "",
+    experience: str = "",
+    category: str = "",
+    description: str = "",
+    source: str = "",
+    source_url: str = "",
+) -> dict:
+    """对单条岗位数据执行全量清洗，返回清洗结果
+    
+    返回 dict 包含清洗后的字段 + 清洗报告
+    """
+    report = {"changes": []}
+    
+    # 薪资清洗
+    salary_min, salary_max, salary_unit = extract_salary(salary_text or f"{title} {description}")
+    if salary_min is not None or salary_max is not None:
+        salary_display = format_salary_display(salary_min, salary_max, salary_unit)
+        report["changes"].append(f"薪资: {salary_text or '未提供'} → {salary_display}")
+    else:
+        salary_display = salary_unit
+        if salary_text:
+            report["changes"].append(f"薪资未解析: {salary_text}")
+    
+    # 城市清洗
+    clean_city = standardize_city(city)
+    if clean_city != city.strip():
+        report["changes"].append(f"城市: {city} → {clean_city}")
+    
+    # 学历清洗
+    clean_edu = standardize_education(education)
+    if clean_edu != education.strip():
+        report["changes"].append(f"学历: {education} → {clean_edu}")
+    
+    # 岗位分类
+    if not category:
+        category = classify_job(title)
+        report["changes"].append(f"分类: {category}")
+    
+    # 经验提取
+    clean_exp = extract_experience(experience)
+    if clean_exp != experience.strip() and experience:
+        report["changes"].append(f"经验: {experience} → {clean_exp}")
+    
+    # 指纹
+    fingerprint = compute_fingerprint(title, company, clean_city)
+    
+    return {
+        "title": title.strip(),
+        "company": company.strip(),
+        "salary_min": salary_min,
+        "salary_max": salary_max,
+        "salary_display": salary_display,
+        "city": clean_city,
+        "education": clean_edu,
+        "experience": clean_exp,
+        "category": category,
+        "description": description.strip() if description else "",
+        "source": source,
+        "source_url": source_url,
+        "fingerprint": fingerprint,
+        "report": report,
+    }
+
+
+async def batch_clean_and_save(
+    db: AsyncSession,
+    raw_records: list[dict],
+) -> dict:
+    """批量清洗并保存到 DWD 表
+    
+    :param raw_records: ODS层原始记录列表
+    :returns: 清洗统计
+    """
+    from ..models.models import DwdJobPost
+    
+    stats = {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "fingerprints": set()}
+    
+    for record in raw_records:
+        stats["total"] += 1
+        try:
+            cleaned = await clean_job_record(
+                db,
+                title=record.get("title", ""),
+                company=record.get("company", ""),
+                salary_text=record.get("salary_text", ""),
+                city=record.get("city", ""),
+                education=record.get("education", ""),
+                experience=record.get("experience", ""),
+                source=record.get("source", ""),
+                source_url=record.get("source_url", ""),
+            )
+            
+            # 查重
+            if cleaned["fingerprint"] in stats["fingerprints"]:
+                stats["duplicates_skipped"] += 1
+                continue
+            stats["fingerprints"].add(cleaned["fingerprint"])
+            
+            # 入库
+            dwd = DwdJobPost(
+                title=cleaned["title"],
+                company=cleaned["company"],
+                salary_min=cleaned["salary_min"],
+                salary_max=cleaned["salary_max"],
+                city=cleaned["city"],
+                education=cleaned["education"],
+                experience=cleaned["experience"],
+                category=cleaned["category"],
+                description=cleaned.get("description", ""),
+                source=cleaned["source"],
+                source_url=cleaned.get("source_url", ""),
+            )
+            db.add(dwd)
+            stats["cleaned"] += 1
+        except Exception as e:
+            stats["errors"] += 1
+            print(f"Clean error: {e}")
+    
+    await db.commit()
+    return stats

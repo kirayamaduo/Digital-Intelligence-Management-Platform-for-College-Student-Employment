@@ -1,0 +1,110 @@
+"""AI大模型服务 - LLM分发层"""
+from typing import Optional
+import httpx
+import json
+from ..core.config import settings
+
+
+class LLMService:
+    """LLM服务分发器 - 支持多模型提供商路由"""
+
+    def __init__(self):
+        self.providers = {
+            "deepseek": {
+                "api_key": settings.DEEPSEEK_API_KEY or "",
+                "base_url": settings.DEEPSEEK_API_BASE,
+                "model": "deepseek-chat",
+            },
+            "kimi": {
+                "api_key": settings.KIMI_API_KEY or "",
+                "base_url": "https://api.moonshot.cn/v1",
+                "model": "moonshot-v1-8k",
+            },
+        }
+
+    async def chat(
+        self,
+        messages: list[dict],
+        provider: str = "deepseek",
+        temperature: float = 0.7,
+    ) -> str:
+        """调用LLM对话
+
+        :param messages: OpenAI-format message list ``[{"role": ..., "content": ...}, ...]``
+        :param provider: Provider key (``"deepseek"`` or ``"kimi"``)
+        :param temperature: Sampling temperature (0-2)
+        """
+        config = self.providers.get(provider)
+        if not config:
+            return f"暂不支持该模型: {provider}"
+
+        if not config["api_key"] or config["api_key"] in ("your-key-here", "sk-your-key", "", "none"):
+            # 演示模式：根据用户消息和角色返回相关回复
+            user_msg = messages[-1]["content"] if messages else ""
+            demo_responses = {
+                "政策": "根据最新政策，2025届高校毕业生就业形势总体稳定。国家出台了一系列促就业措施，包括：\n1. 扩大基层就业空间\n2. 支持灵活就业\n3. 鼓励创新创业\n4. 开展就业见习计划\n建议您关注本地人社部门发布的最新通知。",
+                "前端": "前端开发岗位在成都地区需求旺盛，平均薪资约10-15K/月。\n技能要求：\n• Vue.js/React 框架熟练\n• 移动端适配经验\n• 良好的工程化思维\n建议关注本地招聘会和技术社区活动。",
+                "考研": "2025年全国硕士研究生报名人数约438万。\n备考建议：\n1. 制定合理的学习计划\n2. 注重真题训练\n3. 关注目标院校的招生简章\n4. 合理规划各科目时间分配",
+            }
+            for keyword, response in demo_responses.items():
+                if keyword in user_msg:
+                    return response
+            return (
+                f"你好！我是AI助手。关于「{user_msg[:30]}」的问题，"
+                "建议您可以：\n1. 在我的知识库中搜索相关信息\n"
+                "2. 查看平台采集的最新政策文章\n"
+                "3. 加入相关讨论群与其他同学交流\n\n"
+                "💡 提示：配置API Key后可获得更精准的回答"
+            )
+
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                resp = await client.post(
+                    f"{config['base_url']}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {config['api_key']}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": config["model"],
+                        "messages": messages,
+                        "temperature": temperature,
+                    },
+                )
+                data = resp.json()
+                return data["choices"][0]["message"]["content"]
+
+        except httpx.TimeoutException:
+            return f"AI服务({provider})请求超时，请稍后重试。"
+        except httpx.HTTPStatusError as e:
+            return f"AI服务({provider})返回HTTP {e.response.status_code}：{e.response.text[:200]}"
+        except Exception as e:
+            return f"AI服务调用失败: {str(e)}"
+
+    async def text_to_sql(self, question: str, schema_info: str) -> str:
+        """Text-to-SQL - 将自然语言转为SQL查询
+
+        :param question: 用户自然语言问题
+        :param schema_info: 数据库表结构描述
+        :returns: SQL查询语句
+        """
+        prompt = (
+            "你是一个SQL专家。根据以下数据库表结构，将用户的问题转换为SQL查询语句。\n\n"
+            f"数据库表结构：\n{schema_info}\n\n"
+            "规则：\n"
+            "1. 只生成SELECT查询\n"
+            "2. 必须添加LIMIT 50限制\n"
+            "3. 使用中文别名\n\n"
+            f"用户问题：{question}\n\n"
+            "只返回SQL语句，不要解释。"
+        )
+
+        return await self.chat(
+            messages=[{"role": "user", "content": prompt}],
+            provider="deepseek",
+            temperature=0.1,
+        )
+
+
+# Global singleton
+llm_service = LLMService()
