@@ -39,12 +39,9 @@ logs/
 uploads/
 media/
 
-# DB
-*.db
-*.sqlite3
-
 # Screenshots
 screenshot*.png
 
 # Test artifacts
 login_resp.json
+*.sh

@@ -151,3 +151,37 @@ async def get_me(
             created_at=user.created_at,
         ).model_dump(),
     )
+
+
+from pydantic import BaseModel
+from typing import Optional
+
+
+class ProfileUpdate(BaseModel):
+    nickname: Optional[str] = None
+    major: Optional[str] = None
+    target_position: Optional[str] = None
+    target_city: Optional[str] = None
+    current_stage: Optional[str] = None
+
+
+@router.put("/me", response_model=ApiResponse)
+async def update_me(
+    body: ProfileUpdate,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """更新当前用户信息"""
+    result = await db.execute(
+        select(User).where(User.id == int(current_user["sub"]))
+    )
+    user = result.scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    for key, value in body.model_dump(exclude_none=True).items():
+        setattr(user, key, value)
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    return ApiResponse(message="更新成功")

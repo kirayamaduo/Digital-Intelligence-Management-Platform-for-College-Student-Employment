@@ -27,12 +27,14 @@ class LLMService:
         messages: list[dict],
         provider: str = "deepseek",
         temperature: float = 0.7,
+        tools: Optional[list[dict]] = None,
     ) -> str:
         """调用LLM对话
 
         :param messages: OpenAI-format message list ``[{"role": ..., "content": ...}, ...]``
         :param provider: Provider key (``"deepseek"`` or ``"kimi"``)
         :param temperature: Sampling temperature (0-2)
+        :param tools: Optional list of tool definitions for function calling
         """
         config = self.providers.get(provider)
         if not config:
@@ -58,6 +60,15 @@ class LLMService:
             )
 
         try:
+            request_body = {
+                "model": config["model"],
+                "messages": messages,
+                "temperature": temperature,
+            }
+            if tools:
+                request_body["tools"] = tools
+                request_body["tool_choice"] = "auto"
+
             async with httpx.AsyncClient(timeout=30) as client:
                 resp = await client.post(
                     f"{config['base_url']}/chat/completions",
@@ -65,14 +76,16 @@ class LLMService:
                         "Authorization": f"Bearer {config['api_key']}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": config["model"],
-                        "messages": messages,
-                        "temperature": temperature,
-                    },
+                    json=request_body,
                 )
                 data = resp.json()
-                return data["choices"][0]["message"]["content"]
+
+            # Handle function calling
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "tool_calls" and choice["message"].get("tool_calls"):
+                return await self._handle_tool_calls(choice["message"], messages, config, temperature, tools)
+
+            return choice["message"]["content"]
 
         except httpx.TimeoutException:
             return f"AI服务({provider})请求超时，请稍后重试。"
@@ -80,6 +93,56 @@ class LLMService:
             return f"AI服务({provider})返回HTTP {e.response.status_code}：{e.response.text[:200]}"
         except Exception as e:
             return f"AI服务调用失败: {str(e)}"
+
+    async def _handle_tool_calls(self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict]) -> str:
+        """处理函数调用：执行工具 → 返回结果 → 获取LLM最终回复"""
+        from ..skills.registry import registry as skill_registry
+
+        # 把LLM的回复追加到消息列表
+        messages.append({
+            "role": "assistant",
+            "content": msg.get("content") or "",
+            "tool_calls": msg["tool_calls"],
+        })
+
+        for tc in msg["tool_calls"]:
+            fn = tc.get("function", {})
+            fn_name = fn.get("name", "")
+            try:
+                fn_args = json.loads(fn.get("arguments", "{}"))
+            except json.JSONDecodeError:
+                fn_args = {}
+
+            # 执行技能
+            result = await skill_registry.execute(fn_name, **fn_args)
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "name": fn_name,
+                "content": json.dumps(result, ensure_ascii=False),
+            })
+
+        # 第二次调用LLM：传入工具执行结果
+        request_body = {
+            "model": config["model"],
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if tools:
+            request_body["tools"] = tools
+
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp2 = await client.post(
+                f"{config['base_url']}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {config['api_key']}",
+                    "Content-Type": "application/json",
+                },
+                json=request_body,
+            )
+            data2 = resp2.json()
+            return data2["choices"][0]["message"]["content"]
 
     async def text_to_sql(self, question: str, schema_info: str) -> str:
         """Text-to-SQL - 将自然语言转为SQL查询

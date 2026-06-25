@@ -66,7 +66,8 @@
     <!-- 技能管理 -->
     <div class="card" style="margin-top:24px;">
       <div class="card-header">
-        <span class="card-title">已注册技能 (Skills)</span>
+        <span class="card-title">技能管理 (Skills)</span>
+        <button class="btn btn-sm btn-primary" @click="showAddSkill = true">+ 注册新技能</button>
       </div>
       <table class="data-table">
         <thead>
@@ -88,6 +89,43 @@
           </tr>
         </tbody>
       </table>
+
+      <!-- 注册新技能对话框 -->
+      <div v-if="showAddSkill" class="dialog-overlay" @click.self="showAddSkill = false">
+        <div class="card" style="width:520px;margin:auto;position:relative;top:50%;transform:translateY(-50%);">
+          <div class="card-header">
+            <span class="card-title">注册新技能</span>
+            <button class="btn btn-text" @click="showAddSkill = false">关闭</button>
+          </div>
+          <form @submit.prevent="registerSkill">
+            <div class="form-group">
+              <label class="form-label">技能名称</label>
+              <input v-model="skillForm.name" class="form-input" required placeholder="如：my_custom_skill" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">描述</label>
+              <input v-model="skillForm.description" class="form-input" required placeholder="技能作何用途" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">参数 JSON Schema</label>
+              <textarea v-model="skillForm.parameters" class="form-input" rows="6"
+                placeholder='{"type":"object","properties":{"param1":{"type":"string","description":"参数说明"}},"required":["param1"]}'></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label">处理逻辑（Python代码）</label>
+              <textarea v-model="skillForm.code" class="form-input" rows="8"
+                placeholder='async def handler(param1: str) -> dict:&#10;    """实现技能的调用逻辑"""&#10;    return {"result": f"hello {param1}"}'></textarea>
+              <div style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">
+                定义一个 async handler 函数，接收 parameters 中定义的参数，返回 dict
+              </div>
+            </div>
+            <div style="display:flex;gap:12px;justify-content:flex-end;">
+              <button type="button" class="btn" @click="showAddSkill = false">取消</button>
+              <button type="submit" class="btn btn-primary">注册</button>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
 
     <!-- 系统日志 -->
@@ -143,6 +181,8 @@ const matchSaved = ref(false)
 
 const skills = ref<any[]>([])
 const logs = ref<any[]>([])
+const showAddSkill = ref(false)
+const skillForm = ref({ name: '', description: '', parameters: '', code: '' })
 
 async function fetchSettings() {
   try {
@@ -181,6 +221,22 @@ async function saveMatchingRules() {
     })
     matchSaved.value = true
     setTimeout(() => matchSaved.value = false, 2000)
+  } catch {}
+}
+
+async function registerSkill() {
+  try {
+    let params = {}
+    try { params = JSON.parse(skillForm.value.parameters) } catch {}
+    await api.post('/api/v1/admin/skills', {
+      name: skillForm.value.name,
+      description: skillForm.value.description,
+      parameters: params,
+      code: skillForm.value.code,
+    })
+    showAddSkill.value = false
+    skillForm.value = { name: '', description: '', parameters: '', code: '' }
+    fetchSkills()
   } catch {}
 }
 

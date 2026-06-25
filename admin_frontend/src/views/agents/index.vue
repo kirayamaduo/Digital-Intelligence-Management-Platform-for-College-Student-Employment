@@ -84,8 +84,21 @@
             </select>
           </div>
           <div class="form-group">
-            <label class="form-label">技能（逗号分隔）</label>
-            <input v-model="form.skillsText" class="form-input" placeholder="query_career_data, extract_keywords" />
+            <label class="form-label">可用技能</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;">
+              <button v-for="skill in availableSkills" :key="skill.name" type="button"
+                class="tag" :class="{ 'tag-info': form.selectedSkills.includes(skill.name) }"
+                :style="{cursor:'pointer', padding:'6px 12px', fontSize:'13px'}"
+                @click="toggleSkill(skill.name)">
+                {{ skill.name }}
+              </button>
+              <div v-if="!availableSkills.length" style="font-size:13px;color:var(--text-tertiary);padding:4px 0;">
+                暂无可用技能，请先在"系统设置"中注册
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">
+              已选：{{ form.selectedSkills.join('、') || '无' }}
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label">系统提示词</label>
@@ -117,7 +130,7 @@ const form = reactive({
   name: '',
   role_type: 'policy_analyst',
   model: 'deepseek-chat',
-  skillsText: '',
+  selectedSkills: [] as string[],
   system_prompt: '',
 })
 
@@ -125,6 +138,18 @@ const roleLabels: Record<string, string> = {
   policy_analyst: '政策解读',
   data_analyst: '数据分析',
   safety_auditor: '安全审核',
+}
+
+const availableSkills = ref<any[]>([])
+
+async function fetchSkills() {
+  try { const res: any = await api.get('/api/v1/admin/skills'); availableSkills.value = res.data || [] } catch {}
+}
+
+function toggleSkill(name: string) {
+  const idx = form.selectedSkills.indexOf(name)
+  if (idx >= 0) form.selectedSkills.splice(idx, 1)
+  else form.selectedSkills.push(name)
 }
 
 async function fetchAgents() {
@@ -137,11 +162,11 @@ async function createAgent() {
       name: form.name,
       role_type: form.role_type,
       model: form.model,
-      skills: form.skillsText ? form.skillsText.split(',').map((s:string) => s.trim()) : [],
+      skills: form.selectedSkills,
       system_prompt: form.system_prompt,
     })
     showAddDialog.value = false
-    form.name = ''; form.skillsText = ''; form.system_prompt = ''
+    form.name = ''; form.selectedSkills = []; form.system_prompt = ''
     fetchAgents()
   } catch {}
 }
@@ -181,10 +206,10 @@ function editAgent(agent: Agent) {
   form.name = agent.name
   form.role_type = agent.role_type
   form.model = agent.model
-  form.skillsText = (agent.skills || []).join(', ')
+  form.selectedSkills = (agent.skills || []).slice()
   form.system_prompt = agent.system_prompt || ''
   showAddDialog.value = true
 }
 
-onMounted(fetchAgents)
+onMounted(() => { fetchAgents(); fetchSkills() })
 </script>

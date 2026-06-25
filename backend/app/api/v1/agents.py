@@ -111,7 +111,11 @@ async def talk_to_agent(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """与数字员工对话（调用真实LLM API，含用户画像上下文）"""
+    """与数字员工对话（调用真实LLM API + Function Calling能力）
+    
+    系统会自动注入Agent绑定的Skills作为LLM的function calling工具，
+    让Agent可以实时查询数据库、分析消息等。
+    """
     # 查询Agent
     result = await db.execute(select(AgentModel).where(AgentModel.id == agent_id))
     agent = result.scalar_one_or_none()
@@ -145,18 +149,38 @@ async def talk_to_agent(
     if profile_context:
         system_content += profile_context
     system_content += "\n请用中文、专业且友好的语气回答。"
+    system_content += "\n\n你有以下工具可以使用。当用户询问数据或需要分析时，使用对应的工具来获取信息。"
 
     messages = [
         {"role": "system", "content": system_content},
         {"role": "user", "content": message},
     ]
 
-    # 调用LLM（无API Key时降级为演示模式）
+    # 获取Agent绑定的Skills，转为LLM tools格式
+    from ...skills.registry import registry as skill_registry
+    available_skills = skill_registry.list_skills()
+    
+    # 过滤：只传Agent配置的技能
+    agent_skills = agent.skills or []
+    tools = []
+    for skill in available_skills:
+        if not agent_skills or skill["name"] in agent_skills:
+            tools.append({
+                "type": "function",
+                "function": {
+                    "name": skill["name"],
+                    "description": skill["description"],
+                    "parameters": skill.get("parameters", {}),
+                },
+            })
+
+    # 调用LLM（含Function Calling支持）
     from ...ai.llm_service import llm_service
     reply = await llm_service.chat(
         messages=messages,
         provider="deepseek",
         temperature=agent.temperature or 0.7,
+        tools=tools if tools else None,
     )
 
     return ApiResponse(data={"reply": reply})

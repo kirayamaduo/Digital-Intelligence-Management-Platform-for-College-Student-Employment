@@ -23,6 +23,56 @@ async def list_skills(
     return {"code": 200, "data": skills}
 
 
+class SkillRegisterRequest(BaseModel):
+    name: str
+    description: str
+    parameters: dict = {}
+    code: str = ""
+
+
+@router.post("/skills")
+async def register_skill(
+    body: SkillRegisterRequest,
+    admin: dict = Depends(require_admin),
+):
+    """注册新技能到SkillRegistry
+    
+    如果已存在同名技能则跳过。code 字段为 Python async handler 源码，
+    函数签名必须为: async def handler(**kwargs) -> dict
+    """
+    if registry.get_skill(body.name):
+        return {"code": 400, "message": f"技能 '{body.name}' 已存在"}
+
+    # 编译验证Python代码
+    if body.code:
+        try:
+            compile(body.code, "<skill>", "exec")
+        except SyntaxError as e:
+            return {"code": 400, "message": f"代码语法错误: {e}"}
+
+    # 注册到registry
+    registry.register_dynamic(
+        name=body.name,
+        description=body.description,
+        parameters_schema=body.parameters,
+        code=body.code,
+    )
+
+    return {"code": 200, "message": f"技能 '{body.name}' 注册成功"}
+
+
+@router.delete("/skills/{skill_name}")
+async def unregister_skill(
+    skill_name: str,
+    admin: dict = Depends(require_admin),
+):
+    """删除已注册的技能"""
+    if not registry.get_skill(skill_name):
+        raise HTTPException(status_code=404, detail=f"技能 '{skill_name}' 不存在")
+    registry.unregister(skill_name)
+    return {"code": 200, "message": f"技能 '{skill_name}' 已删除"}
+
+
 # ----- 系统设置 -----
 
 SETTINGS_DEFAULTS = {

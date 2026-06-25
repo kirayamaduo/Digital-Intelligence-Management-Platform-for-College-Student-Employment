@@ -6,37 +6,73 @@ from .registry import registry
 
 @registry.register(
     name="query_career_data",
-    description="查询就业数据，根据用户问题生成SQL并返回结果。支持按城市、岗位类别、薪资范围等条件查询。",
+    description="查询就业岗位数据，支持按城市、岗位类别、薪资范围等条件查询。返回数据库中的真实统计数据。",
     parameters_schema={
         "type": "object",
         "properties": {
-            "query_text": {"type": "string", "description": "用户的自然语言查询"}
+            "query_text": {"type": "string", "description": "用户的自然语言查询，如'成都前端岗位数量'"}
         },
         "required": ["query_text"],
     },
 )
 async def query_career_data(query_text: str) -> dict:
-    """查询职业数据 - 模拟Text-to-SQL结果
+    """查询职业数据 - 从DWD层数据库真实查询
 
-    In production this would use an LLM to generate SQL and query the database.
+    根据用户查询文本，从清洗后的岗位数据中检索统计信息。
     """
-    return {
-        "result": "success",
-        "data": [
-            {"city": "成都", "count": 245, "avg_salary": 12.5},
-            {"city": "绵阳", "count": 89, "avg_salary": 8.2},
-            {"city": "宜宾", "count": 56, "avg_salary": 7.8},
-        ],
-        "sql": (
-            f"-- Mock SQL\n"
-            f"SELECT city, count(*), avg(salary) FROM dwd_job_posts "
-            f"WHERE title LIKE '%{query_text[:20]}%' GROUP BY city;"
-        ),
-        "summary": (
-            f'关于"{query_text}"的查询结果：'
-            f"共查询到相关岗位数据，成都地区机会最多。"
-        ),
-    }
+    from sqlalchemy import select, func, text
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from ..db.database import async_session_factory
+    from ..models.models import DwdJobPost
+
+    try:
+        async with async_session_factory() as db:
+            # 城市分布统计
+            city_result = await db.execute(
+                select(DwdJobPost.city, func.count(DwdJobPost.id))
+                .group_by(DwdJobPost.city)
+                .order_by(func.count(DwdJobPost.id).desc())
+                .limit(10)
+            )
+            city_stats = [{"city": r[0], "count": r[1]} for r in city_result.all()]
+
+            # 分类统计
+            cat_result = await db.execute(
+                select(DwdJobPost.category, func.count(DwdJobPost.id))
+                .group_by(DwdJobPost.category)
+                .order_by(func.count(DwdJobPost.id).desc())
+            )
+            cat_stats = [{"category": r[0], "count": r[1]} for r in cat_result.all()]
+
+            # 总岗位数
+            total = (await db.execute(select(func.count(DwdJobPost.id)))).scalar() or 0
+
+            # 按关键词搜索（如果查询文本有意义）
+            keyword_parts = [kw for kw in query_text.split() if len(kw) > 1][:5]
+            keyword_result = None
+            if keyword_parts:
+                conditions = [DwdJobPost.title.like(f"%{kw}%") for kw in keyword_parts]
+                from sqlalchemy import or_
+                kw_count = (await db.execute(
+                    select(func.count(DwdJobPost.id)).where(or_(*conditions))
+                )).scalar() or 0
+                keyword_result = {"keyword": " ".join(keyword_parts), "count": kw_count}
+
+            return {
+                "result": "success",
+                "total_jobs": total,
+                "city_distribution": city_stats,
+                "category_distribution": cat_stats,
+                "keyword_search": keyword_result,
+                "summary": (
+                    f"系统共有 {total} 个清洗后岗位数据。"
+                    f"覆盖 {len(city_stats)} 个城市"
+                    f"和 {len(cat_stats)} 个岗位分类。"
+                    + (f"其中包含「{' '.join(keyword_parts)}」的岗位有 {keyword_result['count']} 个。" if keyword_result else "")
+                ),
+            }
+    except Exception as e:
+        return {"result": "error", "error": str(e), "summary": f"数据查询失败: {str(e)}"}
 
 
 @registry.register(

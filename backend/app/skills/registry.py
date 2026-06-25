@@ -69,6 +69,51 @@ class SkillRegistry:
             return {"error": f"Skill '{name}' not found"}
         return await skill.handler(**kwargs)
 
+    def register_dynamic(
+        self,
+        name: str,
+        description: str,
+        parameters_schema: dict,
+        code: str = "",
+    ):
+        """Register a dynamically-defined skill from admin UI.
+
+        ``code`` should contain a Python async function ``handler``
+        that accepts parameters matching ``parameters_schema``.
+        """
+        if code:
+            # Compile and wrap the user code
+            namespace: dict[str, Any] = {}
+            exec(compile(code, f"<skill:{name}>", "exec"), namespace)
+
+            if "handler" not in namespace:
+                # Wrap in an auto-generated handler
+                async def auto_handler(**kw: Any) -> dict:
+                    # Try calling a user-defined handler
+                    return {"result": f"Skill '{name}' executed with {kw}"}
+
+                handler: SkillFunc = auto_handler
+            else:
+                handler = namespace["handler"]
+        else:
+            # 没有代码的占位技能
+            async def placeholder(**kw: Any) -> dict:
+                return {"result": f"技能 '{name}' 被调用，参数: {kw}", "note": "无处理逻辑，请联系管理员配置代码"}
+
+            handler = placeholder
+
+        # Wrap in SkillDefinition
+        self._skills[name] = SkillDefinition(
+            name=name,
+            description=description,
+            parameters_schema=parameters_schema,
+            handler=handler,
+        )
+
+    def unregister(self, name: str):
+        """Remove a registered skill by name."""
+        self._skills.pop(name, None)
+
 
 # Global singleton registry
 registry = SkillRegistry()
