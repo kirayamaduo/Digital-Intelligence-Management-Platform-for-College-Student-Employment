@@ -226,7 +226,7 @@ async def get_room_messages(
         select(ChatMessage, UserModel.nickname, UserModel.username)
         .outerjoin(UserModel, UserModel.id == ChatMessage.user_id)
         .where(ChatMessage.room_id == room_id)
-        .order_by(ChatMessage.created_at.desc())
+        .order_by(ChatMessage.id.desc())
         .offset(offset)
         .limit(page_size)
     )

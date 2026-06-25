@@ -155,11 +155,15 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": str(__import__("datetime").datetime.now())})
                             
                             # ★ 直接写DB保存机器人回复（同步sqlite3绕过async session问题）
+                            # ★ 时间戳比当前早1秒 → ORDER BY created_at DESC 时用户消息排前面
+                            # ★ 使用与ORM一致的UTC时间（datetime.now(timezone.utc)），避免时区不一致导致排序错乱
                             try:
                                 import sqlite3 as _s3
+                                from datetime import datetime, timezone, timedelta
                                 _c = _s3.connect("./career_platform.db")
                                 _c.execute("INSERT INTO chat_messages (room_id,user_id,content,created_at) VALUES (?,?,?,?)",
-                                    (room_id, 0, f"[{found_agent.name}] {reply}", str(__import__("datetime").datetime.now())))
+                                    (room_id, 0, f"[{found_agent.name}] {reply}",
+                                     datetime.now(timezone.utc) - timedelta(seconds=1)))
                                 _c.commit()
                                 _c.close()
                             except Exception as _e:
