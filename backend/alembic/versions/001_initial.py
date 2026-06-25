@@ -1,18 +1,20 @@
-"""Alembic migration script template"""
+"""Initial schema from SQLAlchemy models."""
 revision = "001"
 down_revision = None
 branch_labels = None
 depends_on = None
 
 from alembic import op
-import sqlalchemy as sa
+
+from app.db.database import Base
+from app.models import models  # noqa: F401 - register model metadata
 
 
 def upgrade() -> None:
-    # Initial schema - tables are created by SQLAlchemy models
-    # This is a placeholder; actual tables are auto-created by init_db()
-    pass
+    bind = op.get_bind()
+    Base.metadata.create_all(bind=bind)
 
 
 def downgrade() -> None:
-    pass
+    bind = op.get_bind()
+    Base.metadata.drop_all(bind=bind)

@@ -155,6 +155,9 @@ class DwdCareerArticles(Base):
 class DwsSourceDailyStats(Base):
     """DWS层 - 按天/渠道统计"""
     __tablename__ = "dws_source_daily_stats"
+    __table_args__ = (
+        UniqueConstraint("stat_date", "source_id", name="uq_stat_date_source"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     stat_date = Column(Date, nullable=False)
@@ -164,8 +167,6 @@ class DwsSourceDailyStats(Base):
     fail_count = Column(Integer, default=0)
     new_records = Column(Integer, default=0)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-
-    UniqueConstraint("stat_date", "source_id", name="uq_stat_date_source")
 
 
 class DwsLocationStats(Base):
@@ -237,6 +238,9 @@ class ChatRoom(Base):
 class ChatRoomMember(Base):
     """聊天室成员"""
     __tablename__ = "chat_room_members"
+    __table_args__ = (
+        UniqueConstraint("room_id", "user_id", name="uq_room_user"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     room_id = Column(Integer, ForeignKey("chat_rooms.id"), nullable=False)
@@ -244,20 +248,19 @@ class ChatRoomMember(Base):
     joined_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     is_muted = Column(Boolean, default=False)
 
-    UniqueConstraint("room_id", "user_id", name="uq_room_user")
-
 
 class ChatMessage(Base):
     """聊天消息"""
     __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index("idx_chat_room_time", "room_id", "created_at"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     room_id = Column(Integer, ForeignKey("chat_rooms.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-
-    Index("idx_chat_room_time", "room_id", "created_at")
 
 
 # ---------- 内容审核 ----------
