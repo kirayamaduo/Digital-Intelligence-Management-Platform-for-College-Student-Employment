@@ -241,12 +241,103 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
         return {"found": 0, "inserted": 0, "error": str(e)[:200], "mock": False, "type": "job"}
 
 
+async def _scrape_v2ex_jobs(source: DataSource, db: AsyncSession) -> dict:
+    """从 V2EX 酷工作频道爬取真实招聘帖子"""
+    import json as json_mod
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            r = await client.get("https://www.v2ex.com/go/jobs", headers=headers)
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        topics = []
+        for a in soup.select("a.topic-link"):
+            title = a.get_text(strip=True)
+            if title and len(title) > 8:
+                topics.append(title)
+
+        # 去重
+        seen = set()
+        unique_topics = [t for t in topics if not (t in seen or seen.add(t))]
+
+        import re
+        inserted = 0
+        for title in unique_topics[:30]:
+            salary_text = "面议"
+            salary_match = re.search(r'(\d+[Kk]\s*[-~到至]\s*\d+[Kk])|(\d+W[-~]\d+W)|(\d+-\d+[Kk]?[Ww]?)', title)
+            if salary_match:
+                salary_text = salary_match.group(0)
+
+            city = "未知"
+            city_match = re.search(r'[成都北京上海广州深圳杭州南京西安武汉]', title)
+            if city_match:
+                city = city_match.group(0)
+
+            raw_json = json_mod.dumps({
+                "title": title[:100], "company": source.name,
+                "salary_text": salary_text, "city": city,
+                "education": "不限", "experience": "不限",
+                "source": "V2EX", "source_url": "https://www.v2ex.com/go/jobs",
+            }, ensure_ascii=False)
+            ods = OddsCollectedRecord(source_id=source.id, raw_content=raw_json, url="https://www.v2ex.com/go/jobs", processed=False)
+            db.add(ods)
+            inserted += 1
+
+        await db.commit()
+        return {"found": len(unique_topics[:30]), "inserted": inserted, "source": "V2EX", "type": "job"}
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "V2EX"}
+
+
+async def _scrape_github_trending(source: DataSource, db: AsyncSession) -> dict:
+    """从 GitHub Trending 获取热门技术话题"""
+    import json as json_mod
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "text/html",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            r = await client.get("https://github.com/trending?since=weekly&spoken_language_code=zh", headers=headers)
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        inserted = 0
+        for article in soup.select("article.Box-row")[:15]:
+            h2 = article.select_one("h2")
+            if not h2:
+                continue
+            repo_name = h2.get_text(strip=True).replace(" ", "")
+            desc_el = article.select_one("p")
+            desc = desc_el.get_text(strip=True)[:100] if desc_el else ""
+
+            raw_json = json_mod.dumps({
+                "title": f"{repo_name}: {desc}" if desc else repo_name,
+                "company": source.name, "salary_text": "面议",
+                "city": "远程", "education": "不限", "experience": "不限",
+                "source": "GitHub", "source_url": f"https://github.com/{repo_name}",
+            }, ensure_ascii=False)
+            ods = OddsCollectedRecord(source_id=source.id, raw_content=raw_json, url=f"https://github.com/{repo_name}", processed=False)
+            db.add(ods)
+            inserted += 1
+
+        await db.commit()
+        return {"found": inserted, "inserted": inserted, "source": "GitHub", "type": "job"}
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "GitHub"}
+
+
 async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
     """Run a scraper for a configured data source.
 
     Behavior depends on ``source.scraper_type`` and URL:
     - ``scraper_type == "mock_job"`` → generates job ODS records for cleaning test
-    - ``scraper_type == "job"`` → attempts to scrape a real job site
+    - URL contains ``v2ex.com`` → V2EX job scraper
+    - URL contains ``github.com/trending`` → GitHub trending scraper
+    - ``scraper_type == "job"`` → generic real job site scraping
     - URL contains ``"mock"`` → legacy article mock mode
     - default → article/policy scraping from government sites
     """
@@ -254,13 +345,17 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
     if source.scraper_type == "mock_job":
         return await _mock_job_scrape(source, db)
 
+    # --- V2EX job scraper ----------------------------------------------------
+    if "v2ex.com" in (source.url or "").lower():
+        return await _scrape_v2ex_jobs(source, db)
+
+    # --- GitHub trending scraper ---------------------------------------------
+    if "github.com/trending" in (source.url or "").lower():
+        return await _scrape_github_trending(source, db)
+
     # --- Real job site scraping ----------------------------------------------
     if source.scraper_type == "job" or source.scraper_type == "real_job":
         return await _real_scrape_jobs(source, db)
-
-    # --- Legacy mock mode (articles) -----------------------------------------
-    if source.url and "mock" in source.url.lower():
-        return await _mock_scrape(source, db)
 
     # --- Production path (gov article scraping) ------------------------------
     try:
