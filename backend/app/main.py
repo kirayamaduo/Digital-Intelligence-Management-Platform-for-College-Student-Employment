@@ -147,6 +147,20 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             
                             await manager.broadcast(room_id, {"type": "agent_reply", "agent_name": found_agent.name, "agent_id": found_agent.id, "content": reply, "reply_to": content, "timestamp": str(__import__("datetime").datetime.now())})
                             await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": str(__import__("datetime").datetime.now())})
+                            
+                            # 将机器人回复存入DB（持久化，刷新不丢失）
+                            try:
+                                async with async_session_factory() as s2:
+                                    from .models.models import ChatMessage as ChatMsgModel
+                                    agent_msg = ChatMsgModel(
+                                        room_id=room_id,
+                                        user_id=0,  # 0 表示机器人
+                                        content=f"[{found_agent.name}] {reply}",
+                                    )
+                                    s2.add(agent_msg)
+                                    await s2.commit()
+                            except:
+                                pass
                         else:
                             await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": str(__import__("datetime").datetime.now())})
                     except Exception as e:

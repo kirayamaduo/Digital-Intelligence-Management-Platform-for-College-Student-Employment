@@ -18,7 +18,9 @@ async def list_rooms(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """List active chat rooms with member count."""
+    """List active chat rooms with member count and join status."""
+    user_id = int(current_user["sub"])
+    
     stmt = (
         select(
             ChatRoom.id,
@@ -38,6 +40,11 @@ async def list_rooms(
     result = await db.execute(stmt)
     rows = result.all()
 
+    # Get rooms the current user is a member of
+    membership_stmt = select(ChatRoomMember.room_id).where(ChatRoomMember.user_id == user_id)
+    membership_result = await db.execute(membership_stmt)
+    member_room_ids = {r[0] for r in membership_result.all()}
+
     rooms = [
         {
             "id": row.id,
@@ -47,6 +54,7 @@ async def list_rooms(
             "tags": row.tags,
             "member_count": row.member_count,
             "is_active": row.is_active,
+            "is_member": row.id in member_room_ids,
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
         for row in rows
@@ -116,6 +124,9 @@ async def get_room_detail(
         for m in member_result.all()
     ]
 
+    user_id = _get_user_id(current_user)
+    is_member = any(m["id"] == user_id for m in members)
+
     return {
         "code": 200,
         "data": {
@@ -125,6 +136,7 @@ async def get_room_detail(
             "room_type": room.room_type,
             "tags": room.tags,
             "is_active": room.is_active,
+            "is_member": is_member,
             "created_at": room.created_at.isoformat() if room.created_at else None,
             "members": members,
         },

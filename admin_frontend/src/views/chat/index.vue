@@ -83,16 +83,17 @@
           </div>
           <div v-for="msg in messages" :key="msg.id" 
             style="margin-bottom:16px;"
-            :style="{textAlign: msg.user_id === currentUserId && !msg.is_agent ? 'right' : 'left'}">
+            :style="{textAlign: msg.user_id === currentUserId && !msg.is_agent && msg.user_id !== 0 ? 'right' : 'left'}">
             <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:4px;font-family:var(--font-sans);">
-              {{ msg.nickname || msg.username || '用户' }}
+              <span v-if="msg.user_id === 0" style="color:var(--accent-sage);font-weight:600;">AI</span>
+              <span v-else>{{ msg.nickname || msg.username || '用户' }}</span>
               <span style="margin-left:8px;">{{ formatTime(msg.created_at) }}</span>
             </div>
             <div style="display:inline-block;padding:10px 16px;font-size:14px;line-height:1.7;max-width:75%;font-family:var(--font-sans);white-space:pre-wrap;"
               :style="{
-                background: msg.is_agent ? 'var(--bg-primary)' : msg.user_id === currentUserId ? 'var(--bg-tertiary)' : 'var(--bg-secondary)',
-                border: msg.is_agent ? '1px solid var(--accent-sage)' : 'none',
-                borderLeft: msg.is_agent ? '3px solid var(--accent-sage)' : 'none',
+                background: msg.is_agent || msg.user_id === 0 ? 'var(--bg-primary)' : msg.user_id === currentUserId ? 'var(--bg-tertiary)' : 'var(--bg-secondary)',
+                border: msg.is_agent || msg.user_id === 0 ? '1px solid var(--accent-sage)' : 'none',
+                borderLeft: msg.is_agent || msg.user_id === 0 ? '3px solid var(--accent-sage)' : 'none',
               }">
               {{ msg.content }}
             </div>
@@ -205,6 +206,15 @@ const agents = ref<any[]>([])
 
 const isAdmin = computed(() => authStore.isAdmin)
 
+// 当前用户的已加入房间ID集合（从 API 返回的 is_member 构建）
+const myJoinedRoomIds = computed(() => new Set(
+  rooms.value.filter(r => r.is_member).map(r => r.id)
+))
+
+function isRoomJoined(roomId: number) {
+  return myJoinedRoomIds.value.has(roomId) || joinedRoomIds.value.has(roomId)
+}
+
 async function fetchAgents() {
   try {
     const res: any = await api.get('/api/v1/agents')
@@ -244,10 +254,6 @@ async function fetchAllUsers() {
     const res: any = await api.get('/api/v1/users')
     allUsers.value = res.data?.items || []
   } catch { allUsers.value = [] }
-}
-
-function isRoomJoined(roomId: number) {
-  return joinedRoomIds.value.has(roomId)
 }
 
 function isRoomMember(userId: number) {
@@ -303,7 +309,9 @@ async function fetchRoomDetail(roomId: number) {
     const res: any = await api.get(`/api/v1/chat/rooms/${roomId}`)
     if (res.data) {
       roomMembers.value = res.data.members || []
-      joinedRoomIds.value.add(roomId)
+      if (res.data.is_member !== false) {
+        joinedRoomIds.value.add(roomId)
+      }
     }
   } catch {}
 }
@@ -327,6 +335,23 @@ function connectWS(roomId: number) {
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
+      // 如果是自己的消息且已乐观渲染，跳过避免重复
+      if (data.user_id === currentUserId.value && 
+          messages.value.some(m => m._optimistic && m.content === data.content)) {
+        // 替换乐观消息为服务端版本
+        const idx = messages.value.findIndex(m => m._optimistic && m.content === data.content)
+        if (idx >= 0) {
+          messages.value[idx] = {
+            id: Date.now(),
+            room_id: roomId,
+            user_id: data.user_id,
+            username: data.username,
+            content: data.content,
+            created_at: data.timestamp,
+          }
+        }
+        return
+      }
       messages.value.push({
         id: Date.now(),
         room_id: roomId,
@@ -377,8 +402,19 @@ function connectWS(roomId: number) {
 
 function sendMessage() {
   if (!newMessage.value.trim() || !ws || !wsConnected.value) return
-  ws.send(JSON.stringify({ type: 'message', content: newMessage.value }))
+  const content = newMessage.value
+  // 乐观渲染：立即显示用户消息，不必等WS广播回来
+  messages.value.push({
+    id: Date.now(),
+    user_id: currentUserId.value,
+    username: authStore.user?.username || '我',
+    content: content,
+    created_at: new Date().toISOString(),
+    _optimistic: true,
+  })
+  ws.send(JSON.stringify({ type: 'message', content }))
   newMessage.value = ''
+  nextTick(() => { if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight })
 }
 
 async function createRoom() {

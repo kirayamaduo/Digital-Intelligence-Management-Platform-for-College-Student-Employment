@@ -92,6 +92,23 @@ const records = ref<any[]>([])
 const filterLevel = ref('')
 const stats = ref({ total: 0, pending: 0, high: 0, medium: 0, low: 0 })
 
+async function fetchStats() {
+  try {
+    const res: any = await api.get('/api/v1/moderation/stats')
+    const data = res.data || {}
+    // risk_levels is a dict like {"normal":2,"low":1} — map to flat fields
+    const rl = data.risk_levels || {}
+    stats.value = {
+      total: data.total || 0,
+      pending: data.pending || 0,
+      high: rl.high || 0,
+      medium: rl.medium || 0,
+      low: rl.low || 0,
+    }
+  } catch {}
+
+}
+
 const tabs = [
   { key: '', label: '全部' },
   { key: 'pending', label: '待审核' },
@@ -120,13 +137,6 @@ async function fetchRecords() {
     const res: any = await api.get(url, { params })
     records.value = res.data?.items || res.data || []
   } catch { records.value = [] }
-}
-
-async function fetchStats() {
-  try {
-    const res: any = await api.get('/api/v1/moderation/stats')
-    stats.value = res.data || stats.value
-  } catch {}
 }
 
 async function takeAction(recordId: number, action: string) {
