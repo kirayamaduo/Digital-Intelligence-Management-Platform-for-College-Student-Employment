@@ -131,14 +131,20 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             is_mention = True
                             sp = found_agent.system_prompt or f"你是{found_agent.name}，一个AI助手。"
                             
-                            # 获取用户画像
-                            user_result = await session.execute(select(User).where(User.id == user_id))
-                            u = user_result.scalar_one_or_none()
-                            if u:
-                                parts = [f"专业：{u.major}", f"目标岗位：{u.target_position}", f"目标城市：{u.target_city}"]
-                                valid = [p for p in parts if p.split("：")[1]]
-                                if valid:
-                                    sp += "\n用户背景：" + "，".join(valid)
+                            # 获取用户画像（用独立session）
+                            try:
+                                async with async_session_factory() as sess2:
+                                    user_result = await sess2.execute(select(User).where(User.id == user_id))
+                                    u = user_result.scalar_one_or_none()
+                                    if u:
+                                        parts = []
+                                        if u.major: parts.append(f"专业：{u.major}")
+                                        if u.target_position: parts.append(f"目标岗位：{u.target_position}")
+                                        if u.target_city: parts.append(f"目标城市：{u.target_city}")
+                                        if parts:
+                                            sp += "\n用户背景：" + "，".join(parts)
+                            except:
+                                pass  # 用户画像获取失败不影响回复
                             
                             reply = await llm_service.chat(
                                 messages=[{"role": "system", "content": sp}, {"role": "user", "content": question}],

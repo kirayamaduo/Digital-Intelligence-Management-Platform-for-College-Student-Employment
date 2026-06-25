@@ -224,7 +224,7 @@ async def get_room_messages(
     offset = (page - 1) * page_size
     msg_stmt = (
         select(ChatMessage, UserModel.nickname, UserModel.username)
-        .join(UserModel, UserModel.id == ChatMessage.user_id)
+        .outerjoin(UserModel, UserModel.id == ChatMessage.user_id)
         .where(ChatMessage.room_id == room_id)
         .order_by(ChatMessage.created_at.desc())
         .offset(offset)
@@ -237,8 +237,8 @@ async def get_room_messages(
             "room_id": msg.ChatMessage.room_id,
             "user_id": msg.ChatMessage.user_id,
             "content": msg.ChatMessage.content,
-            "nickname": msg.nickname,
-            "username": msg.username,
+            "nickname": msg.nickname or ("AI" if msg.ChatMessage.user_id == 0 else ""),
+            "username": msg.username or ("AI" if msg.ChatMessage.user_id == 0 else ""),
             "created_at": msg.ChatMessage.created_at.isoformat()
             if msg.ChatMessage.created_at
             else None,
