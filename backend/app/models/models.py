@@ -199,6 +199,26 @@ class Agent(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+# ---------- 数据清洗规则 ----------
+
+class CleaningRule(Base):
+    """数据清洗规则 - 可配置的规则引擎"""
+    __tablename__ = "cleaning_rules"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False)             # 规则名，如"成都城市标准化"
+    field = Column(String(50), nullable=False)              # 作用字段: title/company/salary_text/city/education
+    rule_type = Column(String(30), default="replace")       # replace / regex / map / remove / classify
+    pattern = Column(String(500), default="")               # 匹配模式（正则或文本）
+    replacement = Column(String(200), default="")           # 替换值
+    mapping = Column(JSON, default=dict)                    # 映射表（map类型用）
+    priority = Column(Integer, default=100)                 # 优先级（越小越优先）
+    enabled = Column(Boolean, default=True)                 # 是否启用
+    description = Column(String(300), default="")           # 规则说明
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 # ---------- 社交聊天 ----------
 
 class ChatRoom(Base):

@@ -12,7 +12,7 @@ from .models import models  # noqa: ensure all models imported
 from .models.models import Agent as AgentModel, User
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
-from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules
 from .ai.llm_service import llm_service
 from sqlalchemy import select
 import re
@@ -62,6 +62,7 @@ app.include_router(chat.router)
 app.include_router(moderation.router)
 app.include_router(admin.router)
 app.include_router(recommend.router)
+app.include_router(cleaning_rules.router)
 
 
 # ---------- WebSocket 端点 ----------
