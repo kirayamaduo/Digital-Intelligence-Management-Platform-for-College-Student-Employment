@@ -154,19 +154,16 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             await manager.broadcast(room_id, {"type": "agent_reply", "agent_name": found_agent.name, "agent_id": found_agent.id, "content": reply, "reply_to": content, "timestamp": str(__import__("datetime").datetime.now())})
                             await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": str(__import__("datetime").datetime.now())})
                             
-                            # 将机器人回复存入DB（持久化，刷新不丢失）
+                            # ★ 直接写DB保存机器人回复（同步sqlite3绕过async session问题）
                             try:
-                                async with async_session_factory() as s2:
-                                    from .models.models import ChatMessage as ChatMsgModel
-                                    agent_msg = ChatMsgModel(
-                                        room_id=room_id,
-                                        user_id=0,  # 0 表示机器人
-                                        content=f"[{found_agent.name}] {reply}",
-                                    )
-                                    s2.add(agent_msg)
-                                    await s2.commit()
-                            except:
-                                pass
+                                import sqlite3 as _s3
+                                _c = _s3.connect("./career_platform.db")
+                                _c.execute("INSERT INTO chat_messages (room_id,user_id,content,created_at) VALUES (?,?,?,?)",
+                                    (room_id, 0, f"[{found_agent.name}] {reply}", str(__import__("datetime").datetime.now())))
+                                _c.commit()
+                                _c.close()
+                            except Exception as _e:
+                                print(f"[agent-reply-db] save error: {_e}")
                         else:
                             await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": str(__import__("datetime").datetime.now())})
                     except Exception as e:
