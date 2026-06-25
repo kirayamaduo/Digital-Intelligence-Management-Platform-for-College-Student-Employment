@@ -1,21 +1,128 @@
 """FastAPI 应用入口"""
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
-import sqlite3
 
 from .core.config import settings
 from .db.database import init_db, close_db, async_session_factory
 from .models import models  # noqa: ensure all models imported
-from .models.models import Agent as AgentModel, User
+from .core.security import decode_token, hash_password
+from .models.models import (
+    Agent as AgentModel,
+    ChatMessage as ChatMsgModel,
+    ChatRoom,
+    ChatRoomMember,
+    ModerationRecord,
+    User,
+    UserRole,
+    UserStatus,
+)
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
 from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules
 from .ai.llm_service import llm_service
 from sqlalchemy import select
 import re
+from datetime import datetime, timezone
+from typing import Optional
+
+
+async def persist_chat_message(
+    room_id: int,
+    user_id: Optional[int],
+    content: str,
+    run_moderation: bool = False,
+    created_at: Optional[datetime] = None,
+) -> tuple[int, datetime]:
+    """Persist one chat message and optionally run moderation for user messages."""
+    created_at = created_at or datetime.now(timezone.utc)
+    async with async_session_factory() as session:
+        stored_user_id = user_id
+        if stored_user_id is None:
+            result = await session.execute(select(User).where(User.username == "__ai__"))
+            ai_user = result.scalar_one_or_none()
+            if ai_user is None:
+                ai_user = User(
+                    username="__ai__",
+                    email="ai@system.local",
+                    hashed_password=hash_password("__system_ai_no_login__"),
+                    nickname="AI",
+                    role=UserRole.USER,
+                    status=UserStatus.DISABLED,
+                )
+                session.add(ai_user)
+                await session.flush()
+            else:
+                ai_user.status = UserStatus.DISABLED
+                ai_user.role = UserRole.USER
+                if ai_user.hashed_password == "system":
+                    ai_user.hashed_password = hash_password("__system_ai_no_login__")
+            stored_user_id = ai_user.id
+
+        msg = ChatMsgModel(
+            room_id=room_id,
+            user_id=stored_user_id,
+            content=content,
+            created_at=created_at,
+        )
+        session.add(msg)
+        await session.flush()
+
+        if run_moderation and user_id is not None:
+            try:
+                from .skills.registry import registry
+                safety_result = await registry.execute("analyze_message_safety", content=content)
+                risk_level = safety_result.get("risk_level", "normal")
+                if risk_level != "normal":
+                    session.add(ModerationRecord(
+                        message_id=msg.id,
+                        risk_level=risk_level,
+                        risk_category=safety_result.get("risk_category", ""),
+                        analysis=safety_result.get("analysis", ""),
+                    ))
+            except Exception as exc:
+                print(f"[moderation] analyze error: {exc}")
+
+        await session.commit()
+        return msg.id, msg.created_at
+
+
+async def authenticate_ws_user(websocket: WebSocket, auth_data: dict) -> tuple[int, str, str]:
+    token = websocket.query_params.get("token") or auth_data.get("token")
+    if not token:
+        raise ValueError("未提供认证令牌")
+
+    payload = decode_token(token)
+    if payload.get("type") != "access":
+        raise ValueError("Token类型错误")
+
+    user_id = int(payload["sub"])
+    async with async_session_factory() as session:
+        user = await session.get(User, user_id)
+        if not user:
+            raise ValueError("用户不存在")
+        if user.status != UserStatus.ACTIVE:
+            raise ValueError("账号不可用")
+        return user.id, user.username, user.role.value
+
+
+async def ensure_ws_room_access(room_id: int, user_id: int, role: str) -> None:
+    async with async_session_factory() as session:
+        room = await session.get(ChatRoom, room_id)
+        if not room or not room.is_active:
+            raise ValueError("聊天室不存在或已停用")
+        if role == UserRole.ADMIN.value:
+            return
+        result = await session.execute(
+            select(ChatRoomMember).where(
+                ChatRoomMember.room_id == room_id,
+                ChatRoomMember.user_id == user_id,
+            )
+        )
+        if result.scalar_one_or_none() is None:
+            raise ValueError("请先加入该讨论群")
 
 
 @asynccontextmanager
@@ -70,18 +177,24 @@ app.include_router(cleaning_rules.router)
 @app.websocket("/ws/chat/{room_id}")
 async def websocket_chat(websocket: WebSocket, room_id: int):
     """WebSocket聊天端点"""
-    # For simplicity, accept any connection
     await websocket.accept()
+    user_id: Optional[int] = None
+    username = "用户"
     
     try:
         # Wait for auth message first
         auth_data = await websocket.receive_json()
-        user_id = auth_data.get("user_id")
-        username = auth_data.get("username", f"User_{user_id}")
-        
-        if not user_id:
-            await websocket.send_json({"type": "error", "message": "请提供用户信息"})
-            await websocket.close()
+        if auth_data.get("type") != "auth":
+            await websocket.send_json({"type": "error", "message": "请先认证"})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+        try:
+            user_id, username, role = await authenticate_ws_user(websocket, auth_data)
+            await ensure_ws_room_access(room_id, user_id, role)
+        except Exception as exc:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
         
         await manager.connect(websocket, room_id, user_id)
@@ -90,7 +203,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
         await manager.broadcast(room_id, {
             "type": "system",
             "content": f"{username} 加入了聊天室",
-            "timestamp": str(__import__("datetime").datetime.now()),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         })
         
         while True:
@@ -105,11 +218,35 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                 content = data.get("content", "").strip()
                 if not content:
                     continue
+
+                created_at = datetime.now(timezone.utc)
+                try:
+                    message_id, created_at = await persist_chat_message(
+                        room_id=room_id,
+                        user_id=user_id,
+                        content=content,
+                        run_moderation=True,
+                        created_at=created_at,
+                    )
+                except Exception as exc:
+                    print(f"[chat-message-db] save error: {exc}")
+                    await websocket.send_json({"type": "error", "message": "消息保存失败，请稍后重试"})
+                    continue
+
+                await manager.broadcast(room_id, {
+                    "type": "message",
+                    "id": message_id,
+                    "room_id": room_id,
+                    "user_id": user_id,
+                    "username": username,
+                    "content": content,
+                    "timestamp": created_at.isoformat(),
+                    "display_order": message_id * 10,
+                })
                 
                 # --- @机器人 检测 ---
                 # 格式: @机器人名 问题内容
                 mention_match = re.match(r"^@(\S+)\s*(.*)", content)
-                is_mention = False
                 
                 if mention_match:
                     agent_name = mention_match.group(1)
@@ -128,7 +265,6 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     break
                         
                         if found_agent:
-                            is_mention = True
                             sp = found_agent.system_prompt or f"你是{found_agent.name}，一个AI助手。"
                             
                             # 获取用户画像（用独立session）
@@ -143,97 +279,64 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                         if u.target_city: parts.append(f"目标城市：{u.target_city}")
                                         if parts:
                                             sp += "\n用户背景：" + "，".join(parts)
-                            except:
-                                pass  # 用户画像获取失败不影响回复
+                            except Exception as exc:
+                                print(f"[chat-profile] load error: {exc}")
                             
                             reply = await llm_service.chat(
                                 messages=[{"role": "system", "content": sp}, {"role": "user", "content": question}],
                                 provider="deepseek", temperature=found_agent.temperature or 0.7,
                             )
-                            
-                            await manager.broadcast(room_id, {"type": "agent_reply", "agent_name": found_agent.name, "agent_id": found_agent.id, "content": reply, "reply_to": content, "timestamp": str(__import__("datetime").datetime.now())})
-                            await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": str(__import__("datetime").datetime.now())})
-                            
-                            # ★ 直接写DB保存机器人回复（同步sqlite3绕过async session问题）
+
+                            reply_created_at = datetime.now(timezone.utc)
+                            persisted_reply = f"[{found_agent.name}] {reply}"
                             try:
-                                import sqlite3 as _s3
-                                _c = _s3.connect("./career_platform.db")
-                                _c.execute("INSERT INTO chat_messages (room_id,user_id,content,created_at) VALUES (?,?,?,?)",
-                                    (room_id, 0, f"[{found_agent.name}] {reply}", str(__import__("datetime").datetime.now())))
-                                _c.commit()
-                                _c.close()
-                            except Exception as _e:
-                                print(f"[agent-reply-db] save error: {_e}")
+                                reply_id, reply_created_at = await persist_chat_message(
+                                    room_id=room_id,
+                                    user_id=None,
+                                    content=persisted_reply,
+                                    created_at=reply_created_at,
+                                )
+                            except Exception as exc:
+                                print(f"[agent-reply-db] save error: {exc}")
+                                await manager.broadcast(
+                                    room_id,
+                                    {
+                                        "type": "system",
+                                        "content": "AI助手回复保存失败，请稍后重试",
+                                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                                    },
+                                )
+                                continue
+                             
+                            await manager.broadcast(room_id, {"type": "agent_reply", "id": reply_id, "agent_name": found_agent.name, "agent_id": found_agent.id, "content": persisted_reply, "reply_to": content, "timestamp": reply_created_at.isoformat(), "display_order": reply_id * 10})
+                            await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": datetime.now(timezone.utc).isoformat()})
+                            
                         else:
-                            await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": str(__import__("datetime").datetime.now())})
+                            await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": datetime.now(timezone.utc).isoformat()})
                     except Exception as e:
                         print(f"@mention error: {e}")
                         import traceback
                         traceback.print_exc()
                         try:
-                            await manager.broadcast(room_id, {"type": "system", "content": f"AI助手响应异常，请稍后重试", "timestamp": str(__import__("datetime").datetime.now())})
-                        except: pass
-                
-                if not is_mention:
-                    # 普通消息，正常广播
-                    message_payload = {
-                        "type": "message",
-                        "room_id": room_id,
-                        "user_id": user_id,
-                        "username": username,
-                        "content": content,
-                        "timestamp": str(__import__("datetime").datetime.now()),
-                    }
-                    await manager.broadcast(room_id, message_payload)
-                
-                # Store to DB + 自动审核 (fire-and-forget)
-                try:
-                    async with async_session_factory() as session:
-                        from .models.models import ChatMessage as ChatMsgModel, ModerationRecord
-                        msg = ChatMsgModel(
-                            room_id=room_id,
-                            user_id=user_id,
-                            content=content,
-                        )
-                        session.add(msg)
-                        await session.flush()  # 获取 msg.id
-                        
-                        # 自动审核：调用 analyze_message_safety 技能分析消息
-                        try:
-                            from .skills.registry import registry
-                            safety_result = await registry.execute("analyze_message_safety", content=content)
-                            risk_level = safety_result.get("risk_level", "normal")
-                            risk_category = safety_result.get("risk_category", "")
-                            analysis = safety_result.get("analysis", "")
-                            
-                            if risk_level != "normal":
-                                mod = ModerationRecord(
-                                    message_id=msg.id,
-                                    risk_level=risk_level,
-                                    risk_category=risk_category,
-                                    analysis=analysis,
-                                )
-                                session.add(mod)
-                        except:
-                            pass  # 审核失败不影响消息发送
-                        
-                        await session.commit()
-                except:
-                    pass  # DB store failure is non-critical for chat
+                            await manager.broadcast(room_id, {"type": "system", "content": f"AI助手响应异常，请稍后重试", "timestamp": datetime.now(timezone.utc).isoformat()})
+                        except Exception:
+                            pass
     
     except WebSocketDisconnect:
-        manager.disconnect(websocket, room_id)
+        if user_id is not None:
+            manager.disconnect(websocket, room_id)
         await manager.broadcast(room_id, {
             "type": "system",
             "content": f"用户离开了聊天室",
-            "timestamp": str(__import__("datetime").datetime.now()),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         })
     except Exception as e:
-        manager.disconnect(websocket, room_id)
+        if user_id is not None:
+            manager.disconnect(websocket, room_id)
         print(f"WebSocket error: {e}")
         try:
             await websocket.send_json({"type": "error", "message": f"服务异常: {str(e)[:100]}"})
-        except:
+        except Exception:
             pass
 
 

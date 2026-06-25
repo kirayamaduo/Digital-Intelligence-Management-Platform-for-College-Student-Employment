@@ -246,6 +246,7 @@ async function fetchUserProfile() {
   try {
     const res: any = await api.get('/api/v1/auth/me')
     userProfile.value = res.data
+    if (res.data?.id) currentUserId.value = res.data.id
   } catch {}
 }
 
@@ -258,6 +259,51 @@ async function fetchAllUsers() {
 
 function isRoomMember(userId: number) {
   return roomMembers.value.some((m: any) => m.id === userId)
+}
+
+function messageTimeValue(msg: any) {
+  const parsed = msg.created_at ? Date.parse(msg.created_at) : NaN
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+function sortMessages() {
+  messages.value.sort((a: any, b: any) => {
+    const aOrder = Number(a.display_order ?? a.id) || 0
+    const bOrder = Number(b.display_order ?? b.id) || 0
+    if (aOrder && bOrder && aOrder !== bOrder) return aOrder - bOrder
+    const byTime = messageTimeValue(a) - messageTimeValue(b)
+    if (byTime !== 0) return byTime
+    return (Number(a.id) || 0) - (Number(b.id) || 0)
+  })
+}
+
+function scrollToBottom() {
+  nextTick(() => {
+    if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+  })
+}
+
+function upsertMessage(message: any) {
+  const idxById = message.id ? messages.value.findIndex((m: any) => m.id === message.id) : -1
+  const idxByOptimistic = message.user_id === currentUserId.value
+    ? messages.value.findIndex((m: any) => m._optimistic && m.content === message.content)
+    : -1
+  const idx = idxById >= 0 ? idxById : idxByOptimistic
+  if (idx >= 0) {
+    messages.value[idx] = {
+      ...messages.value[idx],
+      ...message,
+      display_order: message.display_order ?? messages.value[idx].display_order ?? message.id,
+      _optimistic: false,
+    }
+  } else {
+    messages.value.push({
+      ...message,
+      display_order: message.display_order ?? message.id ?? Date.now(),
+    })
+  }
+  sortMessages()
+  scrollToBottom()
 }
 
 async function joinRoom(room: any) {
@@ -290,11 +336,15 @@ async function selectRoom(room: any) {
   
   // Fetch room detail (with members)
   await fetchRoomDetail(room.id)
+  if (!isRoomJoined(room.id)) {
+    return
+  }
   
   // Fetch message history
   try {
     const res: any = await api.get(`/api/v1/chat/rooms/${room.id}/messages`, { params: { page: 1, page_size: 50 } })
     messages.value = res.data?.items || []
+    sortMessages()
   } catch {}
   
   // Connect WebSocket
@@ -317,75 +367,65 @@ async function fetchRoomDetail(roomId: number) {
 }
 
 function connectWS(roomId: number) {
-  const userId = authStore.user?.id || 1
+  const token = localStorage.getItem('access_token')
+  if (!token) return
+
+  const userId = authStore.user?.id || userProfile.value?.id || currentUserId.value
   currentUserId.value = userId
-  const username = authStore.user?.username || 'admin'
   
   if (ws) { ws.close(); ws = null }
   
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const host = window.location.host
-  ws = new WebSocket(`${protocol}//${host}/ws/chat/${roomId}`)
+  ws = new WebSocket(`${protocol}//${host}/ws/chat/${roomId}?token=${encodeURIComponent(token)}`)
   
   ws.onopen = () => {
     wsConnected.value = true
-    ws?.send(JSON.stringify({ type: 'auth', user_id: userId, username }))
+    ws?.send(JSON.stringify({ type: 'auth', token }))
   }
   
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
-      // 如果是自己的消息且已乐观渲染，跳过避免重复
-      if (data.user_id === currentUserId.value && 
-          messages.value.some(m => m._optimistic && m.content === data.content)) {
-        // 替换乐观消息为服务端版本
-        const idx = messages.value.findIndex(m => m._optimistic && m.content === data.content)
-        if (idx >= 0) {
-          messages.value[idx] = {
-            id: Date.now(),
-            room_id: roomId,
-            user_id: data.user_id,
-            username: data.username,
-            content: data.content,
-            created_at: data.timestamp,
-          }
-        }
-        return
-      }
-      messages.value.push({
-        id: Date.now(),
+      upsertMessage({
+        id: data.id || Date.now(),
         room_id: roomId,
         user_id: data.user_id,
         username: data.username,
         content: data.content,
         created_at: data.timestamp,
-      })
-      nextTick(() => {
-        if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+        display_order: data.display_order ?? data.id,
       })
     } else if (data.type === 'agent_reply') {
       // AI机器人回复
-      messages.value.push({
-        id: Date.now(),
+      upsertMessage({
+        id: data.id || Date.now(),
         room_id: roomId,
         user_id: -data.agent_id, // 负ID表示机器人
         username: '🤖 ' + data.agent_name,
         content: data.content,
         created_at: data.timestamp,
+        display_order: data.display_order ?? data.id,
         is_agent: true,
         agent_name: data.agent_name,
       })
-      nextTick(() => {
-        if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
-      })
     } else if (data.type === 'system') {
-      messages.value.push({
+      upsertMessage({
         id: Date.now(),
         room_id: roomId,
         user_id: 0,
         username: '系统',
         content: data.content,
         created_at: data.timestamp,
+      })
+    } else if (data.type === 'error') {
+      upsertMessage({
+        id: Date.now(),
+        room_id: roomId,
+        user_id: 0,
+        username: '系统',
+        content: data.message || '消息发送失败',
+        created_at: new Date().toISOString(),
       })
     }
   }
@@ -410,6 +450,7 @@ function sendMessage() {
     username: authStore.user?.username || '我',
     content: content,
     created_at: new Date().toISOString(),
+    display_order: Date.now(),
     _optimistic: true,
   })
   ws.send(JSON.stringify({ type: 'message', content }))
@@ -431,7 +472,18 @@ async function createRoom() {
   } catch {}
 }
 
-function formatTime(t: string) { return t ? t.slice(11, 19) : '' }
+function formatTime(t: string) {
+  if (!t) return ''
+  const d = new Date(t)
+  if (Number.isNaN(d.getTime())) return t.slice(11, 19)
+  return d.toLocaleTimeString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}
 
 onMounted(() => {
   fetchRooms()

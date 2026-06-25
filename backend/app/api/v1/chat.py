@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+import re
 from ...db.database import get_db
 from ...models.models import ChatRoom, ChatRoomMember, ChatMessage, User as UserModel
-from ...schemas.schemas import ChatRoomOut, ChatMessageOut, ApiResponse
+from ...schemas.schemas import ApiResponse
 from ...core.security import get_current_user, require_admin
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
@@ -11,6 +15,35 @@ router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
 
 def _get_user_id(user_dict: dict) -> int:
     return int(user_dict["sub"])
+
+
+def _is_admin(user_dict: dict) -> bool:
+    return user_dict.get("role") == "admin"
+
+
+async def _get_membership(db: AsyncSession, room_id: int, user_id: int) -> ChatRoomMember | None:
+    result = await db.execute(
+        select(ChatRoomMember).where(
+            ChatRoomMember.room_id == room_id,
+            ChatRoomMember.user_id == user_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def _ensure_room_member_or_admin(
+    db: AsyncSession,
+    room_id: int,
+    current_user: dict,
+) -> None:
+    if _is_admin(current_user):
+        return
+    if await _get_membership(db, room_id, _get_user_id(current_user)):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only room members can access this chat room",
+    )
 
 
 @router.get("/rooms", response_model=ApiResponse)
@@ -62,13 +95,11 @@ async def list_rooms(
     return {"code": 200, "data": rooms}
 
 
-from pydantic import BaseModel
-
 class RoomCreate(BaseModel):
     name: str
     description: str = ""
     room_type: str = "group"
-    tags: list[str] = []
+    tags: list[str] = Field(default_factory=list)
 
 
 @router.post("/rooms", response_model=ApiResponse)
@@ -107,6 +138,7 @@ async def get_room_detail(
     room = await db.get(ChatRoom, room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    await _ensure_room_member_or_admin(db, room_id, current_user)
 
     # Fetch members
     member_stmt = (
@@ -146,10 +178,11 @@ async def get_room_detail(
 @router.post("/rooms/{room_id}/join", response_model=ApiResponse)
 async def join_room(
     room_id: int,
+    target_user_id: Optional[int] = Query(None, alias="user_id"),
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """Current user joins a room."""
+    """Current user joins a room; admins may add a target user."""
     room = await db.get(ChatRoom, room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
@@ -157,17 +190,23 @@ async def join_room(
     if not room.is_active:
         raise HTTPException(status_code=400, detail="Room is not active")
 
-    # Check if already a member
-    existing = await db.execute(
-        select(ChatRoomMember).where(
-            ChatRoomMember.room_id == room_id,
-            ChatRoomMember.user_id == _get_user_id(current_user),
+    current_user_id = _get_user_id(current_user)
+    member_user_id = target_user_id or current_user_id
+    if member_user_id != current_user_id and not _is_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins can invite other users",
         )
-    )
-    if existing.scalar_one_or_none():
+
+    user = await db.get(UserModel, member_user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Check if already a member
+    if await _get_membership(db, room_id, member_user_id):
         raise HTTPException(status_code=400, detail="Already a member of this room")
 
-    member = ChatRoomMember(room_id=room_id, user_id=_get_user_id(current_user))
+    member = ChatRoomMember(room_id=room_id, user_id=member_user_id)
     db.add(member)
     await db.commit()
 
@@ -184,6 +223,7 @@ async def leave_room(
     room = await db.get(ChatRoom, room_id)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    await _ensure_room_member_or_admin(db, room_id, current_user)
 
     member = await db.execute(
         select(ChatRoomMember).where(
@@ -226,25 +266,52 @@ async def get_room_messages(
         select(ChatMessage, UserModel.nickname, UserModel.username)
         .outerjoin(UserModel, UserModel.id == ChatMessage.user_id)
         .where(ChatMessage.room_id == room_id)
-        .order_by(ChatMessage.created_at.desc())
+        .order_by(ChatMessage.id.desc())
         .offset(offset)
         .limit(page_size)
     )
     msg_result = await db.execute(msg_stmt)
-    messages = [
-        {
+    def get_ai_agent_name(content: str) -> str:
+        match = re.match(r"^\[([^\]]+)\]", content or "")
+        return match.group(1) if match else ""
+
+    def get_mentioned_agent_name(content: str) -> str:
+        match = re.match(r"^@(\S+)", content or "")
+        return match.group(1) if match else ""
+
+    messages = []
+    rows = msg_result.all()
+    rows.sort(key=lambda row: row.ChatMessage.id)
+    for msg in rows:
+        is_ai = msg.username == "__ai__" or msg.ChatMessage.user_id in (None, 0)
+        messages.append({
             "id": msg.ChatMessage.id,
             "room_id": msg.ChatMessage.room_id,
-            "user_id": msg.ChatMessage.user_id,
+            "user_id": 0 if is_ai else msg.ChatMessage.user_id,
             "content": msg.ChatMessage.content,
-            "nickname": msg.nickname or ("AI" if msg.ChatMessage.user_id == 0 else ""),
-            "username": msg.username or ("AI" if msg.ChatMessage.user_id == 0 else ""),
+            "nickname": "AI" if is_ai else (msg.nickname or ""),
+            "username": "AI" if is_ai else (msg.username or ""),
             "created_at": msg.ChatMessage.created_at.isoformat()
             if msg.ChatMessage.created_at
             else None,
-        }
-        for msg in msg_result.all()
-    ]
+            "display_order": msg.ChatMessage.id * 10,
+        })
+
+    # Legacy data from the previous WebSocket flow can have the AI reply inserted
+    # immediately before its @ mention. Keep DB ids intact, but fix display order.
+    for idx in range(len(messages) - 1):
+        current = messages[idx]
+        next_msg = messages[idx + 1]
+        if current["user_id"] != 0 or not str(next_msg["content"]).startswith("@"):
+            continue
+        ai_agent = get_ai_agent_name(current["content"])
+        mentioned_agent = get_mentioned_agent_name(next_msg["content"])
+        if ai_agent and mentioned_agent and ai_agent != mentioned_agent:
+            continue
+        current["display_order"] = next_msg["id"] * 10 + 1
+        next_msg["display_order"] = current["id"] * 10
+
+    messages.sort(key=lambda item: item["display_order"])
 
     return {
         "code": 200,
