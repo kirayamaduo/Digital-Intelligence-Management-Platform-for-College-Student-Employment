@@ -189,16 +189,37 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                     }
                     await manager.broadcast(room_id, message_payload)
                 
-                # Store to DB (fire-and-forget)
+                # Store to DB + 自动审核 (fire-and-forget)
                 try:
                     async with async_session_factory() as session:
-                        from .models.models import ChatMessage as ChatMsgModel
+                        from .models.models import ChatMessage as ChatMsgModel, ModerationRecord
                         msg = ChatMsgModel(
                             room_id=room_id,
                             user_id=user_id,
                             content=content,
                         )
                         session.add(msg)
+                        await session.flush()  # 获取 msg.id
+                        
+                        # 自动审核：调用 analyze_message_safety 技能分析消息
+                        try:
+                            from .skills.registry import registry
+                            safety_result = await registry.execute("analyze_message_safety", content=content)
+                            risk_level = safety_result.get("risk_level", "normal")
+                            risk_category = safety_result.get("risk_category", "")
+                            analysis = safety_result.get("analysis", "")
+                            
+                            if risk_level != "normal":
+                                mod = ModerationRecord(
+                                    message_id=msg.id,
+                                    risk_level=risk_level,
+                                    risk_category=risk_category,
+                                    analysis=analysis,
+                                )
+                                session.add(mod)
+                        except:
+                            pass  # 审核失败不影响消息发送
+                        
                         await session.commit()
                 except:
                     pass  # DB store failure is non-critical for chat
