@@ -196,6 +196,7 @@ CareerPlan/
 │   │   │   └── ws_manager.py        # WebSocket 连接管理器
 │   │   ├── models/models.py         # 11 张 ORM 表
 │   │   └── main.py                  # 应用入口 + WS端点
+│   ├── tests/                       # 自检/集成/演示脚本
 │   ├── seed.py                      # 生产环境初始化脚本
 │   └── requirements.txt
 │
@@ -230,7 +231,11 @@ CareerPlan/
 │           ├── profile/             # 个人画像（专业/城市/岗位/阶段/技能）
 │           └── auth/                # 登录/注册
 │
-├── user_prototype/                  # 用户端静态 HTML 原型（设计评审用）
+├── docs/
+│   ├── *.md                         # 需求、评审与说明文档
+│   └── prototypes/user/             # 用户端静态 HTML 原型（设计评审用）
+├── start.bat / start.sh             # 一键启动脚本
+├── setup_api_key.bat / setup_api_key.sh # API Key 配置脚本
 └── README.md
 ```
 
@@ -391,7 +396,7 @@ CareerPlan/
 智能问数 → 自然语言→受控只读SQL→图表/表格+中文解释(+我的问数历史)
 数字员工 → 选择Agent对话(function calling 查库作答)
 讨论交流 → 群聊(加入/@机器人) + 单聊(1:1 私信, WS)
-智能推荐 → 相似同学(画像打分)→发起单聊 / 推荐讨论组→加入
+智能推荐 → 相似同学(规则+轻量向量混合)→发起单聊 / 推荐讨论组→加入
 ↓
 画像更新 → 推荐与匹配重新计算
 ```

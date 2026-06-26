@@ -1,11 +1,13 @@
-import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """Smoke test for LangChain agent memory and room-context injection."""
 from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import tempfile
 from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 db_file = os.path.join(tempfile.gettempdir(), "careerplan_agent_memory_check.db")
 if os.path.exists(db_file):
