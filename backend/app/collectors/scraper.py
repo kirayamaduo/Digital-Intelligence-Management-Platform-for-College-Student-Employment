@@ -10,6 +10,7 @@ import json
 import httpx
 import re
 from datetime import datetime, date
+from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from typing import Optional
 from sqlalchemy import select
@@ -47,24 +48,28 @@ async def fetch_page(url: str, headers: Optional[dict] = None) -> str:
         return resp.text
 
 
-async def parse_policy_articles(html: str, source_name: str) -> list[dict]:
-    """解析政策文章列表 - 通用适配器"""
+async def parse_policy_articles(html: str, source_name: str, base_url: str = "") -> list[dict]:
+    """解析政策/资讯文章列表 - 通用适配器（按 base_url 正确解析相对链接）。"""
     soup = BeautifulSoup(html, "html.parser")
     articles = []
+    seen = set()
     for link in soup.select("a[href]"):
         text = link.get_text(strip=True)
-        href = link.get("href", "")
-        if len(text) >= 8 and any("一" <= c <= "鿿" for c in text):
-            articles.append({
-                "title": text,
-                "url": (
-                    href if href.startswith("http")
-                    else f"https://edu.sc.gov.cn{href}" if href.startswith("/")
-                    else href
-                ),
-                "source": source_name,
-                "publish_date": date.today(),
-            })
+        href = (link.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        # 标题：足够长且含中文，过滤导航/版权类短链
+        if len(text) < 8 or not any("一" <= c <= "鿿" for c in text):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        articles.append({
+            "title": text,
+            "url": urljoin(base_url, href) if base_url else href,
+            "source": source_name,
+            "publish_date": date.today(),
+        })
     return articles[:30]
 
 
@@ -319,7 +324,7 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
     # 默认：政府/资讯类静态站点的文章抓取
     try:
         html = await fetch_page(source.url, source.headers or None)
-        articles = await parse_policy_articles(html, source.name)
+        articles = await parse_policy_articles(html, source.name, source.url)
         inserted = 0
         for article in articles:
             db.add(OddsCollectedRecord(

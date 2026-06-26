@@ -67,16 +67,19 @@ SEED_AGENTS = [
 # 3. 数据源（含真实可爬网站）
 # ========================================================================
 SEED_SOURCES = [
+    # ---- 国内政策/资讯（静态站，文章抓取，实测可用）----
+    ("中国政府网-最新政策",  "https://www.gov.cn/zhengce/zuixin/",                             "static",   "daily"),
+    ("教育部-新闻动态",      "http://www.moe.gov.cn/jyb_xwfb/",                                "static",   "daily"),
+    ("国家大学生就业服务平台", "https://www.ncss.cn/",                                          "static",   "daily"),
+    ("研招网-考研资讯",      "https://yz.chsi.com.cn/kyzx/jyxd/",                              "static",   "weekly"),
     ("四川省教育厅",        "https://edu.sc.gov.cn/",                                          "static",   "daily"),
-    ("人社部就业信息",      "https://www.mohrss.gov.cn/SYrlzyhshbzb/zwgk/gggs/",              "static",   "daily"),
-    ("成都人才网",          "https://www.rc114.com/",                                         "api",      "daily"),
-    ("四川省人社厅",        "https://rst.sc.gov.cn/",                                         "static",   "weekly"),
+    # ---- 国内岗位（静态页，LLM 智能抽取，实测可用）----
+    ("成都人才网",          "https://www.rc114.com/",                                         "job",      "daily"),
+    ("清华大学就业网",      "https://career.tsinghua.edu.cn/",                                "job",      "weekly"),
+    # ---- 海外/技术社区（真实实时）----
     ("RemoteOK 远程岗位",   "https://remoteok.com/api",                                       "job",      "daily"),
     ("V2EX 酷工作频道",     "https://www.v2ex.com/go/jobs",                                   "job",      "daily"),
     ("GitHub 趋势(中文)",    "https://github.com/trending?since=weekly&spoken_language_code=zh","job",     "daily"),
-    ("Python.org 岗位",     "https://www.python.org/jobs/",                                   "job",      "weekly"),
-    ("Stack Overflow Jobs", "https://stackoverflow.com/jobs",                                 "job",      "daily"),
-    ("百度搜索-成都招聘",    "https://www.baidu.com/s?wd=成都+前端开发+招聘",                     "job",      "daily"),
 ]
 
 # ========================================================================
