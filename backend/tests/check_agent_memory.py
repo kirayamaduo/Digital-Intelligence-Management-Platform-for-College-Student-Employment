@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """Smoke test for LangChain agent memory and room-context injection."""
 from __future__ import annotations
 

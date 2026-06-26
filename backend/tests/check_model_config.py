@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """验证：系统设置持久化 + provider/模型动态解析 + 管理端接口 + demo 回退。"""
 import os, sys, asyncio
 DB = os.path.join(os.path.dirname(__file__), "_model_test.db")

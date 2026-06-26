@@ -9,19 +9,12 @@ class Settings(BaseSettings):
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = True
 
-    # MySQL
-    DB_HOST: str = "localhost"
-    DB_PORT: int = 3306
-    DB_USER: str = "root"
-    DB_PASS: str = "root"
-    DB_NAME: str = "career_platform"
-    DATABASE_URL: Optional[str] = None
+    # 数据库（统一使用 SQLite；如需自定义路径用 DATABASE_URL 覆盖）
+    DATABASE_URL: str = "sqlite+aiosqlite:///./career_platform.db"
 
     @property
     def db_url(self) -> str:
-        if self.DATABASE_URL:
-            return self.DATABASE_URL
-        return f"mysql+aiomysql://{self.DB_USER}:{self.DB_PASS}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}?charset=utf8mb4"
+        return self.DATABASE_URL
 
     # Redis
     REDIS_HOST: str = "localhost"
@@ -60,6 +53,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
+        extra = "ignore"  # 忽略历史遗留的 DB_HOST 等未知环境变量，避免报错
 
 
 settings = Settings()

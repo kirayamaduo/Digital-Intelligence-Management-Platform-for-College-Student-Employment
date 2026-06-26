@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """验证 seed.py 产出的库能否正常登录/读资料（读取 DATABASE_URL 指向的库）。"""
 import os, sys
 from fastapi.testclient import TestClient

@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """现场演示：混合推荐 + 多agent协作 + 资料查询员按需爬取（真实 DeepSeek + 真实抓取）。"""
 import os, sys, asyncio
 DB = os.path.join(os.path.dirname(__file__), "_demo.db")

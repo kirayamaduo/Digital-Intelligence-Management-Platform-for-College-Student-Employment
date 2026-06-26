@@ -30,7 +30,7 @@ FastAPI + Vue3 + AI · 新中式极简设计
 
 | 层 | 技术 |
 |------|------|
-| **后端** | Python 3.13 + FastAPI + SQLAlchemy (async) + SQLite/MySQL |
+| **后端** | Python 3.13 + FastAPI + SQLAlchemy (async) + SQLite |
 | **管理前端** | Vue 3 + TypeScript + Pinia + Element Plus + ECharts |
 | **用户前端** | Vue 3 + TypeScript + Pinia + WebSocket |
 | **AI** | DeepSeek API (OpenAI 兼容格式) + LLM Service 分发层 + LangChain 记忆增强 |
@@ -304,7 +304,7 @@ CareerPlan/
 - **群聊上下文抓取**：在群聊 `@数字员工` 时，自动读取当前房间最近消息并注入上下文
 - **用户画像注入**：自动携带专业、目标城市、目标岗位、阶段、技能等画像信息
 - **技能保留**：继续支持原有 function calling 工具，如 `query_career_data`、`extract_keywords`
-- **本地自检**：运行 `python _agent_memory_check.py` 可验证上下文注入与记忆累积
+- **本地自检**：运行 `python tests/check_agent_memory.py` 可验证上下文注入与记忆累积
 
 ### 模型管理（可在管理端切换 provider/模型）
 
@@ -312,7 +312,7 @@ CareerPlan/
 - **动态路由**：`llm_service` 调用时读取当前 provider，模型解析优先级为「Agent.model（与 provider 匹配时）> 设置里的模型名 > provider 默认」，因此每个数字员工可用不同模型，跨 provider 不匹配会自动回退默认。
 - **Key 只走环境变量**：API Key 仅从 `.env`/环境变量读取，管理端只显示「已配置/未配置」，不回显、不接收明文。用 `setup_api_key.bat`(Windows) / `setup_api_key.sh`(macOS/Linux) 配置 `DEEPSEEK_API_KEY` / `KIMI_API_KEY`。
 - **未配置对应 Key 时**自动回退演示回复，不报错。
-- 自检：`python _model_verify.py`（设置持久化 + provider/模型解析 + demo 回退）。
+- 自检：`python tests/check_model_config.py`（设置持久化 + provider/模型解析 + demo 回退）。
 
 ### 混合推荐 + 轻量向量库
 
@@ -338,7 +338,7 @@ CareerPlan/
 用法：群聊 `@员工A @员工B 问题` 指定团队；或 `@团队 / @全体 问题` 让协调员**自动组队**（从面向用户的在岗员工里挑选，排除后台审核员）。聊天会先广播「协调员分工」，再依次给出各专家回答与最终综合。
 
 > LLM 调用含限流退避重试；Kimi/DeepSeek 均已实测通过（规划→分工→function calling→综合）。
-> 自检：`python _feature_verify.py`、`python _feature_live.py`、`python _model_verify.py`、`python _demo.py`。
+> 自检脚本统一放在 `backend/tests/`，从 `backend/` 目录运行，如 `python tests/check_features.py`、`tests/check_features_live.py`、`tests/check_model_config.py`、`tests/demo.py`。
 
 ---
 
@@ -416,8 +416,11 @@ CareerPlan/
 ```bash
 cd backend
 
-# 验证 LangChain 记忆、群聊上下文注入、短期记忆累积
-python _agent_memory_check.py
+# 自检脚本统一在 backend/tests/（从 backend 目录运行）
+python tests/check_features.py        # 向量/安全闸/混合推荐/多@
+python tests/check_model_config.py    # 模型切换/持久化/demo 回退
+python tests/check_agent_memory.py    # LangChain 记忆与上下文注入
+python tests/demo.py                  # 完整演示（需 API Key）
 
 # 编译检查后端代码
 python -m compileall app -q

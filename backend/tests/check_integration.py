@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """端到端联调脚本（自包含，不触碰真实 MySQL）。
 
 - 使用临时 SQLite 库（DATABASE_URL 覆盖）

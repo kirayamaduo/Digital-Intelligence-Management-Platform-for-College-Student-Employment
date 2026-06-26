@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """真实 DeepSeek 联通测试（自包含，不触碰真实库）。
 
 临时 SQLite + 注入真实 DEEPSEEK_API_KEY，验证：

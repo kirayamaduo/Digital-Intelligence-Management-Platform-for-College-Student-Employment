@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """真实 DeepSeek 联调：多 agent 协作综合 + 受控爬取执行（临时库，注入 key）。"""
 import os, sys, asyncio
 DB = os.path.join(os.path.dirname(__file__), "_featlive.db")

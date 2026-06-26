@@ -1,53 +1,43 @@
-# Python
+# ---- Python ----
 __pycache__/
 *.py[cod]
 *.egg-info/
-dist/
-build/
+*.egg
 .venv/
 venv/
-*.egg
+build/
 
-# Node
+# ---- Node ----
 node_modules/
 dist/
+dist-ssr/
 .vite/
+*.local
 
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# Env
+# ---- 环境变量 / 密钥 ----
 .env
-.env.local
-*.env
+.env.*
 
-# OS
-.DS_Store
-Thumbs.db
+# ---- 数据库（统一 SQLite，不入库）----
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
 
-# Logs
+# ---- 日志 ----
 *.log
 logs/
 
-# Alembic
-*.pyc
+# ---- IDE / OS ----
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
 
-# Uploads
+# ---- 其它 ----
+screenshot*.png
 uploads/
 media/
-
-# Screenshots
-screenshot*.png
-
-# Test artifacts
-login_resp.json
-*.sh
-# 例外：保留一键启动脚本，供团队使用
-!start.sh
-!setup_api_key.sh
-
-# temp test dbs
-backend/_*.db

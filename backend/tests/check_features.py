@@ -1,3 +1,4 @@
+import os as _o, sys as _s; _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 """验证新特性：向量库、混合推荐、爬取安全闸、多@解析（临时 SQLite，不触真实库）。"""
 import os, sys, asyncio
 DB = os.path.join(os.path.dirname(__file__), "_feat_test.db")
