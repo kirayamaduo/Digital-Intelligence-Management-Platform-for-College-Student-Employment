@@ -95,24 +95,22 @@ if not exist "career_platform.db" (
     echo   DB exists, skip seed
 )
 
-echo   Checking API server (port %API_PORT%)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing http://%API_HOST%:%API_PORT%/health -TimeoutSec 3; if ($r.StatusCode -eq 200) { exit 0 } } catch { }; exit 1"
+echo   Freeing API port %API_PORT%...
+call :free_port %API_PORT% Backend
 if errorlevel 1 (
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-NetTCPConnection -LocalPort %API_PORT% -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; Write-Host ('  [ERROR] Port %API_PORT% is already used by PID ' + $c.OwningProcess + ' (' + $p.ProcessName + ').'); Write-Host '          Close that process or change API_PORT in start.bat.'; exit 2 }; exit 0"
-    if errorlevel 2 goto :fail
+    echo   [ERROR] Could not free API port %API_PORT%.
+    goto :fail
+)
 
-    echo   Starting API server (port %API_PORT%)...
-    start "CareerPlan-Backend" cmd /k "cd /d "%BACKEND%" && call .venv\Scripts\activate.bat && uvicorn app.main:app --host %API_HOST% --port %API_PORT% --reload"
-    timeout /t 6 /nobreak >nul
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing http://%API_HOST%:%API_PORT%/health -TimeoutSec 10; if ($r.StatusCode -ne 200) { exit 1 } } catch { exit 1 }"
-    if errorlevel 1 (
-        echo   [ERROR] Backend health check failed. Check the CareerPlan-Backend window.
-        goto :fail
-    ) else (
-        echo   Backend health check passed.
-    )
+echo   Starting API server (port %API_PORT%)...
+start "CareerPlan-Backend" cmd /k "cd /d ""%BACKEND%"" && call .venv\Scripts\activate.bat && uvicorn app.main:app --host %API_HOST% --port %API_PORT% --reload"
+timeout /t 6 /nobreak >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing http://%API_HOST%:%API_PORT%/health -TimeoutSec 10; if ($r.StatusCode -ne 200) { exit 1 } } catch { exit 1 }"
+if errorlevel 1 (
+    echo   [ERROR] Backend health check failed. Check the CareerPlan-Backend window.
+    goto :fail
 ) else (
-    echo   Backend already running, reuse it.
+    echo   Backend health check passed.
 )
 
 REM ---- 2. Admin Frontend ----
@@ -127,7 +125,10 @@ if not exist "node_modules" (
     )
     if errorlevel 1 goto :fail
 )
-start "CareerPlan-Admin" cmd /k "cd /d "%ADMIN%" && npx vite --host %ADMIN_HOST% --port %ADMIN_PORT%"
+echo   Freeing admin frontend port %ADMIN_PORT%...
+call :free_port %ADMIN_PORT% Admin
+if errorlevel 1 goto :fail
+start "CareerPlan-Admin" cmd /k "cd /d ""%ADMIN%"" && npx vite --host %ADMIN_HOST% --port %ADMIN_PORT%"
 timeout /t 4 /nobreak >nul
 
 REM ---- 3. User Frontend ----
@@ -142,7 +143,10 @@ if not exist "node_modules" (
     )
     if errorlevel 1 goto :fail
 )
-start "CareerPlan-User" cmd /k "cd /d "%USER%" && npx vite --host %USER_HOST% --port %USER_PORT%"
+echo   Freeing user frontend port %USER_PORT%...
+call :free_port %USER_PORT% User
+if errorlevel 1 goto :fail
+start "CareerPlan-User" cmd /k "cd /d ""%USER%"" && npx vite --host %USER_HOST% --port %USER_PORT%"
 timeout /t 4 /nobreak >nul
 
 echo.
@@ -159,6 +163,13 @@ echo   Optional: run setup_api_key.bat to enable real AI replies.
 echo.
 echo   Press any key to close...
 pause >nul
+exit /b 0
+
+:free_port
+set "PORT_TO_FREE=%~1"
+set "PORT_LABEL=%~2"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $port=[int]$env:PORT_TO_FREE; $label=$env:PORT_LABEL; $conns=Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue; if (-not $conns) { exit 0 }; $owners=$conns | Select-Object -ExpandProperty OwningProcess -Unique; foreach ($ownerId in $owners) { if ($ownerId -eq 0) { continue }; $p=Get-Process -Id $ownerId -ErrorAction SilentlyContinue; if ($p) { Write-Host ('  ' + $label + ' port ' + $port + ' is used by PID ' + $ownerId + ' (' + $p.ProcessName + '), closing it...'); Stop-Process -Id $ownerId -Force -ErrorAction Stop } }; Start-Sleep -Milliseconds 500; exit 0"
+if errorlevel 1 exit /b 1
 exit /b 0
 
 :fail
