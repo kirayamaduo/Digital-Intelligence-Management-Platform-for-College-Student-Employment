@@ -132,6 +132,15 @@ async def execute_crawl(db: AsyncSession, req: CrawlRequest) -> str:
 
     scrape_res = await run_scraper(src, db)
 
+    # 反爬/抓取失败：如实反馈，不编造数据
+    if scrape_res.get("blocked") or (not scrape_res.get("inserted") and scrape_res.get("error")):
+        note = scrape_res.get("error", "未能采集到内容")
+        req.status = "failed"
+        req.result_summary = note[:500]
+        req.reviewed_at = _now()
+        await db.commit()
+        return note
+
     # 清洗本次抓取产生的 ODS
     ods = (
         await db.execute(
@@ -164,10 +173,13 @@ async def execute_crawl(db: AsyncSession, req: CrawlRequest) -> str:
         indexed += 1
     await db.commit()
 
+    samples = "、".join(j.title for j in new_jobs[:3]) if new_jobs else ""
     summary = (
         f"抓取原始 {scrape_res.get('inserted', scrape_res.get('found', 0))} 条，"
         f"清洗入库 {stats.get('cleaned', 0)} 条岗位，向量索引 {indexed} 条。"
     )
+    if samples:
+        summary += f" 示例：{samples}"
     req.status = "done"
     req.result_summary = summary[:500]
     req.reviewed_at = _now()
@@ -218,7 +230,8 @@ async def create_crawl_request(
 
     try:
         summary = await execute_crawl(db, req)
-        return {"status": "done", "id": req.id, "summary": summary}
+        # 反映 execute_crawl 内部真实状态（done / failed）
+        return {"status": req.status, "id": req.id, "summary": summary}
     except Exception as exc:  # noqa: BLE001
         req.status = "failed"
         req.risk_note = str(exc)[:200]

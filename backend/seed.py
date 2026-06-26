@@ -71,6 +71,7 @@ SEED_SOURCES = [
     ("人社部就业信息",      "https://www.mohrss.gov.cn/SYrlzyhshbzb/zwgk/gggs/",              "static",   "daily"),
     ("成都人才网",          "https://www.rc114.com/",                                         "api",      "daily"),
     ("四川省人社厅",        "https://rst.sc.gov.cn/",                                         "static",   "weekly"),
+    ("RemoteOK 远程岗位",   "https://remoteok.com/api",                                       "job",      "daily"),
     ("V2EX 酷工作频道",     "https://www.v2ex.com/go/jobs",                                   "job",      "daily"),
     ("GitHub 趋势(中文)",    "https://github.com/trending?since=weekly&spoken_language_code=zh","job",     "daily"),
     ("Python.org 岗位",     "https://www.python.org/jobs/",                                   "job",      "weekly"),
