@@ -22,7 +22,6 @@ from .models.models import (
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
 from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal
-from .ai.llm_service import llm_service
 from sqlalchemy import select
 import re
 from datetime import datetime, timezone
@@ -267,27 +266,17 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     break
                         
                         if found_agent:
-                            sp = found_agent.system_prompt or f"你是{found_agent.name}，一个AI助手。"
-                            
-                            # 获取用户画像（用独立session）
-                            try:
-                                async with async_session_factory() as sess2:
-                                    user_result = await sess2.execute(select(User).where(User.id == user_id))
-                                    u = user_result.scalar_one_or_none()
-                                    if u:
-                                        parts = []
-                                        if u.major: parts.append(f"专业：{u.major}")
-                                        if u.target_position: parts.append(f"目标岗位：{u.target_position}")
-                                        if u.target_city: parts.append(f"目标城市：{u.target_city}")
-                                        if parts:
-                                            sp += "\n用户背景：" + "，".join(parts)
-                            except Exception as exc:
-                                print(f"[chat-profile] load error: {exc}")
-                            
-                            reply = await llm_service.chat(
-                                messages=[{"role": "system", "content": sp}, {"role": "user", "content": question}],
-                                provider="deepseek", temperature=found_agent.temperature or 0.7,
-                            )
+                            from .ai.agent_memory_service import agent_memory_service
+
+                            async with async_session_factory() as agent_session:
+                                reply = await agent_memory_service.chat_with_agent(
+                                    db=agent_session,
+                                    agent=found_agent,
+                                    user_id=user_id,
+                                    message=question,
+                                    room_id=room_id,
+                                    provider="deepseek",
+                                )
 
                             reply_created_at = datetime.now(timezone.utc)
                             persisted_reply = f"[{found_agent.name}] {reply}"
@@ -309,10 +298,29 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     },
                                 )
                                 continue
-                             
-                            await manager.broadcast(room_id, {"type": "agent_reply", "id": reply_id, "agent_name": found_agent.name, "agent_id": found_agent.id, "content": persisted_reply, "reply_to": content, "timestamp": reply_created_at.isoformat(), "display_order": reply_id * 10})
-                            await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {found_agent.name}", "timestamp": datetime.now(timezone.utc).isoformat()})
-                            
+
+                            await manager.broadcast(
+                                room_id,
+                                {
+                                    "type": "agent_reply",
+                                    "id": reply_id,
+                                    "agent_name": found_agent.name,
+                                    "agent_id": found_agent.id,
+                                    "content": persisted_reply,
+                                    "reply_to": content,
+                                    "timestamp": reply_created_at.isoformat(),
+                                    "display_order": reply_id * 10,
+                                },
+                            )
+                            await manager.broadcast(
+                                room_id,
+                                {
+                                    "type": "system",
+                                    "content": f"{username} @{found_agent.name}",
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                },
+                            )
+                            continue
                         else:
                             await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": datetime.now(timezone.utc).isoformat()})
                     except Exception as e:
