@@ -16,6 +16,12 @@ set "ENV_FILE=%BACKEND%\.env"
 set "PYTHON_CMD="
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+set "API_HOST=127.0.0.1"
+set "API_PORT=9000"
+set "ADMIN_HOST=127.0.0.1"
+set "ADMIN_PORT=5173"
+set "USER_HOST=127.0.0.1"
+set "USER_PORT=5174"
 
 REM ---- 0. Prerequisite checks ----
 where python >nul 2>nul && set "PYTHON_CMD=python"
@@ -89,14 +95,24 @@ if not exist "career_platform.db" (
     echo   DB exists, skip seed
 )
 
-echo   Starting API server (port 9000)...
-start "CareerPlan-Backend" cmd /k "cd /d "%BACKEND%" && call .venv\Scripts\activate.bat && uvicorn app.main:app --host 0.0.0.0 --port 9000 --reload"
-timeout /t 6 /nobreak >nul
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing http://localhost:9000/health -TimeoutSec 10; if ($r.StatusCode -ne 200) { exit 1 } } catch { exit 1 }"
+echo   Checking API server (port %API_PORT%)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing http://%API_HOST%:%API_PORT%/health -TimeoutSec 3; if ($r.StatusCode -eq 200) { exit 0 } } catch { }; exit 1"
 if errorlevel 1 (
-    echo   [WARN] Backend health check failed. Check the CareerPlan-Backend window.
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-NetTCPConnection -LocalPort %API_PORT% -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; Write-Host ('  [ERROR] Port %API_PORT% is already used by PID ' + $c.OwningProcess + ' (' + $p.ProcessName + ').'); Write-Host '          Close that process or change API_PORT in start.bat.'; exit 2 }; exit 0"
+    if errorlevel 2 goto :fail
+
+    echo   Starting API server (port %API_PORT%)...
+    start "CareerPlan-Backend" cmd /k "cd /d "%BACKEND%" && call .venv\Scripts\activate.bat && uvicorn app.main:app --host %API_HOST% --port %API_PORT% --reload"
+    timeout /t 6 /nobreak >nul
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing http://%API_HOST%:%API_PORT%/health -TimeoutSec 10; if ($r.StatusCode -ne 200) { exit 1 } } catch { exit 1 }"
+    if errorlevel 1 (
+        echo   [ERROR] Backend health check failed. Check the CareerPlan-Backend window.
+        goto :fail
+    ) else (
+        echo   Backend health check passed.
+    )
 ) else (
-    echo   Backend health check passed.
+    echo   Backend already running, reuse it.
 )
 
 REM ---- 2. Admin Frontend ----
@@ -111,7 +127,7 @@ if not exist "node_modules" (
     )
     if errorlevel 1 goto :fail
 )
-start "CareerPlan-Admin" cmd /k "cd /d "%ADMIN%" && npx vite --host 0.0.0.0 --port 5173"
+start "CareerPlan-Admin" cmd /k "cd /d "%ADMIN%" && npx vite --host %ADMIN_HOST% --port %ADMIN_PORT%"
 timeout /t 4 /nobreak >nul
 
 REM ---- 3. User Frontend ----
@@ -126,7 +142,7 @@ if not exist "node_modules" (
     )
     if errorlevel 1 goto :fail
 )
-start "CareerPlan-User" cmd /k "cd /d "%USER%" && npx vite --host 0.0.0.0 --port 5174"
+start "CareerPlan-User" cmd /k "cd /d "%USER%" && npx vite --host %USER_HOST% --port %USER_PORT%"
 timeout /t 4 /nobreak >nul
 
 echo.
@@ -134,9 +150,9 @@ echo ========================================
 echo   All services started!
 echo ========================================
 echo.
-echo   Admin: http://localhost:5173
-echo   User:  http://localhost:5174
-echo   API:   http://localhost:9000/docs
+echo   Admin: http://localhost:%ADMIN_PORT%
+echo   User:  http://localhost:%USER_PORT%
+echo   API:   http://localhost:%API_PORT%/docs
 echo.
 echo   Login: admin / admin123
 echo   Optional: run setup_api_key.bat to enable real AI replies.
