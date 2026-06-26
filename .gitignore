@@ -45,3 +45,6 @@ screenshot*.png
 # Test artifacts
 login_resp.json
 *.sh
+# 例外：保留一键启动脚本，供团队使用
+!start.sh
+!setup_api_key.sh
