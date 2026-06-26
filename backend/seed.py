@@ -68,14 +68,28 @@ SEED_AGENTS = [
 # ========================================================================
 SEED_SOURCES = [
     # ---- 国内政策/资讯（静态站，文章抓取，实测可用）----
-    ("中国政府网-最新政策",  "https://www.gov.cn/zhengce/zuixin/",                             "static",   "daily"),
+    ("中国政府网-政策",    "https://www.gov.cn/zhengce/",                                    "static",   "daily"),
     ("教育部-新闻动态",      "http://www.moe.gov.cn/jyb_xwfb/",                                "static",   "daily"),
+    ("教育部-通知公告",      "http://www.moe.gov.cn/jyb_xxgk/s5743/s5745/",                    "static",   "daily"),
+    ("科技部-通知公告",      "https://www.most.gov.cn/tztg/",                                 "static",   "daily"),
+    ("国家统计局-最新发布RSS", "https://www.stats.gov.cn/sj/zxfb/rss.xml",                    "rss",      "daily"),
+    ("中国教育考试网-公告",  "https://www.neea.edu.cn/html1/category/1508/151-1.htm",          "static",   "daily"),
+    ("学信网-就业资讯",      "https://www.chsi.com.cn/jyzx/",                                 "static",   "daily"),
     ("国家大学生就业服务平台", "https://www.ncss.cn/",                                          "static",   "daily"),
     ("研招网-考研资讯",      "https://yz.chsi.com.cn/kyzx/jyxd/",                              "static",   "weekly"),
     ("四川省教育厅",        "https://edu.sc.gov.cn/",                                          "static",   "daily"),
+    ("四川省人社厅",        "https://rst.sc.gov.cn/",                                          "static",   "daily"),
+    ("北京市人社局-通知公告", "https://rsj.beijing.gov.cn/xxgk/tzgg/",                         "static",   "daily"),
+    ("广东省教育厅-公示公告", "https://edu.gd.gov.cn/zwgknew/gsgg/",                           "static",   "daily"),
+    ("重庆市人社局-通知公告", "https://rlsbj.cq.gov.cn/zwxx_182/tzgg/",                        "static",   "daily"),
     # ---- 国内岗位（静态页，LLM 智能抽取，实测可用）----
     ("成都人才网",          "https://www.rc114.com/",                                         "job",      "daily"),
     ("清华大学就业网",      "https://career.tsinghua.edu.cn/",                                "job",      "weekly"),
+    ("上海交通大学就业网",  "https://www.job.sjtu.edu.cn/",                                  "static",   "daily"),
+    ("电子科技大学就业网",  "https://jiuye.uestc.edu.cn/",                                   "static",   "daily"),
+    ("西南交通大学就业网",  "https://jiuye.swjtu.edu.cn/",                                   "static",   "daily"),
+    ("四川大学就业网",      "https://jy.scu.edu.cn/",                                        "static",   "daily"),
+    ("华中科技大学就业网",  "https://job.hust.edu.cn/",                                      "static",   "daily"),
     # ---- 海外/技术社区（真实实时）----
     ("RemoteOK 远程岗位",   "https://remoteok.com/api",                                       "job",      "daily"),
     ("We Work Remotely 远程岗位", "https://weworkremotely.com/remote-jobs.rss",                "rss",      "daily"),

@@ -29,8 +29,32 @@
             <option value="weekly">每周</option>
           </select>
         </div>
-        <button type="submit" class="btn btn-primary">添加</button>
+        <button type="submit" class="btn btn-primary" :disabled="collecting">添加并采集</button>
       </form>
+    </div>
+
+    <div class="card process-card" style="margin-top:24px;" v-if="processSteps.length || collecting">
+      <div class="card-header">
+        <span class="card-title">Agent 采集过程</span>
+        <span class="process-subtitle">{{ activeProcessName || '等待任务' }}</span>
+      </div>
+      <div class="process-list">
+        <div v-for="(step, idx) in processSteps" :key="idx" class="process-step" :class="step.status">
+          <span class="process-dot"></span>
+          <div class="process-body">
+            <div class="process-title">{{ step.title }}</div>
+            <div class="process-detail" v-if="step.detail">{{ step.detail }}</div>
+          </div>
+          <span class="process-time">{{ formatTime(step.time) }}</span>
+        </div>
+        <div v-if="collecting" class="process-step running">
+          <span class="process-dot"></span>
+          <div class="process-body">
+            <div class="process-title">Agent 正在等待目标站响应</div>
+            <div class="process-detail">不同站点速度不一样，请稍候。</div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="card" style="padding:0;margin-top:24px;">
@@ -58,7 +82,7 @@
             </td>
             <td style="font-size:13px;color:var(--text-tertiary);">{{ formatDate(source.last_run_at) }}</td>
             <td>
-              <button class="btn btn-text btn-sm" @click="scrapeSource(source.id)">采集</button>
+              <button class="btn btn-text btn-sm" @click="scrapeSource(source.id)" :disabled="collecting">采集</button>
               <button class="btn btn-text btn-sm" @click="deleteSource(source.id)">删除</button>
             </td>
           </tr>
@@ -104,6 +128,9 @@ import type { DataSource } from '../../types'
 
 const sources = ref<DataSource[]>([])
 const tasks = ref<any[]>([])
+const processSteps = ref<any[]>([])
+const collecting = ref(false)
+const activeProcessName = ref('')
 const newSource = reactive({
   name: '',
   url: '',
@@ -129,20 +156,57 @@ async function fetchTasks() {
 
 async function addSource() {
   if (!newSource.name || !newSource.url) return
+  processSteps.value = [
+    { status: 'running', title: '管理员提交新数据源', detail: `${newSource.name} | ${newSource.url}`, time: new Date().toISOString() },
+  ]
+  activeProcessName.value = newSource.name
+  collecting.value = true
   try {
-    await api.post('/api/v1/datacollection/sources', { ...newSource })
+    const res: any = await api.post('/api/v1/datacollection/sources', { ...newSource })
+    const sourceId = res.data?.id
+    processSteps.value.push({ status: 'done', title: '数据源创建成功', detail: `source_id=${sourceId}`, time: new Date().toISOString() })
     newSource.name = ''
     newSource.url = ''
-    fetchSources()
-  } catch {}
+    await fetchSources()
+    if (sourceId) {
+      await scrapeSource(sourceId, true)
+    }
+  } catch (err: any) {
+    processSteps.value.push({ status: 'failed', title: '数据源创建失败', detail: err?.response?.data?.detail || err?.message || '请求失败', time: new Date().toISOString() })
+  } finally {
+    collecting.value = false
+  }
 }
 
-async function scrapeSource(id: number) {
+async function scrapeSource(id: number, append = false) {
+  const source = sources.value.find(s => s.id === id)
+  activeProcessName.value = source?.name || activeProcessName.value || `source_id=${id}`
+  if (!append) {
+    processSteps.value = [
+      { status: 'running', title: '管理员触发采集', detail: activeProcessName.value, time: new Date().toISOString() },
+    ]
+    collecting.value = true
+  }
   try {
-    await api.post(`/api/v1/datacollection/sources/${id}/scrape`)
-    fetchTasks()
-    fetchSources()
-  } catch {}
+    const res: any = await api.post(`/api/v1/datacollection/sources/${id}/scrape`)
+    const steps = res.data?.steps || []
+    processSteps.value = append ? [...processSteps.value, ...steps] : steps
+    if (res.data?.auto_clean) {
+      const c = res.data.auto_clean
+      processSteps.value.push({
+        status: 'done',
+        title: '清洗统计',
+        detail: `处理 ${c.total} 条，入库 ${c.cleaned} 条，跳过重复 ${c.duplicates_skipped} 条`,
+        time: new Date().toISOString(),
+      })
+    }
+    await fetchTasks()
+    await fetchSources()
+  } catch (err: any) {
+    processSteps.value.push({ status: 'failed', title: '采集请求失败', detail: err?.response?.data?.detail || err?.message || '请求失败', time: new Date().toISOString() })
+  } finally {
+    collecting.value = false
+  }
 }
 
 async function deleteSource(id: number) {
@@ -153,6 +217,77 @@ async function deleteSource(id: number) {
 }
 
 function formatDate(d: string) { return d ? d.slice(0, 16).replace('T', ' ') : '-' }
+function formatTime(d: string) { return d ? d.slice(11, 19) : '' }
 
 onMounted(() => { fetchSources(); fetchTasks() })
 </script>
+
+<style scoped>
+.process-card {
+  border-left: 3px solid var(--primary);
+}
+
+.process-subtitle {
+  color: var(--text-tertiary);
+  font-size: 13px;
+  margin-left: 12px;
+}
+
+.process-list {
+  display: grid;
+  gap: 12px;
+}
+
+.process-step {
+  display: grid;
+  grid-template-columns: 14px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.process-step:last-child {
+  border-bottom: 0;
+}
+
+.process-dot {
+  width: 9px;
+  height: 9px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.process-step.done .process-dot {
+  background: var(--success);
+}
+
+.process-step.running .process-dot {
+  background: var(--primary);
+  box-shadow: 0 0 0 4px rgba(122, 95, 68, 0.16);
+}
+
+.process-step.failed .process-dot {
+  background: var(--danger);
+}
+
+.process-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.process-detail {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  margin-top: 3px;
+  word-break: break-all;
+}
+
+.process-time {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+</style>

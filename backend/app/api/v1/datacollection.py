@@ -183,26 +183,51 @@ async def trigger_scrape(
 ):
     from ...collectors.scraper import run_scraper
     from ...services.cleaner import batch_clean_and_save
+    steps = []
+    def step(status: str, title: str, detail: str = ""):
+        steps.append({
+            "time": datetime.now(timezone.utc).isoformat(),
+            "status": status,
+            "title": title,
+            "detail": detail,
+        })
+
+    step("running", "Agent 接收采集任务", f"source_id={source_id}")
     result = await db.execute(select(DataSource).where(DataSource.id == source_id))
     source = result.scalar_one_or_none()
     if not source:
         raise HTTPException(status_code=404, detail="数据源不存在")
+    step("done", "读取数据源配置", f"{source.name} | {source.scraper_type} | {source.url}")
     task = CollectionTask(source_id=source_id, status="running", started_at=datetime.now(timezone.utc))
     db.add(task)
     await db.commit()
     await db.refresh(task)
+    step("done", "创建采集任务", f"task_id={task.id}")
+    auto_clean_stats = None
+    result_data = {}
     try:
+        step("running", "选择采集器并请求目标站", "按 URL/类型分流到 API、RSS、静态页或岗位页适配器")
         result_data = await run_scraper(source, db)
-        task.status = "success"
+        if result_data.get("blocked") or (not result_data.get("inserted") and result_data.get("error")):
+            task.status = "failed"
+            task.error_message = result_data.get("error", "未能采集到内容")[:500]
+            step("failed", "目标站未采集到可用数据", task.error_message)
+        else:
+            task.status = "success"
+            step(
+                "done",
+                "写入 ODS/DWD",
+                f"发现 {result_data.get('found', 0)} 条，写入 {result_data.get('inserted', 0)} 条，类型 {result_data.get('type', '-')}",
+            )
         task.records_found = result_data.get("found", 0)
         task.records_inserted = result_data.get("inserted", 0)
         task.finished_at = datetime.now(timezone.utc)
         source.last_run_at = datetime.now(timezone.utc)
         
         # === 自动清洗钩子：采集完成后自动对未处理的 ODS 记录执行清洗 ===
-        auto_clean_stats = None
-        if result_data.get("type") == "job" or source.scraper_type in ("mock_job", "job", "real_job"):
+        if task.status == "success" and (result_data.get("type") == "job" or source.scraper_type in ("mock_job", "job", "real_job")):
             import json
+            step("running", "启动岗位清洗管道", "读取本次采集的未处理 ODS 记录")
             # 只清洗本次采集新增的、未处理的记录
             raw_result = await db.execute(
                 select(OddsCollectedRecord)
@@ -222,15 +247,39 @@ async def trigger_scrape(
             
             if input_records:
                 auto_clean_stats = await batch_clean_and_save(db, input_records)
+                step(
+                    "done",
+                    "岗位清洗入库完成",
+                    f"处理 {auto_clean_stats.get('total', 0)} 条，入库 {auto_clean_stats.get('cleaned', 0)} 条，跳过重复 {auto_clean_stats.get('duplicates_skipped', 0)} 条",
+                )
+            else:
+                step("done", "岗位清洗跳过", "没有待处理 ODS 记录")
+        elif task.status == "success" and result_data.get("type") == "article":
+            step("done", "资讯入库完成", "文章/资讯类数据已写入 DwdCareerArticles")
         
         await db.commit()  # 额外 commit 确保清洗结果也持久化
     except Exception as e:
         task.status = "failed"
         task.error_message = str(e)[:500]
         task.finished_at = datetime.now(timezone.utc)
+        step("failed", "采集任务异常", task.error_message)
         await db.commit()
     
-    response = {"code": 200, "message": f"采集任务已完成: {task.status}", "data": {"task_id": task.id, "status": task.status}}
+    if task.status == "success":
+        step("done", "Agent 采集完成", f"任务 {task.id} 已完成")
+
+    response = {
+        "code": 200,
+        "message": f"采集任务已完成: {task.status}",
+        "data": {
+            "task_id": task.id,
+            "status": task.status,
+            "records_found": task.records_found,
+            "records_inserted": task.records_inserted,
+            "scrape_result": result_data,
+            "steps": steps,
+        },
+    }
     if auto_clean_stats:
         response["data"]["auto_clean"] = {
             "total": auto_clean_stats.get("total", 0),

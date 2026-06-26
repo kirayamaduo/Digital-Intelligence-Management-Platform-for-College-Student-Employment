@@ -53,13 +53,29 @@ async def parse_policy_articles(html: str, source_name: str, base_url: str = "")
     soup = BeautifulSoup(html, "html.parser")
     articles = []
     seen = set()
+    noise_words = (
+        "ICP备", "公网安备", "登录", "注册", "首页", "网站地图", "联系我们", "版权",
+        "手机版", "无障碍", "English", "RSS", "微博", "微信", "客户端", "返回顶部",
+        "访问我的专属空间", "找回密码",
+    )
+    content_words = (
+        "通知", "公告", "公示", "政策", "就业", "招聘", "招考", "考试", "报名",
+        "毕业生", "高校", "人才", "社保", "补贴", "创业", "实习", "录用", "资格",
+        "名单", "指南", "解读", "动态", "新闻", "发布", "工作", "项目", "研究生",
+    )
     for link in soup.select("a[href]"):
-        text = link.get_text(strip=True)
+        text = _compact_text(link.get_text(" ", strip=True), 160)
         href = (link.get("href") or "").strip()
         if not href or href.startswith(("#", "javascript:", "mailto:")):
             continue
-        # 标题：足够长且含中文，过滤导航/版权类短链
+        if any(ext in href.lower() for ext in (".jpg", ".png", ".gif", ".css", ".js", ".zip", ".rar")):
+            continue
+        # 标题：足够长且含中文，过滤导航/版权/登录类链接
         if len(text) < 8 or not any("一" <= c <= "鿿" for c in text):
+            continue
+        if any(w in text for w in noise_words):
+            continue
+        if len(text) < 14 and not any(w in text for w in content_words):
             continue
         if text in seen:
             continue
@@ -221,6 +237,69 @@ async def _add_job_records(source: DataSource, db: AsyncSession, jobs: list[dict
         inserted += 1
     await db.commit()
     return {"found": len(jobs), "inserted": inserted, "type": "job"}
+
+
+async def _add_article_records(source: DataSource, db: AsyncSession, articles: list[dict]) -> dict:
+    inserted = 0
+    seen = set()
+    for article in articles:
+        title = _compact_text(article.get("title", ""), 180)
+        url = article.get("url") or article.get("source_url") or source.url
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        summary = _compact_text(article.get("summary") or title, 500)
+        db.add(OddsCollectedRecord(
+            source_id=source.id,
+            raw_content=f"Title: {title}\nURL: {url}\nSummary: {summary}",
+            url=url,
+            processed=False,
+        ))
+        db.add(DwdCareerArticles(
+            title=title,
+            summary=summary,
+            source=article.get("source") or source.name,
+            source_url=url,
+            publish_date=article.get("publish_date") or date.today(),
+            tags=article.get("tags") or ["article", source.name],
+        ))
+        inserted += 1
+    await db.commit()
+    return {"found": len(articles), "inserted": inserted, "type": "article"}
+
+
+async def _scrape_rss_articles(source: DataSource, db: AsyncSession) -> dict:
+    """Generic RSS/Atom feed adapter for domestic official sites."""
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False) as client:
+            r = await client.get(source.url, headers={"User-Agent": settings.DEFAULT_USER_AGENT, "Accept": "application/rss+xml,application/atom+xml,application/xml,text/xml"})
+        r.encoding = r.encoding or "utf-8"
+        soup = BeautifulSoup(r.text, "xml")
+        articles = []
+        nodes = soup.find_all("item") or soup.find_all("entry")
+        for item in nodes[:40]:
+            title_el = item.find("title")
+            if not title_el:
+                continue
+            link_el = item.find("link")
+            raw_link = ""
+            if link_el:
+                raw_link = link_el.get("href") or link_el.get_text(strip=True)
+            desc_el = item.find("description") or item.find("summary")
+            articles.append({
+                "title": title_el.get_text(" ", strip=True),
+                "url": urljoin(source.url, raw_link) if raw_link else source.url,
+                "summary": BeautifulSoup(desc_el.get_text(" ", strip=True), "html.parser").get_text(" ", strip=True) if desc_el else "",
+                "source": source.name,
+                "publish_date": date.today(),
+                "tags": ["rss", source.name],
+            })
+        result = await _add_article_records(source, db, articles)
+        result["source"] = source.name
+        return result
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": source.name, "type": "article"}
 
 
 async def _scrape_weworkremotely(source: DataSource, db: AsyncSession) -> dict:
@@ -510,6 +589,8 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
         return await _scrape_remoteok(source, db)
     if "weworkremotely.com" in url:
         return await _scrape_weworkremotely(source, db)
+    if source.scraper_type == "rss":
+        return await _scrape_rss_articles(source, db)
     if "python.org/jobs" in url:
         return await _scrape_python_org_jobs(source, db)
     if "hn.algolia.com" in url or "news.ycombinator.com" in url:
@@ -527,22 +608,7 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
     try:
         html = await fetch_page(source.url, source.headers or None)
         articles = await parse_policy_articles(html, source.name, source.url)
-        inserted = 0
-        for article in articles:
-            db.add(OddsCollectedRecord(
-                source_id=source.id,
-                raw_content=f"Title: {article['title']}\nURL: {article['url']}",
-                url=article["url"],
-            ))
-            await db.flush()
-            db.add(DwdCareerArticles(
-                title=article["title"], summary=article["title"][:200],
-                source=article["source"], source_url=article["url"],
-                publish_date=article["publish_date"], tags=["policy", source.name],
-            ))
-            inserted += 1
-        await db.commit()
-        return {"found": len(articles), "inserted": inserted, "type": "article"}
+        return await _add_article_records(source, db, articles)
     except httpx.TimeoutException:
         await db.rollback()
         return {"error": f"请求超时: {source.url}", "found": 0, "inserted": 0}
