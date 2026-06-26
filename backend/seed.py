@@ -59,7 +59,7 @@ SEED_AGENTS = [
      0.5, "active"),
     ("资料查询员", "data_fetcher", "deepseek-chat",
      '["request_site_crawl","query_career_data"]',
-     "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台会自动做安全审核，安全则立即抓取入库，可疑则转人工复核）。采集完成后用中文简要说明结果，并提示数据随后可在平台检索；若被拦截或转审核，请如实告知用户原因。",
+     "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台会自动做安全审核，安全则立即抓取入库，可疑则转人工复核）。优先支持公开 API/RSS/静态列表来源，例如 RemoteOK、We Work Remotely、Python.org Jobs、Hacker News、V2EX、GitHub Trending、arXiv 与政策资讯站；若目标站需要登录、JS 渲染或验证码反爬，请如实告知无法直接采集，不要编造数据。",
      0.4, "active"),
 ]
 
@@ -78,8 +78,12 @@ SEED_SOURCES = [
     ("清华大学就业网",      "https://career.tsinghua.edu.cn/",                                "job",      "weekly"),
     # ---- 海外/技术社区（真实实时）----
     ("RemoteOK 远程岗位",   "https://remoteok.com/api",                                       "job",      "daily"),
+    ("We Work Remotely 远程岗位", "https://weworkremotely.com/remote-jobs.rss",                "rss",      "daily"),
+    ("Python.org Jobs",    "https://www.python.org/jobs/",                                    "job",      "daily"),
+    ("Hacker News 招聘线索", "https://hn.algolia.com/api/v1/search_by_date?tags=story&query=Who%20is%20hiring%3F&hitsPerPage=30", "api", "daily"),
     ("V2EX 酷工作频道",     "https://www.v2ex.com/go/jobs",                                   "job",      "daily"),
     ("GitHub 趋势(中文)",    "https://github.com/trending?since=weekly&spoken_language_code=zh","job",     "daily"),
+    ("arXiv AI 最新论文",   "https://export.arxiv.org/api/query?search_query=cat:cs.AI&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending", "api", "daily"),
 ]
 
 # ========================================================================

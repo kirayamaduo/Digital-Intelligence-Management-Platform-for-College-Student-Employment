@@ -10,7 +10,7 @@ import json
 import httpx
 import re
 from datetime import datetime, date
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, quote_plus, urljoin, urlparse
 from bs4 import BeautifulSoup
 from typing import Optional
 from sqlalchemy import select
@@ -147,7 +147,7 @@ async def _extract_jobs_via_llm(text: str, source_name: str, url: str) -> list[d
             {"role": "system", "content": sys},
             {"role": "user", "content": f"来源：{source_name}\n网页正文：\n{text[:6000]}"},
         ],
-        provider=None,
+        provider="deepseek",
         temperature=0,
     )
     try:
@@ -171,6 +171,200 @@ async def _extract_jobs_via_llm(text: str, source_name: str, url: str) -> list[d
             "source": source_name, "source_url": url,
         })
     return jobs[:30]
+
+
+def _compact_text(text: str, limit: int = 500) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()[:limit]
+
+
+def _split_company_title(title: str, default_company: str) -> tuple[str, str]:
+    clean = _compact_text(title, 160)
+    if ":" in clean:
+        company, job_title = clean.split(":", 1)
+        return _compact_text(company, 120) or default_company, _compact_text(job_title, 120) or clean
+    if " - " in clean:
+        job_title, company = clean.rsplit(" - ", 1)
+        return _compact_text(company, 120) or default_company, _compact_text(job_title, 120) or clean
+    return default_company, clean
+
+
+async def _add_job_records(source: DataSource, db: AsyncSession, jobs: list[dict], default_url: str) -> dict:
+    inserted = 0
+    seen = set()
+    for item in jobs:
+        title = _compact_text(item.get("title", ""), 120)
+        if not title:
+            continue
+        source_url = item.get("source_url") or default_url
+        key = (title.lower(), _compact_text(item.get("company", ""), 120).lower(), source_url)
+        if key in seen:
+            continue
+        seen.add(key)
+        payload = {
+            "title": title,
+            "company": _compact_text(item.get("company") or source.name, 120),
+            "salary_text": _compact_text(item.get("salary_text") or "面议", 50),
+            "city": _compact_text(item.get("city") or "远程/未知", 40),
+            "education": _compact_text(item.get("education") or "不限", 30),
+            "experience": _compact_text(item.get("experience") or "不限", 30),
+            "category": _compact_text(item.get("category") or "", 50),
+            "description": _compact_text(item.get("description") or "", 500),
+            "source": _compact_text(item.get("source") or source.name, 80),
+            "source_url": source_url,
+        }
+        db.add(OddsCollectedRecord(
+            source_id=source.id,
+            raw_content=json.dumps(payload, ensure_ascii=False),
+            url=source_url,
+            processed=False,
+        ))
+        inserted += 1
+    await db.commit()
+    return {"found": len(jobs), "inserted": inserted, "type": "job"}
+
+
+async def _scrape_weworkremotely(source: DataSource, db: AsyncSession) -> dict:
+    """We Work Remotely public RSS feed."""
+    feed_url = "https://weworkremotely.com/remote-jobs.rss"
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            r = await client.get(feed_url, headers={"User-Agent": settings.DEFAULT_USER_AGENT, "Accept": "application/rss+xml,application/xml,text/xml"})
+        soup = BeautifulSoup(r.text, "xml")
+        jobs = []
+        for item in soup.find_all("item")[:40]:
+            title_text = item.title.get_text(strip=True) if item.title else ""
+            link = item.link.get_text(strip=True) if item.link else feed_url
+            company, title = _split_company_title(title_text, "We Work Remotely")
+            desc = BeautifulSoup(item.description.get_text(" ", strip=True), "html.parser").get_text(" ", strip=True) if item.description else ""
+            jobs.append({
+                "title": title,
+                "company": company,
+                "salary_text": "面议",
+                "city": "远程",
+                "education": "不限",
+                "experience": "不限",
+                "category": "远程岗位",
+                "description": desc,
+                "source": "We Work Remotely",
+                "source_url": link,
+            })
+        result = await _add_job_records(source, db, jobs, feed_url)
+        result["source"] = "We Work Remotely"
+        return result
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "We Work Remotely", "type": "job"}
+
+
+async def _scrape_python_org_jobs(source: DataSource, db: AsyncSession) -> dict:
+    """Python.org official jobs board, static HTML."""
+    url = "https://www.python.org/jobs/"
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            r = await client.get(url, headers={"User-Agent": settings.DEFAULT_USER_AGENT, "Accept": "text/html"})
+        soup = BeautifulSoup(r.text, "html.parser")
+        jobs = []
+        for li in soup.select(".list-recent-jobs li")[:40]:
+            title_el = li.select_one("h2 a")
+            if not title_el:
+                continue
+            title = title_el.get_text(strip=True)
+            link = urljoin(url, title_el.get("href") or "")
+            parts = [p for p in (_compact_text(x, 120) for x in li.get_text("|", strip=True).split("|")) if p and p not in {"New", "Posted:"}]
+            company = parts[1] if len(parts) > 1 else "Python.org Jobs"
+            city = parts[2] if len(parts) > 2 else "远程/海外"
+            category = parts[3] if len(parts) > 3 else "Python"
+            jobs.append({
+                "title": title,
+                "company": company,
+                "salary_text": "面议",
+                "city": city,
+                "education": "不限",
+                "experience": "不限",
+                "category": category,
+                "source": "Python.org Jobs",
+                "source_url": link,
+            })
+        result = await _add_job_records(source, db, jobs, url)
+        result["source"] = "Python.org Jobs"
+        return result
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "Python.org Jobs", "type": "job"}
+
+
+async def _scrape_hn_hiring(source: DataSource, db: AsyncSession) -> dict:
+    """HN Algolia API: collect hiring/job lead posts from a public API."""
+    parsed = urlparse(source.url or "")
+    qs = parse_qs(parsed.query)
+    query = (qs.get("query") or ["Who is hiring?"])[0]
+    api_url = (
+        "https://hn.algolia.com/api/v1/search_by_date?"
+        f"tags=story&query={quote_plus(query)}&hitsPerPage=30"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            r = await client.get(api_url, headers={"User-Agent": settings.DEFAULT_USER_AGENT, "Accept": "application/json"})
+        hits = r.json().get("hits", [])
+        jobs = []
+        for h in hits[:30]:
+            title = _compact_text(h.get("title") or h.get("story_title") or "", 140)
+            if not title:
+                continue
+            object_id = h.get("objectID") or h.get("story_id") or ""
+            link = h.get("url") or (f"https://news.ycombinator.com/item?id={object_id}" if object_id else "https://news.ycombinator.com/jobs")
+            jobs.append({
+                "title": title,
+                "company": h.get("author") or "Hacker News",
+                "salary_text": "面议",
+                "city": "远程/海外",
+                "education": "不限",
+                "experience": "不限",
+                "category": "技术招聘线索",
+                "description": _compact_text(h.get("story_text") or "", 500),
+                "source": "Hacker News",
+                "source_url": link,
+            })
+        result = await _add_job_records(source, db, jobs, api_url)
+        result["source"] = "Hacker News"
+        return result
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "Hacker News", "type": "job"}
+
+
+async def _scrape_arxiv_articles(source: DataSource, db: AsyncSession) -> dict:
+    """arXiv Atom API for AI/CS trend articles."""
+    url = source.url or "https://export.arxiv.org/api/query?search_query=cat:cs.AI&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending"
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            r = await client.get(url, headers={"User-Agent": settings.DEFAULT_USER_AGENT, "Accept": "application/atom+xml,application/xml"})
+        soup = BeautifulSoup(r.text, "xml")
+        inserted = 0
+        for entry in soup.find_all("entry")[:30]:
+            title = _compact_text(entry.title.get_text(" ", strip=True) if entry.title else "", 180)
+            if not title:
+                continue
+            link_el = entry.find("link", attrs={"rel": "alternate"}) or entry.find("link")
+            link = link_el.get("href") if link_el else (entry.id.get_text(strip=True) if entry.id else url)
+            summary = _compact_text(entry.summary.get_text(" ", strip=True) if entry.summary else title, 500)
+            tags = ["arxiv", "AI趋势"] + [t.get("term") for t in entry.find_all("category")[:3] if t.get("term")]
+            raw = f"Title: {title}\nURL: {link}\nSummary: {summary}"
+            db.add(OddsCollectedRecord(source_id=source.id, raw_content=raw, url=link, processed=False))
+            db.add(DwdCareerArticles(
+                title=title,
+                summary=summary,
+                source="arXiv",
+                source_url=link,
+                publish_date=date.today(),
+                tags=tags,
+            ))
+            inserted += 1
+        await db.commit()
+        return {"found": inserted, "inserted": inserted, "source": "arXiv", "type": "article"}
+    except Exception as e:
+        await db.rollback()
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "arXiv", "type": "article"}
 
 
 async def _scrape_remoteok(source: DataSource, db: AsyncSession) -> dict:
@@ -314,6 +508,14 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
         return await _mock_job_scrape(source, db)
     if "remoteok.com" in url:
         return await _scrape_remoteok(source, db)
+    if "weworkremotely.com" in url:
+        return await _scrape_weworkremotely(source, db)
+    if "python.org/jobs" in url:
+        return await _scrape_python_org_jobs(source, db)
+    if "hn.algolia.com" in url or "news.ycombinator.com" in url:
+        return await _scrape_hn_hiring(source, db)
+    if "export.arxiv.org/api/query" in url:
+        return await _scrape_arxiv_articles(source, db)
     if "v2ex.com" in url:
         return await _scrape_v2ex_jobs(source, db)
     if "github.com/trending" in url:
