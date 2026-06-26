@@ -92,7 +92,19 @@ if not exist "career_platform.db" (
     python seed.py
     if errorlevel 1 goto :fail
 ) else (
-    echo   DB exists, skip seed
+    python -c "import sqlite3,sys; conn=sqlite3.connect('career_platform.db'); cur=conn.cursor(); users=cur.execute('select count(*) from users').fetchone()[0] if cur.execute(\"select name from sqlite_master where type='table' and name='users'\").fetchone() else 0; sources=cur.execute('select count(*) from data_sources').fetchone()[0] if cur.execute(\"select name from sqlite_master where type='table' and name='data_sources'\").fetchone() else 0; conn.close(); print(f'  DB check: users={users}, sources={sources}'); sys.exit(0 if users > 0 and sources >= 10 else 2)"
+    if errorlevel 2 (
+        echo   Existing DB is empty or incomplete, backing it up and reseeding...
+        for /f "tokens=1-3 delims=/ " %%a in ("%date%") do set "DB_DATE=%%a%%b%%c"
+        for /f "tokens=1-3 delims=:." %%a in ("%time%") do set "DB_TIME=%%a%%b%%c"
+        ren "career_platform.db" "career_platform.empty.%DB_DATE%_%DB_TIME%.bak"
+        if exist "career_platform.db-wal" del /f /q "career_platform.db-wal" >nul 2>nul
+        if exist "career_platform.db-shm" del /f /q "career_platform.db-shm" >nul 2>nul
+        python seed.py
+        if errorlevel 1 goto :fail
+    ) else (
+        echo   DB exists and has seed data, skip seed
+    )
 )
 
 echo   Freeing API port %API_PORT%...

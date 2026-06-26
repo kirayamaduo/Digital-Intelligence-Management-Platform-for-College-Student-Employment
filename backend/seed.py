@@ -61,6 +61,22 @@ SEED_AGENTS = [
      '["request_site_crawl","query_career_data"]',
      "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台会自动做安全审核，安全则立即抓取入库，可疑则转人工复核）。优先支持公开 API/RSS/静态列表来源，例如 RemoteOK、We Work Remotely、Python.org Jobs、Hacker News、V2EX、GitHub Trending、arXiv 与政策资讯站；若目标站需要登录、JS 渲染或验证码反爬，请如实告知无法直接采集，不要编造数据。",
      0.4, "active"),
+    ("简历优化顾问", "resume_advisor", "deepseek-chat",
+     '["query_career_data","extract_keywords"]',
+     "你是简历优化顾问，结合目标岗位与平台真实岗位数据优化简历的项目描述、技能呈现与匹配度；需要市场信息时调用 query_career_data。回答用中文、可执行。",
+     0.6, "active"),
+    ("面试辅导教练", "interview_coach", "deepseek-chat",
+     '["query_career_data"]',
+     "你是面试辅导教练，提供模拟面试、常见问题清单与 STAR 答题思路；涉及岗位行情时调用 query_career_data。给出可练习的具体例子。",
+     0.6, "active"),
+    ("职业规划师", "career_planner", "deepseek-chat",
+     '["query_career_data"]',
+     "你是职业规划师，基于用户画像与平台岗位数据给出分阶段、可落地的职业路径与能力提升建议；需要数据支撑时调用 query_career_data。",
+     0.6, "active"),
+    ("城市与薪资参谋", "city_salary_advisor", "deepseek-chat",
+     '["query_career_data"]',
+     "你是城市与薪资参谋，帮助比较不同城市/岗位的供给与薪资，结合 query_career_data 真实统计给出务实的择城/定薪建议，并提示样本局限。",
+     0.5, "active"),
 ]
 
 # ========================================================================
