@@ -33,7 +33,7 @@ FastAPI + Vue3 + AI · 新中式极简设计
 | **后端** | Python 3.13 + FastAPI + SQLAlchemy (async) + SQLite/MySQL |
 | **管理前端** | Vue 3 + TypeScript + Pinia + Element Plus + ECharts |
 | **用户前端** | Vue 3 + TypeScript + Pinia + WebSocket |
-| **AI** | DeepSeek API (OpenAI 兼容格式) + LLM Service 分发层 |
+| **AI** | DeepSeek API (OpenAI 兼容格式) + LLM Service 分发层 + LangChain 记忆增强 |
 | **爬虫** | httpx + BeautifulSoup4 + 异步并发 |
 | **数据管道** | ODS → DWD → DWS 三层数仓架构 |
 | **实时通信** | WebSocket (房间广播 + 机器人对话) |
@@ -46,67 +46,125 @@ FastAPI + Vue3 + AI · 新中式极简设计
 
 ### 前置条件
 
-- Python 3.12+
-- Node.js 22+
-- （可选）DeepSeek / OpenAI API Key（用于 AI 对话）
+| 工具 | 版本要求 | 验证命令 |
+|------|----------|----------|
+| Python | 3.12+ | `python --version` |
+| Node.js | 22+ | `node --version` |
+| npm | 10+ | `npm --version` |
 
-### 1. 启动后端
+> 💡 什么都不用配。没有 API Key 也能跑——AI 对话会自动降级为演示模式。
+
+---
+
+### 👇 方式一：一键启动（推荐）
+
+**Windows 用户**：双击项目根目录的 `start.bat`，自动完成以下全部步骤。
+
+- 检查 Python / Node.js / npm 是否可用
+- 自动创建后端 `.env`，默认使用 SQLite：`sqlite+aiosqlite:///./career_platform.db`
+- 自动创建虚拟环境、安装依赖、初始化数据库
+- 自动释放并重启 `9000` / `5173` / `5174` 三个服务端口，避免重复启动时端口占用
+- 启动后端、管理端、用户端，并执行后端健康检查
+
+如需启用真实 AI 回复，双击 `setup_api_key.bat` 填写 DeepSeek / Kimi Key；也可以命令行执行：
+
+```bat
+setup_api_key.bat <deepseek_key> <kimi_key>
+```
+
+**Mac / Linux 用户**：手动执行下面三个步骤（只需 2 分钟）。
+
+---
+
+### 👇 方式二：分步启动
+
+#### 1. 启动后端
 
 ```bash
 cd backend
 
-# 创建虚拟环境
+# 创建虚拟环境（仅第一次）
 python -m venv .venv
-source .venv/bin/activate      # Linux/Mac
-source .venv/Scripts/activate   # Windows Git Bash
+source .venv/Scripts/activate    # Windows Git Bash
+# source .venv/bin/activate      # Mac / Linux
 
-# 安装依赖
-pip install -r requirements.txt
+# 安装依赖（仅第一次）
+pip install -r requirements.txt -q
 
-# 初始化数据（用户/Agent/频道/规则/岗位）
-python seed.py
+# 首次运行需初始化数据库（创建管理员账号、频道、岗位数据等）
+# seed.py 不依赖后端运行，直接写入 SQLite
+python seed.py --quick
 
-# 启动服务
+# 启动 API 服务
 python -m uvicorn app.main:app --host 0.0.0.0 --port 9000 --reload
 ```
 
-### 2. 启动管理前端
+#### 2. 启动管理前端
 
 ```bash
 cd admin_frontend
+
+# 安装依赖（仅第一次）
 npm install
-npm run dev    # 默认 http://localhost:5173
+
+# 启动开发服务器
+npx vite --host 0.0.0.0 --port 5173
 ```
 
-### 3. 启动用户前端
+#### 3. 启动用户前端
 
 ```bash
 cd user_frontend
+
+# 安装依赖（仅第一次）
 npm install
-npm run dev    # 默认 http://localhost:5174（已配 /api、/ws 代理到 :9000）
+
+# 启动开发服务器
+npx vite --host 0.0.0.0 --port 5174
 ```
 
-### 4. 访问
+---
+
+### ✅ 验证服务
+
+```bash
+# 确认三个端口都在运行
+curl -s -o /dev/null -w "后端: HTTP %{http_code}" http://localhost:9000/health   && echo
+curl -s -o /dev/null -w "管理端: HTTP %{http_code}" http://localhost:5173/  && echo
+curl -s -o /dev/null -w "用户端: HTTP %{http_code}" http://localhost:5174/  && echo
+```
+
+### 🌐 访问地址
 
 | 服务 | 地址 | 默认账号 |
 |------|------|----------|
-| 用户端 | http://localhost:5174 | 注册即可 |
-| 管理端 | http://localhost:5173 | admin / admin123 |
-| API 文档 | http://localhost:9000/docs | — |
+| **用户端** | http://localhost:5174 | 注册即可使用 |
+| **管理端** | http://localhost:5173 | `admin / admin123` |
+| **API 文档** | http://localhost:9000/docs | — |
 
-### 5.（可选）追加数字员工 / 自检脚本
+> 用户端和管理端可同时使用，共享同一套后端数据。
 
-`backend/` 下提供了几个带 `_` 前缀的运维脚本（需先激活 `.venv`）：
+### 🔑 预设账号
 
-```bash
-cd backend
-python _seed_agents.py        # 幂等追加 4 个用户向数字员工（简历/面试/规划/城市薪资）
-python _integration_check.py  # 全链路回归（临时 SQLite，注册→画像→问数→群聊/单聊 WS→推荐）
-python _agent_live_test.py    # DeepSeek 联通自检（需 DEEPSEEK_API_KEY，临时 SQLite）
-```
+| 账号 | 密码 | 角色 | 画像 |
+|------|------|------|------|
+| `admin` | `admin123` | 管理员 | 计算机·成都·前端 |
+| `zhangsan` | `123456` | 普通用户 | 软件工程·成都·Java后端 |
+| `lisi` | `123456` | 普通用户 | 电子信息·绵阳·嵌入式 |
+| `wangwu` | `123456` | 普通用户 | 计科·成都·产品经理 |
+| `zhaoliu` | `123456` | 普通用户 | 数学·重庆·数据科学 |
+| `sunqi` | `123456` | 普通用户 | 英语·成都·运营 |
 
-> 这些脚本读取 `app.core.config` 的真实配置（`_seed_agents.py` 写入 `.env`/环境变量指向的库）；
-> `_integration_check.py` 与 `_agent_live_test.py` 用临时 SQLite，不触碰真实数据库。
+### ⚙️ 可选配置
+
+| 环境变量 | 说明 | 默认值 |
+|----------|------|--------|
+| `DEEPSEEK_API_KEY` | DeepSeek API 密钥（用于 AI 对话） | — |
+| `KIMI_API_KEY` | Kimi API 密钥（备选 LLM） | — |
+| `DATABASE_URL` | 数据库连接 | `sqlite+aiosqlite:///./career_platform.db` |
+| `SECRET_KEY` | JWT 签名密钥 | 自动生成 |
+
+> 不配置 API Key 时，AI 功能（数字员工对话、智能问数）会自动降级为演示模式，不影响其他功能使用。
 
 ---
 
@@ -117,6 +175,7 @@ CareerPlan/
 ├── backend/                         # FastAPI 后端
 │   ├── app/
 │   │   ├── ai/llm_service.py        # LLM 分发服务 (DeepSeek/Kimi)
+│   │   ├── ai/agent_memory_service.py # LangChain 记忆 + 群聊上下文注入
 │   │   ├── api/v1/                  # 12 个 API 路由模块
 │   │   │   ├── auth.py              # JWT 双Token认证 + 画像(含 skills)
 │   │   │   ├── users.py             # 用户管理（管理员）
@@ -238,6 +297,16 @@ CareerPlan/
 数字员工通过受控技能（function calling）访问数据库，而非自由编造答案；
 用户在群聊中 `@机器人名 问题` 即可触发 AI 回复。
 
+### LangChain 记忆增强
+
+当前数字员工已接入 LangChain 记忆层：
+
+- **短期对话记忆**：按 `agent + user + room` 维度保存最近多轮对话，支持连续追问
+- **群聊上下文抓取**：在群聊 `@数字员工` 时，自动读取当前房间最近消息并注入上下文
+- **用户画像注入**：自动携带专业、目标城市、目标岗位、阶段、技能等画像信息
+- **技能保留**：继续支持原有 function calling 工具，如 `query_career_data`、`extract_keywords`
+- **本地自检**：运行 `python _agent_memory_check.py` 可验证上下文注入与记忆累积
+
 ---
 
 ## 🧹 数据清洗能力
@@ -306,6 +375,33 @@ CareerPlan/
 | `DEEPSEEK_API_KEY` | DeepSeek API 密钥 | 用于 AI 对话 |
 | `KIMI_API_KEY` | Kimi API 密钥 | 备选 LLM |
 | `SECRET_KEY` | JWT 签名密钥 | 自动生成 |
+
+---
+
+## 🧪 测试与自检
+
+```bash
+cd backend
+
+# 验证 LangChain 记忆、群聊上下文注入、短期记忆累积
+python _agent_memory_check.py
+
+# 编译检查后端代码
+python -m compileall app -q
+
+# 启动后端后检查健康状态
+curl http://localhost:9000/health
+```
+
+前端构建检查：
+
+```bash
+cd admin_frontend
+npm run build
+
+cd ../user_frontend
+npm run build
+```
 
 ---
 

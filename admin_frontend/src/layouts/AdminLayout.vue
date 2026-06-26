@@ -54,15 +54,26 @@ const authStore = useAuthStore()
 const sidebarCollapsed = ref(false)
 const currentDate = ref('')
 
+const ic = (inner: string) =>
+  `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
+
 const menuItems = [
-  { path: '/dashboard', label: '数智概览', icon: '&#x25A0;' },
-  { path: '/users', label: '用户管理', icon: '&#x25B6;' },
-  { path: '/datacollection', label: '数据采集', icon: '&#x25B2;' },
-  { path: '/agents', label: '数字员工', icon: '&#x25C6;' },
-  { path: '/review', label: '内容审核', icon: '&#x25CB;' },
-  { path: '/chat', label: '讨论群组', icon: '&#x25D8;' },
-  { path: '/cleaning', label: '数据清洗', icon: '&#x25E6;' },
-  { path: '/settings', label: '系统设置', icon: '&#x2699;' },
+  // 数智概览：仪表盘网格
+  { path: '/dashboard', label: '数智概览', icon: ic('<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>') },
+  // 用户管理：多人
+  { path: '/users', label: '用户管理', icon: ic('<circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 5.6a3 3 0 0 1 0 5.8"/><path d="M17.5 14.2c2 .5 3.5 2 3.5 4.3"/>') },
+  // 数据采集：下载入箱
+  { path: '/datacollection', label: '数据采集', icon: ic('<path d="M12 3.5v9M8.5 9L12 12.5 15.5 9"/><path d="M4 15.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.5"/>') },
+  // 数字员工：机器人
+  { path: '/agents', label: '数字员工', icon: ic('<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4.5M12 4.5h-2.2"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M3.5 12.5v2M20.5 12.5v2"/>') },
+  // 内容审核：盾牌对勾
+  { path: '/review', label: '内容审核', icon: ic('<path d="M12 3.2l7 2.8v5c0 4.4-3 7.4-7 8.8-4-1.4-7-4.4-7-8.8V6z"/><path d="M9 11.8l2 2 4-4"/>') },
+  // 讨论群组：双气泡
+  { path: '/chat', label: '讨论群组', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
+  // 数据清洗：漏斗
+  { path: '/cleaning', label: '数据清洗', icon: ic('<path d="M4 5h16l-6.2 7.2V19l-3.6 1.8v-8.6z"/>') },
+  // 系统设置：齿轮
+  { path: '/settings', label: '系统设置', icon: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M18.9 5.1l-2.1 2.1M7.2 16.8l-2.1 2.1"/>') },
 ]
 
 const currentPath = computed(() => route.path)
@@ -174,8 +185,10 @@ onMounted(() => {
 
 .nav-icon {
   width: 20px;
-  text-align: center;
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .sidebar-footer {

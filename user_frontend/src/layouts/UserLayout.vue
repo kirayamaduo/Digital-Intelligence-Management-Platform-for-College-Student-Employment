@@ -56,13 +56,22 @@ const authStore = useAuthStore()
 
 const currentDate = ref('')
 
+const ic = (inner: string) =>
+  `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
+
 const menuItems = [
-  { path: '/home', label: '就业资讯', icon: '&#x25A0;' },
-  { path: '/query', label: '智能问数', icon: '&#x25B2;' },
-  { path: '/agents', label: '数字员工', icon: '&#x25C6;' },
-  { path: '/chat', label: '讨论交流', icon: '&#x25D8;' },
-  { path: '/recommend', label: '智能推荐', icon: '&#x25B6;' },
-  { path: '/profile', label: '个人画像', icon: '&#x25CB;' },
+  // 就业资讯：报刊/文章
+  { path: '/home', label: '就业资讯', icon: ic('<rect x="5" y="3.5" width="14" height="17" rx="1"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/>') },
+  // 智能问数：放大镜 + 柱状
+  { path: '/query', label: '智能问数', icon: ic('<circle cx="10.5" cy="10.5" r="6"/><path d="M20 20l-4.2-4.2"/><path d="M8.5 12.5v-1.5M10.5 12.5v-3.5M12.5 12.5v-2.5"/>') },
+  // 数字员工：机器人
+  { path: '/agents', label: '数字员工', icon: ic('<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4.5M12 4.5h-2.2"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M3.5 12.5v2M20.5 12.5v2"/>') },
+  // 讨论交流：双气泡
+  { path: '/chat', label: '讨论交流', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
+  // 智能推荐：星芒
+  { path: '/recommend', label: '智能推荐', icon: ic('<path d="M12 3.5l2 5.2 5.2 2-5.2 2-2 5.2-2-5.2-5.2-2 5.2-2z"/>') },
+  // 个人画像：用户
+  { path: '/profile', label: '个人画像', icon: ic('<circle cx="12" cy="8" r="3.4"/><path d="M5.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/>') },
 ]
 
 const currentPath = computed(() => route.path)
@@ -125,7 +134,7 @@ onMounted(() => {
 }
 .nav-item:hover { color: var(--text-primary); background: var(--bg-secondary); border-bottom-color: transparent; }
 .nav-item.active { color: var(--accent-vermilion); border-bottom-color: var(--accent-vermilion); }
-.nav-icon { width: 20px; text-align: center; font-size: 12px; }
+.nav-icon { width: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .sidebar-footer { padding: 20px 24px; border-top: 1px solid var(--border-light); }
 .user-info { margin-bottom: 8px; }
 .user-name { display: block; font-size: 14px; font-weight: 600; }

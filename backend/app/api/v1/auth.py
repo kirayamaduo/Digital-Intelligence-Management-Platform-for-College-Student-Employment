@@ -142,7 +142,7 @@ async def get_me(
             nickname=user.nickname,
             role=user.role.value,
             status=user.status.value,
-            is_verified=user.is_verified,
+            is_verified=bool(user.is_verified),
             major=user.major,
             target_position=user.target_position,
             target_city=user.target_city,

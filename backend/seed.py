@@ -11,20 +11,34 @@ seed.py — 生产环境初始化脚本
 """
 import asyncio, sqlite3, json, datetime, sys, os, argparse
 
-now = datetime.datetime.now().isoformat()
+# SQLite 友好的时间格式（空格分隔，便于 SQLAlchemy DateTime 解析）
+now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 today = datetime.date.today().isoformat()
 
 # ========================================================================
 # 1. 默认用户（生产启动账号）
+# 密码已用 bcrypt 预哈希，seed.py 不依赖后端运行
 # ========================================================================
 SEED_USERS = [
-    # (username, email, password, role, nickname, major, city, position, stage)
-    ("admin",    "admin@careerplan.com", "admin123", "ADMIN", "管理员",   "计算机科学与技术", "成都", "前端开发工程师",   "应届生"),
-    ("zhangsan", "zs@careerplan.com",    "123456",   "USER",  "张明",     "软件工程",         "成都", "Java后端",          "应届生"),
-    ("lisi",     "ls@careerplan.com",    "123456",   "USER",  "李华",     "电子信息工程",     "绵阳", "嵌入式开发",        "大三"),
-    ("wangwu",   "ww@careerplan.com",    "123456",   "USER",  "王磊",     "计算机科学与技术", "成都", "产品经理",          "研一"),
-    ("zhaoliu",  "zl@careerplan.com",    "123456",   "USER",  "赵阳",     "数学与应用数学",   "重庆", "数据科学",          "应届生"),
-    ("sunqi",    "sq@careerplan.com",    "123456",   "USER",  "孙晓",     "英语",             "成都", "运营",              "大四"),
+    # (username, email, password (raw), hashed_password, role, nickname, major, city, position, stage)
+    ("admin",    "admin@careerplan.com", "admin123",
+     "$2b$12$1/Df4BZbqf7Bh.Cj2Ux1GeonEHpftlPUWDiuaqRQO0XsssDqYCQEy",
+     "ADMIN", "管理员",   "计算机科学与技术", "成都", "前端开发工程师",   "应届生"),
+    ("zhangsan", "zs@careerplan.com",    "123456",
+     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
+     "USER",  "张明",     "软件工程",         "成都", "Java后端",          "应届生"),
+    ("lisi",     "ls@careerplan.com",    "123456",
+     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
+     "USER",  "李华",     "电子信息工程",     "绵阳", "嵌入式开发",        "大三"),
+    ("wangwu",   "ww@careerplan.com",    "123456",
+     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
+     "USER",  "王磊",     "计算机科学与技术", "成都", "产品经理",          "研一"),
+    ("zhaoliu",  "zl@careerplan.com",    "123456",
+     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
+     "USER",  "赵阳",     "数学与应用数学",   "重庆", "数据科学",          "应届生"),
+    ("sunqi",    "sq@careerplan.com",    "123456",
+     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
+     "USER",  "孙晓",     "英语",             "成都", "运营",              "大四"),
 ]
 
 # ========================================================================
@@ -204,31 +218,46 @@ SEED_CITY_STATS = [
 # 执行种子
 # ========================================================================
 async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000"):
-    import httpx
-
-    # 异步 API 注册（仅在后端运行时可用）
-    async with httpx.AsyncClient(base_url=api_base, timeout=10) as c:
-        print("📝 注册用户...")
-        for username, email, password, role, nickname, major, city, position, stage in SEED_USERS:
-            r = await c.post("/api/v1/auth/register", json={
-                "username": username, "email": email,
-                "password": password, "nickname": nickname
-            })
-            if r.status_code == 200:
-                print(f"  ✅ {username}")
-            else:
-                print(f"  ➖ {username} (已存在)")
+    """运行种子数据初始化。不依赖后端 API 运行，所有数据直接写入 SQLite。"""
+    import datetime as _dt
     
-    # SQLite 批量写入
+    # 创建数据库表（使用 SQLAlchemy，异步引擎需用 run_sync）
+    from sqlalchemy import create_engine
+    # 从 DATABASE_URL 创建同步引擎用于建表
+    db_url = os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///./career_platform.db")
+    sync_url = db_url.replace("sqlite+aiosqlite://", "sqlite://").replace("+aiomysql", "").replace("+asyncpg", "")
+    sync_engine = create_engine(sync_url)
+    from app.models import models
+    models.Base.metadata.create_all(bind=sync_engine)
+    sync_engine.dispose()
+    print("  ✅ 表结构已创建")
+    
     conn = sqlite3.connect("career_platform.db")
     cur = conn.cursor()
     
-    # 1. 更新用户画像
-    print("\n👤 更新用户画像...")
-    for username, email, password, role, nickname, major, city, position, stage in SEED_USERS:
+    # 1. 注册用户（直接插入含 bcrypt 哈希的 SQL，不经过 API）
+    print("\n📝 注册用户...")
+    for row in SEED_USERS:
+        username, email, raw_pw, hashed_pw, role, nickname, major, city, position, stage = row
+        # 检查是否已存在
+        exists = cur.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+        if exists:
+            print(f"  ➖ {username} (已存在)")
+            continue
+        # 用预哈希密码直接插入（含 is_verified，避免读 NULL 触发 UserOut 校验失败）
         cur.execute(
-            "UPDATE users SET role=?, major=?, target_city=?, target_position=?, current_stage=? WHERE username=?",
-            (role, major, city, position, stage, username)
+            "INSERT INTO users (username,email,hashed_password,nickname,role,major,target_city,target_position,current_stage,status,is_verified,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (username, email, hashed_pw, nickname, role, major, city, position, stage, "ACTIVE", 1, now, now)
+        )
+        print(f"  ✅ {username}")
+    
+    # 2. 更新用户画像（确保所有用户字段完整）
+    print("\n👤 更新用户画像...")
+    for row in SEED_USERS:
+        username, email, raw_pw, hashed_pw, role, nickname, major, city, position, stage = row
+        cur.execute(
+            "UPDATE users SET role=?, major=?, target_city=?, target_position=?, current_stage=?, nickname=? WHERE username=?",
+            (role, major, city, position, stage, nickname, username)
         )
     print(f"  ✅ {len(SEED_USERS)} 用户已更新")
     
@@ -262,7 +291,8 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
         print(f"  ✅ {len(SEED_ROOMS)} 个频道")
         
         # 让所有用户加入前3个频道
-        user_ids = [r[0] for r in cur.execute("SELECT id FROM users").fetchall()]
+        # 让所有用户加入前3个频道
+        user_ids = [r[0] for r in cur.execute("SELECT id FROM users ORDER BY id").fetchall()]
         room_ids = [r[0] for r in cur.execute("SELECT id FROM chat_rooms").fetchall()]
         for uid in user_ids:
             for rid in room_ids[:4]:
@@ -329,10 +359,11 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
     conn.commit()
     conn.close()
     
-    # 8. 运行清洗管道
+    # 8. 运行清洗管道（可选，需后端已启动）
     if not quick:
         print("\n🔄 运行清洗管道...")
         try:
+            import httpx
             async with httpx.AsyncClient(base_url=api_base, timeout=30) as c2:
                 r = await c2.post("/api/v1/auth/login", json={"username":"admin","password":"admin123"})
                 if r.status_code == 200:
@@ -342,7 +373,7 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
                         d = clean.json()["data"]
                         print(f"  ✅ 清洗管道: {d['total']} 处理, {d['cleaned']} 入库, {d['duplicates_skipped']} 去重")
         except Exception as e:
-            print(f"  ⚠️ 清洗管道: {e}")
+            print(f"  ⚠️ 清洗管道跳过（启动后端后重跑 seed.py 会自动清洗）: {e}")
     
     # 汇总
     conn = sqlite3.connect("career_platform.db")
