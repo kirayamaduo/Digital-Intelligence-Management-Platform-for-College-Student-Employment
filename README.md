@@ -327,11 +327,18 @@ CareerPlan/
 2. **自动判级**：安全审核员 LLM 判 normal/low → 立即受控抓取（保证聊天即时性）；medium/high → 进人工复核队列（管理员 approve/reject）。
 3. **受控执行**：复用现有爬虫引擎 → ODS → 清洗 → DWD → 向量索引，全程 `crawl_requests` 表可审计。**不执行 agent 生成的任意代码**。
 
-### 多 Agent 协作（LangChain）
+### 多 Agent 协作（编排者–工人模式）
 
-群聊中同时 `@` 多个数字员工：各 agent 并行作答（带记忆 + function calling），再由**协调员**综合去重整合成最终结论。
+不是「每个人对同一个问题各答一遍」，而是一支会**分工**的团队（`app/ai/multi_agent.py`）：
 
-> 新特性自检：`python _feature_verify.py`（向量/安全闸/混合推荐/多@解析）、`python _feature_live.py`（真实 DeepSeek 多agent+爬取）、`python _demo.py`（完整演示）。
+1. **规划（首席协调员）**：根据问题 + 各员工能力，把任务拆解并路由给最合适的几位（去重、避免重复劳动）；
+2. **执行（专家）**：被选中的员工各自完成分到的子任务，带 LangChain 记忆 + function calling（资料查询员可爬取、数据分析员可查库），顺序执行以兼容 Kimi 等限流较严的 provider；
+3. **综合（首席协调员）**：整合各专家产出，去重、印证、必要时指出分歧，给出统一结论。
+
+用法：群聊 `@员工A @员工B 问题` 指定团队；或 `@团队 / @全体 问题` 让协调员**自动组队**（从面向用户的在岗员工里挑选，排除后台审核员）。聊天会先广播「协调员分工」，再依次给出各专家回答与最终综合。
+
+> LLM 调用含限流退避重试；Kimi/DeepSeek 均已实测通过（规划→分工→function calling→综合）。
+> 自检：`python _feature_verify.py`、`python _feature_live.py`、`python _model_verify.py`、`python _demo.py`。
 
 ---
 

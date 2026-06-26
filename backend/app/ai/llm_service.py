@@ -1,5 +1,6 @@
 """AI大模型服务 - LLM分发层"""
 from typing import Optional
+import asyncio
 import httpx
 import json
 from ..core.config import settings
@@ -95,40 +96,52 @@ class LLMService:
                 "提示：配置API Key后可获得更精准的回答"
             )
 
-        try:
-            request_body = {
-                "model": use_model,
-                "messages": messages,
-                "temperature": temperature,
-            }
-            if tools:
-                request_body["tools"] = tools
-                request_body["tool_choice"] = "auto"
+        request_body = {
+            "model": use_model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if tools:
+            request_body["tools"] = tools
+            request_body["tool_choice"] = "auto"
 
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.post(
-                    f"{config['base_url']}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {config['api_key']}",
-                        "Content-Type": "application/json",
-                    },
-                    json=request_body,
-                )
-                data = resp.json()
+        # 含限流重试：Kimi/Moonshot 并发与 RPM 限制较严，遇限流退避重试
+        last_err = ""
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.post(
+                        f"{config['base_url']}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {config['api_key']}",
+                            "Content-Type": "application/json",
+                        },
+                        json=request_body,
+                    )
+                    data = resp.json()
+            except httpx.TimeoutException:
+                last_err = "请求超时"
+                await asyncio.sleep(1.2 * (attempt + 1))
+                continue
+            except Exception as e:  # noqa: BLE001
+                return f"AI服务调用失败: {str(e)}"
 
-            # Handle function calling
-            choice = data["choices"][0]
-            if choice.get("finish_reason") == "tool_calls" and choice["message"].get("tool_calls"):
-                return await self._handle_tool_calls(choice["message"], messages, config, temperature, tools, use_model)
+            if "choices" in data and data["choices"]:
+                choice = data["choices"][0]
+                if choice.get("finish_reason") == "tool_calls" and choice["message"].get("tool_calls"):
+                    return await self._handle_tool_calls(choice["message"], messages, config, temperature, tools, use_model)
+                return choice["message"]["content"]
 
-            return choice["message"]["content"]
+            err = data.get("error") if isinstance(data, dict) else None
+            last_err = (err.get("message") if isinstance(err, dict) else (err or data))
+            last_err = str(last_err)[:240]
+            status = getattr(resp, "status_code", 0)
+            if status == 429 or any(k in last_err.lower() for k in ("rate", "limit", "too many", "concurren", "429")):
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            break
 
-        except httpx.TimeoutException:
-            return f"AI服务({provider})请求超时，请稍后重试。"
-        except httpx.HTTPStatusError as e:
-            return f"AI服务({provider})返回HTTP {e.response.status_code}：{e.response.text[:200]}"
-        except Exception as e:
-            return f"AI服务调用失败: {str(e)}"
+        return f"AI服务({provider}/{use_model})返回异常: {last_err}"
 
     async def _handle_tool_calls(self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict], use_model: str = None) -> str:
         """处理函数调用：执行工具 → 返回结果 → 获取LLM最终回复"""
@@ -178,6 +191,8 @@ class LLMService:
                 json=request_body,
             )
             data2 = resp2.json()
+            if "choices" not in data2 or not data2["choices"]:
+                return msg.get("content") or "（工具调用后未获得有效回复）"
             return data2["choices"][0]["message"]["content"]
 
     async def text_to_sql(self, question: str, schema_info: str) -> str:

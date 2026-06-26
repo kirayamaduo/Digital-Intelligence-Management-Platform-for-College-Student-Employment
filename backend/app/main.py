@@ -273,23 +273,36 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                 )
                             ).scalars().all()
 
-                        matched = [a for a in rows if f"@{a.name}" in content]
-                        if not matched:
+                        from .ai.multi_agent import collaborate, is_team_trigger
+                        from .ai.request_context import set_request_context
+
+                        # @团队 / @全体 → 自动组队：由协调员从面向用户的在岗员工里挑选（排除后台审核员）
+                        if is_team_trigger(mentions):
+                            candidates = [a for a in rows if a.role_type != "safety_auditor"]
+                        else:
+                            candidates = [a for a in rows if f"@{a.name}" in content]
+                        if not candidates:
                             await manager.broadcast(room_id, {"type": "system", "content": "未找到可用的AI助手", "timestamp": datetime.now(timezone.utc).isoformat()})
                             continue
 
                         question = content
-                        for a in matched:
+                        for a in rows:
                             question = question.replace(f"@{a.name}", "")
                         question = re.sub(r"@\S+", "", question).strip() or "你好"
 
-                        from .ai.multi_agent import collaborate
-                        from .ai.request_context import set_request_context
                         set_request_context(user_id, room_id, "chat")
+                        result = await collaborate(candidates, user_id, question, room_id, origin="chat")
 
-                        result = await collaborate(matched, user_id, question, room_id, origin="chat")
+                        name_to_id = {a.name: a.id for a in rows}
 
-                        name_to_id = {a.name: a.id for a in matched}
+                        # 多人协作：先广播协调员的分工计划
+                        if result.get("subtasks"):
+                            plan_lines = "\n".join(f"· {n}：{st}" for n, st in result["subtasks"])
+                            await manager.broadcast(room_id, {
+                                "type": "system",
+                                "content": f"协调员已组建团队并分工：\n{plan_lines}",
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                            })
 
                         async def _broadcast_agent(name: str, agent_id: int, reply: str):
                             persisted = f"[{name}] {reply}"
