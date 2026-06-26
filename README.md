@@ -21,8 +21,8 @@ FastAPI + Vue3 + AI · 新中式极简设计
 
 - **采集层**: 爬虫引擎定时从政府网站、招聘平台、技术社区抓取数据
 - **清洗层**: 规则引擎 + AI 辅助的数据标准化管道（薪资量化、城市归一、分类分级）
-- **分析层**: 3 个 AI 数字员工（政策解读/数据分析/安全审核）基于 DeepSeek API
-- **展示层**: 管理端（数据运维）+ 用户端（求职浏览）
+- **分析层**: AI 数字员工（政策解读/数据分析/安全审核 + 简历/面试/规划/城市薪资）基于 DeepSeek，通过受控技能 function calling 查库作答
+- **展示层**: 管理端（数据运维）+ 用户端（资讯/问数/数字员工/群聊单聊/推荐/画像）
 
 ---
 
@@ -83,16 +83,30 @@ npm run dev    # 默认 http://localhost:5173
 ```bash
 cd user_frontend
 npm install
-npm run dev    # 默认 http://localhost:5180
+npm run dev    # 默认 http://localhost:5174（已配 /api、/ws 代理到 :9000）
 ```
 
 ### 4. 访问
 
 | 服务 | 地址 | 默认账号 |
 |------|------|----------|
-| 用户端 | http://localhost:5180 | 注册即可 |
+| 用户端 | http://localhost:5174 | 注册即可 |
 | 管理端 | http://localhost:5173 | admin / admin123 |
 | API 文档 | http://localhost:9000/docs | — |
+
+### 5.（可选）追加数字员工 / 自检脚本
+
+`backend/` 下提供了几个带 `_` 前缀的运维脚本（需先激活 `.venv`）：
+
+```bash
+cd backend
+python _seed_agents.py        # 幂等追加 4 个用户向数字员工（简历/面试/规划/城市薪资）
+python _integration_check.py  # 全链路回归（临时 SQLite，注册→画像→问数→群聊/单聊 WS→推荐）
+python _agent_live_test.py    # DeepSeek 联通自检（需 DEEPSEEK_API_KEY，临时 SQLite）
+```
+
+> 这些脚本读取 `app.core.config` 的真实配置（`_seed_agents.py` 写入 `.env`/环境变量指向的库）；
+> `_integration_check.py` 与 `_agent_live_test.py` 用临时 SQLite，不触碰真实数据库。
 
 ---
 
@@ -103,16 +117,18 @@ CareerPlan/
 ├── backend/                         # FastAPI 后端
 │   ├── app/
 │   │   ├── ai/llm_service.py        # LLM 分发服务 (DeepSeek/Kimi)
-│   │   ├── api/v1/                  # 10 个 API 路由模块
-│   │   │   ├── auth.py              # JWT 双Token认证
-│   │   │   ├── users.py             # 用户管理
-│   │   │   ├── agents.py            # 数字员工 CRUD + 对话
-│   │   │   ├── chat.py              # 频道/消息/成员管理
-│   │   │   ├── dashboard.py         # 统计概览/趋势/地域
+│   │   ├── api/v1/                  # 12 个 API 路由模块
+│   │   │   ├── auth.py              # JWT 双Token认证 + 画像(含 skills)
+│   │   │   ├── users.py             # 用户管理（管理员）
+│   │   │   ├── agents.py            # 数字员工 CRUD + 对话(function calling)
+│   │   │   ├── chat.py              # 群组/消息/成员（单聊已从公共列表排除）
+│   │   │   ├── dashboard.py         # 统计概览/趋势/地域（管理员）
 │   │   │   ├── datacollection.py    # 数据源/采集任务/清洗
 │   │   │   ├── cleaning_rules.py    # 清洗规则 CRUD + AI助手
 │   │   │   ├── moderation.py        # 内容审核
-│   │   │   ├── recommend.py         # 频道智能推荐
+│   │   │   ├── recommend.py         # 讨论组智能推荐
+│   │   │   ├── query.py             # 智能问数（受控只读 SQL）+ 我的问数历史
+│   │   │   ├── portal.py            # 🆕 用户门户：资讯/概览/单聊/相似同学推荐
 │   │   │   └── admin.py             # 系统设置
 │   │   ├── collectors/scraper.py    # 爬虫引擎 (5种数据源)
 │   │   ├── services/
@@ -128,7 +144,7 @@ CareerPlan/
 │   └── src/
 │       ├── layouts/AdminLayout.vue  # 侧边栏布局
 │       ├── views/                   # 9 个管理页面
-│       │   ├── dashboard/           # 数智概览 (ECharts)
+│       │   ├── dashboard/           # 数智概览 (ECharts, 颜色 token 化)
 │       │   ├── users/               # 用户管理
 │       │   ├── agents/              # 数字员工
 │       │   ├── chat/                # 讨论群组 (WS)
@@ -137,19 +153,25 @@ CareerPlan/
 │       │   ├── review/              # 内容审核
 │       │   ├── settings/            # 系统设置
 │       │   └── auth/                # 登录/注册
+│       ├── utils/chartTheme.ts      # ECharts 颜色从 CSS token 派生
 │       └── styles/main.css          # 新中式极简设计系统
 │
-├── user_frontend/                   # 用户端 Vue3 前端 🆕
+├── user_frontend/                   # 用户端 Vue3 前端 🆕（左侧栏，复用 admin 设计系统，严格接真实 API）
 │   └── src/
-│       ├── layouts/UserLayout.vue   # 顶部导航+底部Tab
+│       ├── layouts/UserLayout.vue   # 左侧固定栏布局（与 AdminLayout 同构）
+│       ├── api/ stores/ router/     # axios 封装 / Pinia auth / hash 路由
+│       ├── utils/chartTheme.ts      # 问数图表配色（CSS token 派生）
+│       ├── styles/main.css          # 复用管理端设计令牌 + 用户端组件样式
 │       └── views/
-│           ├── home/                # 发现页 (统计+快捷入口)
-│           ├── jobs/                # 岗位浏览 (筛选+详情)
-│           ├── ai/                  # AI 对话 (Agent选择)
-│           ├── channels/            # 频道列表 + WS聊天
-│           ├── profile/             # 个人中心 + 编辑画像
+│           ├── home/                # 就业资讯（政策/岗位/资讯，portal）
+│           ├── query/               # 智能问数（受控 SQL + 图表/表格 + 历史）
+│           ├── agents/              # 数字员工对话（function calling）
+│           ├── chat/                # 讨论交流（群聊/单聊 tab + WS + @数字员工）
+│           ├── recommend/           # 智能推荐（相似同学 + 讨论组）
+│           ├── profile/             # 个人画像（专业/城市/岗位/阶段/技能）
 │           └── auth/                # 登录/注册
 │
+├── user_prototype/                  # 用户端静态 HTML 原型（设计评审用）
 └── README.md
 ```
 
@@ -183,7 +205,7 @@ CareerPlan/
 │                      应用展示层                               │
 │  ┌─────────────┐    ┌─────────────┐                         │
 │  │  管理端      │    │  用户端      │                         │
-│  │  :5173      │    │  :5180      │                         │
+│  │  :5173      │    │  :5174      │                         │
 │  │  数据运维    │    │  岗位浏览    │                         │
 │  │  规则配置    │    │  AI咨询     │                         │
 │  │  审核管理    │    │  频道互动    │                         │
@@ -196,12 +218,24 @@ CareerPlan/
 
 ## 🤖 数字员工
 
+**内置（seed.py）**
+
 | Agent | 角色 | 能力 |
 |-------|------|------|
-| 政策解读专员 | 📜 就业政策专家 | 考研/考公/落户/创业补贴政策解读 |
-| 就业数据分析员 | 📊 市场分析师 | 行业趋势/薪资统计/城市对比 |
-| 安全审核员 | 🛡️ 安全审核专家 | 聊天内容安全审核 (管理端) |
+| 政策解读专员 | 就业政策专家 | 考研/考公/落户/创业补贴政策解读 |
+| 就业数据分析员 | 市场分析师 | 行业趋势/薪资统计/城市对比 |
+| 安全审核员 | 安全审核专家 | 聊天内容安全审核 (管理端) |
 
+**用户向追加（`python _seed_agents.py`，绑定真实技能）**
+
+| Agent | 角色 | 绑定技能 |
+|-------|------|----------|
+| 简历优化顾问 | resume_advisor | query_career_data, extract_keywords |
+| 面试辅导教练 | interview_coach | query_career_data |
+| 职业规划师 | career_planner | query_career_data |
+| 城市与薪资参谋 | city_salary_advisor | query_career_data |
+
+数字员工通过受控技能（function calling）访问数据库，而非自由编造答案；
 用户在群聊中 `@机器人名 问题` 即可触发 AI 回复。
 
 ---
@@ -240,13 +274,15 @@ CareerPlan/
 ## 🔗 业务闭环
 
 ```
-注册 → 完善画像(专业/城市/岗位/阶段)
+注册 → 完善画像(专业/城市/岗位/阶段/技能)
 ↓
-发现页 → 岗位浏览(筛选+详情+页签分类)
-       → AI咨询(选择Agent精准提问)
-       → 频道参与(加入/聊天/@机器人)
+就业资讯 → 政策/岗位/资讯浏览(关键词+城市筛选)
+智能问数 → 自然语言→受控只读SQL→图表/表格+中文解释(+我的问数历史)
+数字员工 → 选择Agent对话(function calling 查库作答)
+讨论交流 → 群聊(加入/@机器人) + 单聊(1:1 私信, WS)
+智能推荐 → 相似同学(画像打分)→发起单聊 / 推荐讨论组→加入
 ↓
-画像更新 → 频道匹配重新计算
+画像更新 → 推荐与匹配重新计算
 ```
 
 ---

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智能问数 · 数智管理用户中心</title>
+  <link rel="stylesheet" href="assets/main.css" />
+  <link rel="stylesheet" href="assets/app.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- 提问区 -->
+    <div class="card">
+      <div class="card-header"><span class="card-title">用自然语言查询就业数据</span></div>
+      <div class="row" style="flex-wrap:nowrap;">
+        <input id="q" class="form-input" style="flex:1;" placeholder="例如：成都地区近一周新增了多少 AI 相关岗位？" />
+        <button class="btn btn-primary" onclick="ask()">提问</button>
+      </div>
+      <div class="row" style="margin-top:14px;gap:8px;">
+        <span class="toolbar-hint">试试：</span>
+        <span class="tag" style="cursor:pointer;" onclick="fill(this)">最近 7 天平台采集了多少条岗位数据？</span>
+        <span class="tag" style="cursor:pointer;" onclick="fill(this)">成都近一周新增多少 AI 相关岗位？</span>
+        <span class="tag" style="cursor:pointer;" onclick="fill(this)">最近就业政策的热点关键词有哪些？</span>
+      </div>
+    </div>
+
+    <!-- 结果区 -->
+    <div id="result" style="display:none;">
+      <div class="card">
+        <div class="card-header"><span class="card-title">查询结果</span><span class="tag tag-success">只读查询 · 已自动 LIMIT</span></div>
+
+        <!-- 受控 SQL + 技能调用（可解释性） -->
+        <div class="skill-trace">
+          <span class="skill-trace-label">技能调用</span>query_career_data(city='成都', keyword='AI', range='7d') · 耗时 312ms
+        </div>
+        <div class="sql-block" id="sql"></div>
+
+        <!-- 中文解释 -->
+        <p id="explain" style="color:var(--text-primary);"></p>
+
+        <!-- 视图切换 -->
+        <div class="feed-tabs" style="margin-top:8px;">
+          <button class="feed-tab active" data-view="chart" onclick="switchView('chart')">图表</button>
+          <button class="feed-tab" data-view="table" onclick="switchView('table')">表格</button>
+        </div>
+
+        <div id="chart" style="height:320px;"></div>
+        <div id="table" style="display:none;">
+          <table class="data-table">
+            <thead><tr><th>日期</th><th>新增 AI 岗位</th><th>主要来源</th></tr></thead>
+            <tbody id="tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 历史记录 -->
+    <div class="card">
+      <div class="card-header"><span class="card-title">我的问数历史</span></div>
+      <table class="data-table">
+        <thead><tr><th>时间</th><th>问题</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td class="muted">06-25 14:22</td><td>成都近一周新增多少 AI 相关岗位？</td><td><span class="tag tag-success">成功</span></td></tr>
+          <tr><td class="muted">06-24 09:10</td><td>哪个数据源最近 30 天采集成功率最高？</td><td><span class="tag tag-success">成功</span></td></tr>
+          <tr><td class="muted">06-23 20:41</td><td>最近就业政策的热点关键词有哪些？</td><td><span class="tag tag-success">成功</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+  <script>
+    UP.renderLayout({ active: 'query.html', title: '智能问数', subtitle: '自然语言 → 受控 SQL → 图表与中文解释' });
+
+    const days = ['06-19','06-20','06-21','06-22','06-23','06-24','06-25'];
+    const vals = [6, 9, 7, 12, 10, 14, 18];
+    const sources = ['前程无忧','BOSS直聘','高校就业网','BOSS直聘','拉勾','BOSS直聘','字节官网'];
+    let chart;
+
+    function fill(el){ document.getElementById('q').value = el.textContent.trim(); }
+
+    function ask() {
+      document.getElementById('result').style.display = 'block';
+      document.getElementById('sql').textContent =
+        "SELECT DATE(collected_at) AS d, COUNT(*) AS cnt\nFROM dwd_job_posts\nWHERE city = '成都' AND keywords LIKE '%AI%'\n  AND collected_at >= NOW() - INTERVAL 7 DAY\nGROUP BY d ORDER BY d  LIMIT 100;";
+      const total = vals.reduce((a,b)=>a+b,0);
+      document.getElementById('explain').textContent =
+        `近 7 天成都地区共新增 ${total} 条 AI 相关岗位，整体呈上升趋势，其中 06-25 单日新增 18 条为本周峰值，主要来源为 BOSS直聘与企业官网。`;
+      document.getElementById('tbody').innerHTML = days.map((d,i)=>
+        `<tr><td>${d}</td><td>${vals[i]}</td><td class="muted">${sources[i]}</td></tr>`).join('');
+      renderChart();
+      document.getElementById('result').scrollIntoView({ behavior:'smooth' });
+    }
+
+    function renderChart() {
+      const el = document.getElementById('chart');
+      if (!chart) chart = echarts.init(el);
+      chart.setOption({
+        tooltip: { trigger: 'axis' },
+        grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+        xAxis: { type: 'category', data: days, axisLine: { lineStyle: { color: '#E0DFDB' } }, axisLabel:{ color:'#8B8A86' } },
+        yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: '#EDECE8' } }, axisLabel:{ color:'#8B8A86' } },
+        series: [{ type: 'line', smooth: true, data: vals, lineStyle:{ color:'#C23B22' }, itemStyle:{ color:'#C23B22' }, areaStyle:{ color:'rgba(194,59,34,0.06)' } }],
+      });
+    }
+
+    function switchView(v) {
+      document.querySelectorAll('.feed-tab').forEach(t => t.classList.toggle('active', t.dataset.view === v));
+      document.getElementById('chart').style.display = v === 'chart' ? 'block' : 'none';
+      document.getElementById('table').style.display = v === 'table' ? 'block' : 'none';
+      if (v === 'chart' && chart) chart.resize();
+    }
+    window.addEventListener('resize', () => chart && chart.resize());
+  </script>
+</body>
+</html>

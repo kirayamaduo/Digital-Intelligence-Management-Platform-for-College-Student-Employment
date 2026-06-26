@@ -37,6 +37,7 @@ class User(Base):
     target_position = Column(String(100), default="")
     target_city = Column(String(50), default="")
     current_stage = Column(String(50), default="")
+    skills = Column(JSON, default=list)  # 技能关键词，如 ["Vue", "TypeScript"]
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -276,5 +277,26 @@ class ModerationRecord(Base):
     analysis = Column(Text, default="")
     reviewed = Column(Boolean, default=False)
     action_taken = Column(String(50), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+# ---------- 智能问数 ----------
+
+class DataQueryLog(Base):
+    """智能问数日志"""
+    __tablename__ = "data_query_logs"
+    __table_args__ = (
+        Index("idx_query_user_time", "user_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    question = Column(Text, nullable=False)
+    generated_sql = Column(Text, default="")
+    result_preview = Column(JSON, default=dict)
+    explanation = Column(Text, default="")
+    chart_type = Column(String(30), default="table")
+    status = Column(String(20), default="success")
+    error_message = Column(String(500), default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     reviewed_at = Column(DateTime, nullable=True)

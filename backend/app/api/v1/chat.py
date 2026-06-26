@@ -67,6 +67,7 @@ async def list_rooms(
         )
         .outerjoin(ChatRoomMember, ChatRoomMember.room_id == ChatRoom.id)
         .where(ChatRoom.is_active == True)
+        .where(ChatRoom.room_type != "single")
         .group_by(ChatRoom.id)
         .order_by(ChatRoom.created_at.desc())
     )

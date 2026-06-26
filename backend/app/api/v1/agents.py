@@ -30,10 +30,13 @@ def _agent_to_dict(agent: AgentModel) -> dict:
 @router.get("", response_model=ApiResponse)
 async def list_agents(
     db: AsyncSession = Depends(get_db),
-    admin: dict = Depends(require_admin),
+    current_user: dict = Depends(get_current_user),
 ):
-    """获取所有数字员工列表"""
-    result = await db.execute(select(AgentModel).order_by(AgentModel.created_at.desc()))
+    """获取数字员工列表。管理员看全部，普通用户仅看启用员工。"""
+    stmt = select(AgentModel).order_by(AgentModel.created_at.desc())
+    if current_user.get("role") != "admin":
+        stmt = stmt.where(AgentModel.status == "active")
+    result = await db.execute(stmt)
     agents = result.scalars().all()
     return ApiResponse(data=[_agent_to_dict(a) for a in agents])
 

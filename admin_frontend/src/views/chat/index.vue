@@ -7,9 +7,9 @@
         <h3 style="font-size:15px;letter-spacing:0.08em;margin:0;">就业讨论群</h3>
         <p style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">相似经历的同学在这里交流</p>
         <div v-if="userProfile" style="margin-top:8px;font-size:12px;color:var(--text-secondary);line-height:1.6;font-family:var(--font-sans);">
-          <div v-if="userProfile.major">📚 {{ userProfile.major }}</div>
-          <div v-if="userProfile.target_city">📍 {{ userProfile.target_city }}</div>
-          <div v-if="userProfile.target_position">🎯 {{ userProfile.target_position }}</div>
+          <div v-if="userProfile.major">专业 · {{ userProfile.major }}</div>
+          <div v-if="userProfile.target_city">城市 · {{ userProfile.target_city }}</div>
+          <div v-if="userProfile.target_position">岗位 · {{ userProfile.target_position }}</div>
         </div>
       </div>
       
@@ -33,7 +33,7 @@
       
       <!-- 推荐群组 -->
       <div v-if="recommendedRooms.length" style="border-top:1px solid var(--border-light);padding:12px 16px;background:var(--bg-secondary);">
-        <div style="font-size:12px;color:var(--text-tertiary);letter-spacing:0.05em;margin-bottom:8px;">✨ 智能推荐</div>
+        <div style="font-size:12px;color:var(--text-tertiary);letter-spacing:0.05em;margin-bottom:8px;">智能推荐</div>
         <div v-for="room in recommendedRooms" :key="'rec-'+room.id" 
           style="padding:8px 4px;cursor:pointer;border-bottom:1px solid var(--border-light);"
           @click="selectRoom(room)">
@@ -50,7 +50,7 @@
       <!-- 底部按钮 -->
       <div style="padding:12px 16px;border-top:1px solid var(--border-light);display:flex;gap:8px;">
         <button class="btn btn-sm" style="flex:1;justify-content:center;" @click="showCreateRoom = true">+ 创建群</button>
-        <button v-if="isAdmin" class="btn btn-sm" style="flex:1;justify-content:center;" @click="showInviteUser = true">👤 拉人</button>
+        <button v-if="isAdmin" class="btn btn-sm" style="flex:1;justify-content:center;" @click="showInviteUser = true">拉人</button>
       </div>
     </div>
 
@@ -78,7 +78,7 @@
         <div ref="msgContainer" style="flex:1;overflow-y:auto;padding:16px 24px;">
           <!-- @机器人 快捷提示 -->
           <div v-if="agents.length" style="margin-bottom:12px;padding:8px 12px;background:var(--bg-secondary);font-size:12px;color:var(--text-tertiary);line-height:1.8;border:1px solid var(--border-light);">
-            💡 在消息中输入 <code style="background:var(--bg-tertiary);padding:1px 4px;">@机器人名 问题</code> 可召唤AI助手：
+            在消息中输入 <code style="background:var(--bg-tertiary);padding:1px 4px;">@机器人名 问题</code> 可召唤AI助手：
             <span v-for="a in agents" :key="a.id" class="tag" style="margin:2px;cursor:pointer;" @click="insertMention(a.name)">@{{ a.name }}</span>
           </div>
           <div v-for="msg in messages" :key="msg.id" 
@@ -402,7 +402,7 @@ function connectWS(roomId: number) {
         id: data.id || Date.now(),
         room_id: roomId,
         user_id: -data.agent_id, // 负ID表示机器人
-        username: '🤖 ' + data.agent_name,
+        username: data.agent_name,
         content: data.content,
         created_at: data.timestamp,
         display_order: data.display_order ?? data.id,

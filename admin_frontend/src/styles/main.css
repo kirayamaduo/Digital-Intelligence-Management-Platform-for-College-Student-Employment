@@ -31,7 +31,7 @@
   --danger: #C23B22;
   --info: #5A7B9A;
   
-  /* 字体 - 正文衬线体 */
+  /* 字体 */
   --font-serif: "Noto Serif SC", "Songti SC", STSong, "Times New Roman", serif;
   --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   
@@ -52,7 +52,7 @@
 
 html, body, #app {
   height: 100%;
-  font-family: var(--font-serif);
+  font-family: var(--font-sans);
   background-color: var(--bg-primary);
   color: var(--text-primary);
   line-height: 1.8;
@@ -128,6 +128,7 @@ a:hover {
   margin-bottom: 20px;
 }
 .card-title {
+  font-family: var(--font-serif);
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -271,6 +272,19 @@ textarea.form-input {
 .tag-warning { border-color: var(--warning); color: var(--warning); }
 .tag-danger { border-color: var(--danger); color: var(--danger); }
 .tag-info { border-color: var(--info); color: var(--info); }
+
+/* ====================================
+   弹窗遮罩
+   ==================================== */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(44, 43, 41, .32);
+}
 
 /* ====================================
    分割线

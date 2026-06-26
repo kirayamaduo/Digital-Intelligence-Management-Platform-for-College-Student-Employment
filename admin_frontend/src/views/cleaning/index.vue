@@ -57,7 +57,7 @@
               <div style="display:flex;gap:4px;">
                 <button class="btn btn-text btn-xs" @click="toggleRule(rule)">{{ rule.enabled ? '禁用' : '启用' }}</button>
                 <button class="btn btn-text btn-xs" @click="editRule(rule)">编辑</button>
-                <button class="btn btn-text btn-xs" style="color:var(--accent-cinnabar);" @click="deleteRule(rule)">删除</button>
+                <button class="btn btn-text btn-xs" style="color:var(--danger);" @click="deleteRule(rule)">删除</button>
               </div>
             </div>
           </div>
@@ -70,7 +70,7 @@
       <!-- 右栏：AI 清洗助手 -->
       <div class="card" style="grid-column:2;display:flex;flex-direction:column;">
         <div class="card-header">
-          <span class="card-title">🤖 AI 清洗助手</span>
+          <span class="card-title">AI 清洗助手</span>
         </div>
 
         <!-- AI 对话区 -->
@@ -102,10 +102,10 @@
 
         <!-- AI 快捷操作 -->
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
-          <button class="btn btn-sm" @click="aiQuickAction('analyze')">🔍 分析数据质量</button>
-          <button class="btn btn-sm" @click="aiBatchClean">🧹 批量智能清洗</button>
-          <button class="btn btn-sm" @click="aiQuickAction('suggest_rule')">💡 建议清洗规则</button>
-          <button class="btn btn-sm" @click="runPipeline">⚡ 一键运行管道</button>
+          <button class="btn btn-sm" @click="aiQuickAction('analyze')">分析数据质量</button>
+          <button class="btn btn-sm" @click="aiBatchClean">批量智能清洗</button>
+          <button class="btn btn-sm" @click="aiQuickAction('suggest_rule')">建议清洗规则</button>
+          <button class="btn btn-sm" @click="runPipeline">一键运行管道</button>
         </div>
 
         <!-- AI 输入框 -->
@@ -387,15 +387,15 @@ async function sendAiMessage() {
     let replyText = typeof reply === 'string' ? reply : JSON.stringify(reply)
     addAiMsg('assistant', replyText)
   } catch {
-    addAiMsg('assistant', '⚠️ AI 助手暂时不可用，请稍后再试')
+    addAiMsg('assistant', 'AI 助手暂时不可用，请稍后再试')
   }
   aiLoading.value = false
 }
 
 async function aiQuickAction(action: string) {
   const labels: Record<string, string> = {
-    'analyze': '🔍 分析数据质量',
-    'suggest_rule': '💡 建议清洗规则',
+    'analyze': '分析数据质量',
+    'suggest_rule': '建议清洗规则',
   }
   addAiMsg('user', labels[action] || action)
   aiLoading.value = true
@@ -418,13 +418,13 @@ async function aiQuickAction(action: string) {
 
     addAiMsg('assistant', typeof replyText === 'string' ? replyText : JSON.stringify(replyText), actions)
   } catch {
-    addAiMsg('assistant', '⚠️ AI 分析失败')
+    addAiMsg('assistant', 'AI 分析失败')
   }
   aiLoading.value = false
 }
 
 async function aiBatchClean() {
-  addAiMsg('user', '🧹 批量智能清洗未处理数据')
+  addAiMsg('user', '批量智能清洗未处理数据')
   aiLoading.value = true
 
   try {
@@ -437,7 +437,7 @@ async function aiBatchClean() {
     fetchStats()
     fetchCleanedJobs()
   } catch {
-    addAiMsg('assistant', '⚠️ 批量清洗失败')
+    addAiMsg('assistant', '批量清洗失败')
   }
   aiLoading.value = false
 }
@@ -446,7 +446,7 @@ function executeAction(act: any) {
   if (act.action === 'apply_suggestions') {
     // Refresh rules after AI suggestions
     fetchRules()
-    addAiMsg('assistant', '✅ 已刷新规则列表，请查看新建议的规则')
+    addAiMsg('assistant', '已刷新规则列表，请查看新建议的规则')
   }
 }
 

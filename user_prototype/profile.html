@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>个人画像 · 数智管理用户中心</title>
+  <link rel="stylesheet" href="assets/main.css" />
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+  <div id="app">
+    <div class="grid-2">
+      <!-- 画像编辑 -->
+      <div class="card">
+        <div class="card-header"><span class="card-title">基本画像</span></div>
+        <form onsubmit="event.preventDefault(); alert('原型演示：画像已保存');">
+          <div class="form-group">
+            <label class="form-label">昵称</label>
+            <input class="form-input" value="林晓" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">专业方向</label>
+            <input class="form-input" value="计算机科学与技术" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">意向城市</label>
+            <select class="form-input">
+              <option>成都</option><option>深圳</option><option>北京</option><option>杭州</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">当前阶段</label>
+            <select class="form-input">
+              <option>2026 届 · 求职中</option><option>在校 · 实习中</option><option>考研 · 备考中</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">目标岗位</label>
+            <input class="form-input" value="前端开发工程师" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">技能关键词（逗号分隔）</label>
+            <input class="form-input" value="Vue, TypeScript, ECharts, 数据可视化" />
+          </div>
+          <div class="row" style="justify-content:flex-end;">
+            <button type="button" class="btn">重置</button>
+            <button type="submit" class="btn btn-primary">保存画像</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 画像概况 + 隐私 -->
+      <div>
+        <div class="card">
+          <div class="card-header"><span class="card-title">画像概况</span></div>
+          <p style="margin-bottom:16px;">完善画像可提升智能问数过滤、数字员工上下文与交流撮合的精准度。</p>
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="row"><span class="muted" style="width:88px;">专业方向</span><span>计算机科学与技术</span></div>
+            <div class="row"><span class="muted" style="width:88px;">意向城市</span><span>成都</span></div>
+            <div class="row"><span class="muted" style="width:88px;">当前阶段</span><span>2026 届 · 求职中</span></div>
+            <div class="row"><span class="muted" style="width:88px;">目标岗位</span><span>前端开发工程师</span></div>
+            <div class="row" style="align-items:flex-start;"><span class="muted" style="width:88px;">技能标签</span>
+              <span class="row" style="gap:6px;">
+                <span class="tag">Vue</span><span class="tag">TypeScript</span><span class="tag">ECharts</span><span class="tag">数据可视化</span>
+              </span>
+            </div>
+          </div>
+          <hr class="divider" />
+          <div class="row"><span class="muted" style="width:88px;">画像完整度</span>
+            <div style="flex:1;height:6px;background:var(--bg-tertiary);">
+              <div style="width:82%;height:100%;background:var(--accent-sage);"></div>
+            </div>
+            <span style="font-family:var(--font-serif);">82%</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><span class="card-title">隐私与数据</span></div>
+          <p style="margin-bottom:14px;">依据需求规格，平台支持画像脱敏展示与数据删除申请。</p>
+          <div class="row">
+            <button class="btn btn-sm">申请数据脱敏</button>
+            <button class="btn btn-sm btn-danger">申请删除画像数据</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+  <script>
+    UP.renderLayout({ active: 'profile.html', title: '个人画像', subtitle: '画像是推荐、问数过滤、数字员工与社交撮合的基础' });
+  </script>
+</body>
+</html>

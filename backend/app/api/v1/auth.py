@@ -147,6 +147,7 @@ async def get_me(
             target_position=user.target_position,
             target_city=user.target_city,
             current_stage=user.current_stage,
+            skills=user.skills or [],
             last_login_at=user.last_login_at,
             created_at=user.created_at,
         ).model_dump(),
@@ -163,6 +164,7 @@ class ProfileUpdate(BaseModel):
     target_position: Optional[str] = None
     target_city: Optional[str] = None
     current_stage: Optional[str] = None
+    skills: Optional[list] = None
 
 
 @router.put("/me", response_model=ApiResponse)

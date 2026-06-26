@@ -1,0 +1,39 @@
+import { createRouter, createWebHashHistory } from 'vue-router'
+
+const routes = [
+  {
+    path: '/login',
+    name: 'Login',
+    component: () => import('../views/auth/Login.vue'),
+    meta: { requiresAuth: false }
+  },
+  {
+    path: '/',
+    component: () => import('../layouts/UserLayout.vue'),
+    meta: { requiresAuth: true },
+    redirect: '/home',
+    children: [
+      { path: 'home', name: 'Home', component: () => import('../views/home/index.vue') },
+      { path: 'query', name: 'Query', component: () => import('../views/query/index.vue') },
+      { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
+      { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
+      { path: 'recommend', name: 'Recommend', component: () => import('../views/recommend/index.vue') },
+      { path: 'profile', name: 'Profile', component: () => import('../views/profile/index.vue') },
+    ]
+  }
+]
+
+const router = createRouter({
+  history: createWebHashHistory(),
+  routes
+})
+
+router.beforeEach((to, _from, next) => {
+  if (to.meta.requiresAuth && !localStorage.getItem('access_token')) {
+    next('/login')
+  } else {
+    next()
+  }
+})
+
+export default router

@@ -31,6 +31,7 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
+import { chartColors } from '../../utils/chartTheme'
 
 const stats = ref([
   { label: '总用户数', value: '-' },
@@ -113,11 +114,11 @@ onMounted(() => {
       tooltip: { trigger: 'axis' },
       legend: { data: ['成功', '失败'] },
       grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
-      xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: '#E0DFDB' } } },
-      yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: '#EDECE8' } } },
+      xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: chartColors.border } } },
+      yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } } },
       series: [
-        { name: '成功', type: 'line', smooth: true, data: [], lineStyle: { color: '#6B8E5A' }, itemStyle: { color: '#6B8E5A' } },
-        { name: '失败', type: 'line', smooth: true, data: [], lineStyle: { color: '#C23B22' }, itemStyle: { color: '#C23B22' } },
+        { name: '成功', type: 'line', smooth: true, data: [], lineStyle: { color: chartColors.success }, itemStyle: { color: chartColors.success } },
+        { name: '失败', type: 'line', smooth: true, data: [], lineStyle: { color: chartColors.vermilion }, itemStyle: { color: chartColors.vermilion } },
       ],
     })
     fetchTrend()
@@ -128,9 +129,9 @@ onMounted(() => {
     locationChart.setOption({
       tooltip: { trigger: 'axis' },
       grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
-      xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: '#E0DFDB' } } },
-      yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: '#EDECE8' } } },
-      series: [{ type: 'bar', data: [], itemStyle: { color: '#5A7B9A' }, barWidth: '40%' }],
+      xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: chartColors.border } } },
+      yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } } },
+      series: [{ type: 'bar', data: [], itemStyle: { color: chartColors.info }, barWidth: '40%' }],
     })
     fetchLocationStats()
   }

@@ -57,6 +57,7 @@ class UserOut(BaseModel):
     target_position: Optional[str] = None
     target_city: Optional[str] = None
     current_stage: Optional[str] = None
+    skills: Optional[list] = None
     created_at: Optional[datetime] = None
     last_login_at: Optional[datetime] = None
 

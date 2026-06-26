@@ -38,7 +38,10 @@ async def get_recommended_rooms(
 
     # 获取所有活跃群组
     rooms_result = await db.execute(
-        select(ChatRoom).where(ChatRoom.is_active == True)
+        select(ChatRoom).where(
+            ChatRoom.is_active == True,
+            ChatRoom.room_type != "single",
+        )
     )
     all_rooms = rooms_result.scalars().all()
 

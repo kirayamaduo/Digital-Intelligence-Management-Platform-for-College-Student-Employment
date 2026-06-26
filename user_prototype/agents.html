@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>数字员工 · 数智管理用户中心</title>
+  <link rel="stylesheet" href="assets/main.css" />
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- 选择数字员工 -->
+    <div id="picker">
+      <p class="toolbar-hint" style="margin-bottom:20px;">选择一位数字员工进入会话。数字员工通过受控技能访问平台数据，而非自由编造答案。</p>
+      <div class="agent-grid" id="agentGrid"></div>
+    </div>
+
+    <!-- 会话界面 -->
+    <div id="session" style="display:none;">
+      <div class="chat-shell">
+        <!-- 左：会话信息 + 历史 -->
+        <div class="chat-left">
+          <div style="padding:16px;border-bottom:1px solid var(--border-light);">
+            <div class="row">
+              <div class="agent-avatar" id="curAvatar" style="margin-bottom:0;">析</div>
+              <div>
+                <div style="font-weight:600;" id="curName">就业数据分析员</div>
+                <div class="muted" style="font-size:12px;" id="curTag">数据分析</div>
+              </div>
+            </div>
+            <button class="btn btn-sm" style="margin-top:14px;width:100%;justify-content:center;" onclick="backToPicker()">切换数字员工</button>
+          </div>
+          <div style="flex:1;overflow-y:auto;">
+            <div class="muted" style="padding:14px 16px 6px;font-size:12px;letter-spacing:0.05em;">历史会话</div>
+            <div class="room-item active"><div style="font-size:14px;font-weight:600;">成都 AI 岗位趋势</div><div class="muted" style="font-size:12px;">今天 14:22</div></div>
+            <div class="room-item"><div style="font-size:14px;font-weight:600;">前端简历改进建议</div><div class="muted" style="font-size:12px;">昨天 20:08</div></div>
+            <div class="room-item"><div style="font-size:14px;font-weight:600;">数据源采集成功率</div><div class="muted" style="font-size:12px;">06-23</div></div>
+          </div>
+        </div>
+
+        <!-- 右：消息 -->
+        <div class="chat-right" style="height:620px;">
+          <div style="padding:16px 24px;border-bottom:1px solid var(--border-light);">
+            <h3 style="margin:0;font-size:16px;" id="topicTitle">成都 AI 岗位趋势</h3>
+            <p class="muted" style="font-size:12px;margin:4px 0 0;">数字员工可调用 query_career_data 等受控技能</p>
+          </div>
+
+          <div id="msgs" style="flex:1;overflow-y:auto;padding:16px 24px;"></div>
+
+          <div style="padding:12px 24px;border-top:1px solid var(--border-light);" class="row" style="flex-wrap:nowrap;">
+            <input id="input" class="form-input" style="flex:1;" placeholder="向数字员工提问，如：帮我分析成都前端岗位的薪资分布" onkeyup="if(event.key==='Enter')send()" />
+            <button class="btn btn-primary" onclick="send()">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+  <script>
+    UP.renderLayout({ active: 'agents.html', title: '数字员工', subtitle: '由模型 + 系统提示词 + 受控技能组成的业务型助手' });
+
+    function agentCard(a) {
+      return `<div class="agent-card">
+        <div class="agent-avatar">${a.avatar}</div>
+        <div class="row" style="justify-content:space-between;">
+          <h3 style="margin:0;font-size:16px;">${a.name}</h3>
+          <span class="tag">${a.tag}</span>
+        </div>
+        <p style="margin:10px 0 14px;font-size:13px;">${a.desc}</p>
+        <div class="muted" style="font-size:12px;margin-bottom:16px;">技能：${a.skills.join('、')}</div>
+        <button class="btn btn-primary btn-sm" onclick='enter(${JSON.stringify(a)})'>开始对话</button>
+      </div>`;
+    }
+    document.getElementById('agentGrid').innerHTML = UP.MOCK.agents.map(agentCard).join('');
+
+    const demoMsgs = [
+      { who:'me', text:'帮我看看成都地区近一周 AI 相关岗位的增长情况。' },
+      { who:'agent', text:'好的，我来查询平台数据。', skill:'query_career_data(city=\'成都\', keyword=\'AI\', range=\'7d\')' },
+      { who:'agent', text:'近 7 天成都新增 AI 相关岗位共 76 条，整体上升，峰值出现在 06-25（18 条）。岗位以算法、数据分析、大模型应用为主，主要来源为 BOSS直聘与企业官网。\n\n建议你优先关注「大模型应用工程师」方向——该方向本周环比增幅最大，且与你画像中的前端、可视化技能有较强迁移性。' },
+    ];
+
+    function bubble(m) {
+      const cls = m.who === 'me' ? 'me' : 'agent';
+      const name = m.who === 'me' ? '我' : '<span style="color:var(--accent-sage);font-weight:600;">AI · 就业数据分析员</span>';
+      const align = m.who === 'me' ? 'right' : 'left';
+      const skill = m.skill ? `<div class="skill-trace"><span class="skill-trace-label">技能调用</span>${m.skill}</div>` : '';
+      return `<div class="msg-row" style="text-align:${align};">
+        <div class="msg-meta">${name}</div>
+        ${m.who==='agent'?skill:''}
+        <div class="msg-bubble ${cls}">${m.text}</div>
+      </div>`;
+    }
+
+    function enter(a) {
+      document.getElementById('picker').style.display = 'none';
+      document.getElementById('session').style.display = 'block';
+      document.getElementById('curName').textContent = a.name;
+      document.getElementById('curTag').textContent = a.tag;
+      document.getElementById('curAvatar').textContent = a.avatar;
+      document.getElementById('msgs').innerHTML = demoMsgs.map(bubble).join('');
+      scrollMsgs();
+    }
+    function backToPicker() {
+      document.getElementById('session').style.display = 'none';
+      document.getElementById('picker').style.display = 'block';
+    }
+    function scrollMsgs(){ const c=document.getElementById('msgs'); c.scrollTop=c.scrollHeight; }
+
+    function send() {
+      const i = document.getElementById('input');
+      if (!i.value.trim()) return;
+      const msgs = document.getElementById('msgs');
+      msgs.insertAdjacentHTML('beforeend', bubble({ who:'me', text:i.value }));
+      const q = i.value; i.value = '';
+      scrollMsgs();
+      setTimeout(() => {
+        msgs.insertAdjacentHTML('beforeend', bubble({
+          who:'agent',
+          skill:'query_career_data(...) · 调用中',
+          text:'（原型演示）已收到你的问题：「'+q+'」。在正式环境中，我会调用受控技能查询数据库并返回带图表的结构化结论。'
+        }));
+        scrollMsgs();
+      }, 400);
+    }
+  </script>
+</body>
+</html>

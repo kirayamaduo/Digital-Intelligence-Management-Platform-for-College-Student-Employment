@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>讨论交流 · 数智管理用户中心</title>
+  <link rel="stylesheet" href="assets/main.css" />
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+  <div id="app">
+    <div class="chat-shell">
+      <!-- 左：会话列表 -->
+      <div class="chat-left">
+        <div style="padding:16px;border-bottom:1px solid var(--border-light);">
+          <div class="feed-tabs" style="margin-bottom:0;">
+            <button class="feed-tab active" data-type="group" onclick="switchType('group')">群聊</button>
+            <button class="feed-tab" data-type="single" onclick="switchType('single')">单聊</button>
+          </div>
+        </div>
+        <div style="flex:1;overflow-y:auto;" id="convList"></div>
+        <div style="padding:12px 16px;border-top:1px solid var(--border-light);">
+          <button class="btn btn-sm" style="width:100%;justify-content:center;" onclick="alert('原型演示：创建讨论群')">+ 创建讨论群</button>
+        </div>
+      </div>
+
+      <!-- 右：聊天区 -->
+      <div class="chat-right" style="height:620px;">
+        <div style="padding:16px 24px;border-bottom:1px solid var(--border-light);">
+          <div class="row" style="justify-content:space-between;">
+            <div>
+              <h3 style="margin:0;font-size:16px;" id="roomName">成都前端求职群</h3>
+              <p class="muted" style="font-size:12px;margin:4px 0 0;" id="roomDesc">相似经历的同学在这里交流 · 28 人在线</p>
+            </div>
+            <div class="row" id="roomTags"></div>
+          </div>
+        </div>
+
+        <div id="msgs" style="flex:1;overflow-y:auto;padding:16px 24px;"></div>
+
+        <!-- @数字员工 提示 -->
+        <div style="margin:0 24px;padding:8px 12px;background:var(--bg-secondary);font-size:12px;color:var(--text-tertiary);border:1px solid var(--border-light);">
+          输入 <code style="background:var(--bg-tertiary);padding:1px 4px;">@就业数据分析员 问题</code> 可在群内召唤数字员工：
+          <span class="tag" style="cursor:pointer;" onclick="mention('就业数据分析员')">@就业数据分析员</span>
+          <span class="tag" style="cursor:pointer;" onclick="mention('政策解读专员')">@政策解读专员</span>
+        </div>
+
+        <div style="padding:12px 24px;border-top:1px solid var(--border-light);" class="row" style="flex-wrap:nowrap;">
+          <div class="row" style="gap:4px;">
+            <button class="btn btn-sm" title="表情" onclick="emoji('🙂')" style="font-family:var(--font-sans);">🙂</button>
+            <button class="btn btn-sm" title="表情" onclick="emoji('👍')" style="font-family:var(--font-sans);">👍</button>
+            <button class="btn btn-sm" title="表情" onclick="emoji('🎯')" style="font-family:var(--font-sans);">🎯</button>
+          </div>
+          <input id="input" class="form-input" style="flex:1;" placeholder="输入消息…" onkeyup="if(event.key==='Enter')send()" />
+          <button class="btn btn-primary" onclick="send()">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+  <script>
+    UP.renderLayout({ active: 'chat.html', title: '讨论交流', subtitle: '群聊 · 单聊 · 群内 @数字员工 · 内容自动审核' });
+
+    const groups = UP.MOCK.rooms;
+    const singles = [
+      { id: 101, name: '张同学', online: 1, tags: ['同专业'], desc: '计科 · 成都 · 在线' },
+      { id: 102, name: '王学长', online: 1, tags: ['内推'], desc: '已入职字节 · 可咨询内推' },
+    ];
+    let type = 'group', current = groups[0];
+
+    const seed = [
+      { who:'them', name:'张同学', text:'有人投了字节成都的前端吗？流程大概多久？' },
+      { who:'them', name:'王学长', text:'我上个月走完的，一面到 offer 大概两周。' },
+      { who:'me', name:'我', text:'@就业数据分析员 成都前端岗位最近一周新增多少？' },
+      { who:'agent', name:'就业数据分析员', text:'近 7 天成都前端相关岗位新增 41 条，环比上升 9%。BOSS直聘占比最高（约 46%）。需要我按薪资区间细分吗？', skill:'query_career_data(city=\'成都\', keyword=\'前端\', range=\'7d\')' },
+      { who:'sys', text:'系统提示：本群已开启敏感内容自动审核' },
+    ];
+    let msgs = [...seed];
+
+    function convRow(c, active) {
+      const tags = (c.tags||[]).slice(0,2).map(t=>`<span class="tag" style="font-size:11px;padding:1px 8px;">${t}</span>`).join(' ');
+      return `<div class="room-item ${active?'active':''}" onclick='select(${JSON.stringify(c)})'>
+        <div style="font-size:14px;font-weight:600;">${c.name}</div>
+        <div class="muted" style="font-size:12px;margin:2px 0 4px;">${c.online} 人在线</div>
+        <div class="row" style="gap:4px;">${tags}</div>
+      </div>`;
+    }
+    function renderList() {
+      const list = type==='group'?groups:singles;
+      document.getElementById('convList').innerHTML = list.map(c=>convRow(c, c.id===current.id)).join('');
+    }
+    function switchType(t) {
+      type = t;
+      document.querySelectorAll('.feed-tab').forEach(x=>x.classList.toggle('active', x.dataset.type===t));
+      current = (t==='group'?groups:singles)[0];
+      msgs = t==='group' ? [...seed] : [{who:'them',name:current.name,text:'你好，关于内推有什么想了解的吗？'}];
+      renderList(); selectRender();
+    }
+    function select(c){ current=c; renderList();
+      msgs = type==='group' ? [...seed] : [{who:'them',name:c.name,text:'你好，关于内推有什么想了解的吗？'}];
+      selectRender();
+    }
+    function selectRender() {
+      document.getElementById('roomName').textContent = current.name;
+      document.getElementById('roomDesc').textContent = `${current.desc} · ${current.online} 人在线`;
+      document.getElementById('roomTags').innerHTML = (current.tags||[]).map(t=>`<span class="tag">${t}</span>`).join(' ');
+      renderMsgs();
+    }
+
+    function bubble(m) {
+      if (m.who==='sys') return `<div style="text-align:center;margin-bottom:16px;"><span class="tag tag-warning" style="font-size:11px;">${m.text}</span></div>`;
+      const cls = m.who==='me'?'me':(m.who==='agent'?'agent':'them');
+      const align = m.who==='me'?'right':'left';
+      const nm = m.who==='agent' ? `<span style="color:var(--accent-sage);font-weight:600;">AI · ${m.name}</span>` : m.name;
+      const skill = m.skill ? `<div class="skill-trace"><span class="skill-trace-label">技能调用</span>${m.skill}</div>` : '';
+      return `<div class="msg-row" style="text-align:${align};">
+        <div class="msg-meta">${nm}</div>
+        ${m.who==='agent'?skill:''}
+        <div class="msg-bubble ${cls}">${m.text}</div>
+      </div>`;
+    }
+    function renderMsgs() {
+      document.getElementById('msgs').innerHTML = msgs.map(bubble).join('');
+      const c=document.getElementById('msgs'); c.scrollTop=c.scrollHeight;
+    }
+    function mention(n){ const i=document.getElementById('input'); i.value=`@${n} `; i.focus(); }
+    function emoji(e){ const i=document.getElementById('input'); i.value+=e; i.focus(); }
+    function send() {
+      const i=document.getElementById('input'); if(!i.value.trim())return;
+      const txt=i.value; msgs.push({who:'me',name:'我',text:txt}); i.value=''; renderMsgs();
+      if (txt.includes('@')) {
+        const n = txt.includes('政策') ? '政策解读专员' : '就业数据分析员';
+        setTimeout(()=>{ msgs.push({who:'agent',name:n,skill:'query_career_data(...) · 调用中',text:'（原型演示）已收到群内 @ 请求，正式环境将调用受控技能后回复结构化结论。'}); renderMsgs(); }, 450);
+      }
+    }
+    renderList(); selectRender();
+  </script>
+</body>
+</html>

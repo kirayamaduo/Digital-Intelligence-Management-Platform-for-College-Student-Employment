@@ -48,10 +48,31 @@ async def get_db() -> AsyncSession:
             await session.close()
 
 
+def _ensure_columns(sync_conn):
+    """轻量级在线迁移：为已存在的表补齐新增列。
+
+    init_db 使用 create_all 只能新建缺失的「表」，无法为既有表添加新「列」。
+    此处用 inspector 检测并按需 ALTER，兼容 SQLite 与 MySQL，避免要求手工迁移。
+    """
+    from sqlalchemy import inspect as sa_inspect, text
+
+    insp = sa_inspect(sync_conn)
+    try:
+        user_cols = {c["name"] for c in insp.get_columns("users")}
+    except Exception:
+        return
+    if "skills" not in user_cols:
+        try:
+            sync_conn.execute(text("ALTER TABLE users ADD COLUMN skills JSON"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add users.skills 跳过: {exc}")
+
+
 async def init_db():
-    """创建所有表"""
+    """创建所有表，并补齐新增列"""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_ensure_columns)
 
 
 async def close_db():

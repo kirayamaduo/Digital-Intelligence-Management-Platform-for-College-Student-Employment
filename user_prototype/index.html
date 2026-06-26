@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>就业资讯 · 数智管理用户中心</title>
+  <link rel="stylesheet" href="assets/main.css" />
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- 概览指标 -->
+    <div class="stat-grid">
+      <div class="card stat-card"><div class="stat-value">1,284</div><div class="stat-label">在库岗位</div></div>
+      <div class="card stat-card"><div class="stat-value">326</div><div class="stat-label">就业政策</div></div>
+      <div class="card stat-card"><div class="stat-value">+12%</div><div class="stat-label">本周 AI 岗位</div></div>
+      <div class="card stat-card"><div class="stat-value">28</div><div class="stat-label">匹配你的新岗位</div></div>
+    </div>
+
+    <!-- 信息流 -->
+    <div class="card">
+      <div class="feed-tabs">
+        <button class="feed-tab active" data-cat="policy" onclick="switchCat('policy')">就业政策</button>
+        <button class="feed-tab" data-cat="job" onclick="switchCat('job')">岗位信息</button>
+        <button class="feed-tab" data-cat="news" onclick="switchCat('news')">就业资讯</button>
+      </div>
+
+      <div class="toolbar">
+        <div class="row">
+          <input class="form-input" style="width:240px;" placeholder="搜索关键词…" />
+          <select class="form-input" style="width:130px;">
+            <option>全部城市</option><option>成都</option><option>深圳</option><option>北京</option>
+          </select>
+        </div>
+        <span class="toolbar-hint">已按你的画像「前端 · 成都」优先排序</span>
+      </div>
+
+      <div class="feed-list" id="feedList"></div>
+    </div>
+  </div>
+
+  <script src="assets/app.js"></script>
+  <script>
+    UP.renderLayout({ active: 'index.html', title: '就业资讯', subtitle: '政策 · 岗位 · 资讯 · 依据你的画像精准推送' });
+
+    let cat = 'policy';
+    function feedRow(it) {
+      const tags = (it.tags || []).map(t => `<span class="tag">${t}</span>`).join(' ');
+      return `<div class="feed-item">
+        <div class="feed-item-title">${it.hot ? '<span class="tag tag-danger" style="margin-right:8px;">热</span>' : ''}${it.title}</div>
+        <div class="feed-item-summary">${it.summary}</div>
+        <div class="feed-item-meta">
+          <span><span class="status-dot"></span>${it.source}</span>
+          <span>${it.date}</span>
+          ${tags}
+        </div>
+      </div>`;
+    }
+    function renderFeed() {
+      document.getElementById('feedList').innerHTML = UP.MOCK.feed[cat].map(feedRow).join('');
+    }
+    function switchCat(c) {
+      cat = c;
+      document.querySelectorAll('.feed-tab').forEach(t => t.classList.toggle('active', t.dataset.cat === c));
+      renderFeed();
+    }
+    renderFeed();
+  </script>
+</body>
+</html>

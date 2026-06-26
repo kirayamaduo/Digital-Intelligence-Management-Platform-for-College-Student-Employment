@@ -26,7 +26,7 @@
           <input v-model.number="settings.scraper_timeout" type="number" class="form-input" />
         </div>
         <button type="submit" class="btn btn-primary">保存设置</button>
-        <span v-if="saved" style="margin-left:12px;color:var(--success);font-size:13px;">✓ 已保存</span>
+        <span v-if="saved" style="margin-left:12px;color:var(--success);font-size:13px;"><span class="status-dot"></span>已保存</span>
       </form>
     </div>
 
@@ -59,7 +59,7 @@
           </div>
         </div>
         <button type="submit" class="btn btn-primary">保存匹配规则</button>
-        <span v-if="matchSaved" style="margin-left:12px;color:var(--success);font-size:13px;">✓ 已保存</span>
+        <span v-if="matchSaved" style="margin-left:12px;color:var(--success);font-size:13px;"><span class="status-dot"></span>已保存</span>
       </form>
     </div>
 

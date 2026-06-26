@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智能推荐 · 数智管理用户中心</title>
+  <link rel="stylesheet" href="assets/main.css" />
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+  <div id="app">
+    <div class="card" style="background:var(--bg-secondary);">
+      <p style="margin:0;">基于你的画像「<strong>计算机科学与技术 · 成都 · 前端开发 · 2026 届求职中</strong>」，系统按专业、意向城市、目标岗位与当前阶段计算相似度，为你推荐交流对象与讨论组。</p>
+    </div>
+
+    <!-- 推荐用户 -->
+    <h3 class="section-title">相似画像 · 推荐同学</h3>
+    <div class="agent-grid" id="userGrid"></div>
+
+    <!-- 推荐群组 -->
+    <h3 class="section-title" style="margin-top:8px;">推荐讨论组</h3>
+    <div class="agent-grid" id="roomGrid"></div>
+  </div>
+
+  <script src="assets/app.js"></script>
+  <script>
+    UP.renderLayout({ active: 'recommend.html', title: '智能推荐', subtitle: '基于画像相似度的交流撮合与动态建群' });
+
+    const users = [
+      { name:'陈同学', score:94, major:'软件工程', city:'成都', pos:'前端开发', reason:'同城 · 同岗位方向 · 技能高度重叠（Vue / TS）' },
+      { name:'李同学', score:88, major:'计算机科学', city:'成都', pos:'Web 前端', reason:'同专业 · 同城 · 同为 2026 届求职' },
+      { name:'赵同学', score:81, major:'数字媒体', city:'重庆', pos:'前端 / 可视化', reason:'目标岗位相近 · 共同关注数据可视化' },
+    ];
+    const rooms = [
+      { name:'成都前端求职群', score:96, online:28, reason:'你的城市 + 岗位方向最匹配的活跃群', tags:['成都','前端','2026届'] },
+      { name:'数据可视化交流', score:85, online:12, reason:'命中你的技能标签：ECharts / 数据可视化', tags:['可视化','ECharts'] },
+    ];
+
+    document.getElementById('userGrid').innerHTML = users.map(u=>`
+      <div class="match-card">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;">
+          <div class="row">
+            <div class="agent-avatar" style="margin-bottom:0;">${u.name[0]}</div>
+            <div><div style="font-weight:600;">${u.name}</div><div class="muted" style="font-size:12px;">${u.major} · ${u.city}</div></div>
+          </div>
+          <div style="text-align:right;"><div class="match-score">${u.score}</div><div class="muted" style="font-size:11px;">匹配度</div></div>
+        </div>
+        <div class="muted" style="font-size:13px;">${u.reason}</div>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="btn btn-sm" onclick="alert('原型演示：查看画像')">查看</button>
+          <button class="btn btn-sm btn-primary" onclick="alert('原型演示：发起单聊')">发起单聊</button>
+        </div>
+      </div>`).join('');
+
+    document.getElementById('roomGrid').innerHTML = rooms.map(r=>`
+      <div class="match-card">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;">
+          <div><div style="font-weight:600;font-size:16px;font-family:var(--font-serif);">${r.name}</div>
+          <div class="muted" style="font-size:12px;margin-top:4px;">${r.online} 人在线</div></div>
+          <div style="text-align:right;"><div class="match-score">${r.score}</div><div class="muted" style="font-size:11px;">匹配度</div></div>
+        </div>
+        <div class="muted" style="font-size:13px;">${r.reason}</div>
+        <div class="row">${r.tags.map(t=>`<span class="tag">${t}</span>`).join(' ')}</div>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="btn btn-sm btn-primary" onclick="location.href='chat.html'">加入群聊</button>
+        </div>
+      </div>`).join('');
+  </script>
+</body>
+</html>
