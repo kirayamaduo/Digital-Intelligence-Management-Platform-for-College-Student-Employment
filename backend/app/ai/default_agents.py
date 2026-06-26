@@ -1,0 +1,76 @@
+"""平台默认数字员工的唯一事实来源 + 启动自愈。
+
+启动时调用 ensure_default_agents()：按名称检查，缺失则补齐（只新增、不修改/删除），
+这样无论是旧库还是新库，默认数字员工都会出现在「数字员工」页，无需手工跑 seed。
+"""
+from __future__ import annotations
+
+from sqlalchemy import select
+
+from ..models.models import Agent
+
+DEFAULT_AGENTS = [
+    {
+        "name": "政策解读专员", "role_type": "policy_analyst", "temperature": 0.7,
+        "skills": ["query_career_data", "extract_keywords"],
+        "system_prompt": "你是国家级就业政策专家，精通考研、考公、落户、创业补贴、基层项目等政策，用通俗语言解读最新文件，并结合用户专业背景给个性化建议。",
+    },
+    {
+        "name": "就业数据分析员", "role_type": "data_analyst", "temperature": 0.7,
+        "skills": ["query_career_data"],
+        "system_prompt": "你是资深就业市场分析师，先用 query_career_data 查真实数据再作答，擅长行业趋势、薪资统计、城市对比，用数据说话。",
+    },
+    {
+        "name": "安全审核员", "role_type": "safety_auditor", "temperature": 0.5,
+        "skills": ["analyze_message_safety"],
+        "system_prompt": "你是聊天安全审核专家，识别不当言论、诈骗、广告骚扰等，严格但公正。",
+    },
+    {
+        "name": "简历优化顾问", "role_type": "resume_advisor", "temperature": 0.6,
+        "skills": ["query_career_data", "extract_keywords"],
+        "system_prompt": "你是简历优化顾问，结合目标岗位与平台真实岗位数据优化简历的项目描述、技能呈现与匹配度；需要市场信息时调用 query_career_data。回答用中文、可执行。",
+    },
+    {
+        "name": "面试辅导教练", "role_type": "interview_coach", "temperature": 0.6,
+        "skills": ["query_career_data"],
+        "system_prompt": "你是面试辅导教练，提供模拟面试、常见问题清单与 STAR 答题思路；涉及岗位行情时调用 query_career_data。给出可练习的具体例子。",
+    },
+    {
+        "name": "职业规划师", "role_type": "career_planner", "temperature": 0.6,
+        "skills": ["query_career_data"],
+        "system_prompt": "你是职业规划师，基于用户画像与平台岗位数据给出分阶段、可落地的职业路径与能力提升建议；需要数据支撑时调用 query_career_data。",
+    },
+    {
+        "name": "城市与薪资参谋", "role_type": "city_salary_advisor", "temperature": 0.5,
+        "skills": ["query_career_data"],
+        "system_prompt": "你是城市与薪资参谋，帮助比较不同城市/岗位的供给与薪资，结合 query_career_data 真实统计给出务实的择城/定薪建议，并提示样本局限。",
+    },
+    {
+        "name": "资料查询员", "role_type": "data_fetcher", "temperature": 0.4,
+        "skills": ["request_site_crawl", "query_career_data"],
+        "system_prompt": "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。完成后用中文简要汇报结果；若被拦截或转审核，请如实告知原因。",
+    },
+]
+
+
+async def ensure_default_agents(session_factory) -> int:
+    """补齐缺失的默认数字员工（按名称去重，只新增）。返回新增数量。"""
+    async with session_factory() as session:
+        existing = {row[0] for row in (await session.execute(select(Agent.name))).all()}
+        added = 0
+        for spec in DEFAULT_AGENTS:
+            if spec["name"] in existing:
+                continue
+            session.add(Agent(
+                name=spec["name"],
+                role_type=spec["role_type"],
+                system_prompt=spec["system_prompt"],
+                skills=spec["skills"],
+                model="deepseek-chat",
+                temperature=spec["temperature"],
+                status="active",
+            ))
+            added += 1
+        if added:
+            await session.commit()
+        return added

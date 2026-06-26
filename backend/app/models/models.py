@@ -282,6 +282,41 @@ class ModerationRecord(Base):
 
 # ---------- 智能问数 ----------
 
+class VectorRecord(Base):
+    """轻量向量索引（零配置：jieba+hashing 向量，存 JSON 列表）"""
+    __tablename__ = "vector_records"
+    __table_args__ = (
+        UniqueConstraint("ref_type", "ref_id", name="uq_vec_ref"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ref_type = Column(String(30), nullable=False)   # user / job / article
+    ref_id = Column(Integer, nullable=False)
+    text = Column(Text, default="")                  # 原始文本（便于回溯/重建）
+    vector = Column(JSON, default=list)              # 归一化后的浮点向量
+    dim = Column(Integer, default=0)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class CrawlRequest(Base):
+    """用户按需爬取申请（资料查询员处理）"""
+    __tablename__ = "crawl_requests"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    url = Column(String(500), nullable=False)
+    reason = Column(String(300), default="")
+    # pending(待人工审核) / approved / rejected / running / done / failed
+    status = Column(String(20), default="pending")
+    risk_level = Column(String(20), default="normal")   # normal / low / medium / high / blocked
+    risk_note = Column(String(300), default="")
+    source_id = Column(Integer, ForeignKey("data_sources.id"), nullable=True)
+    result_summary = Column(String(500), default="")
+    origin = Column(String(20), default="api")          # api / chat / query
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    reviewed_at = Column(DateTime, nullable=True)
+
+
 class DataQueryLog(Base):
     """智能问数日志"""
     __tablename__ = "data_query_logs"

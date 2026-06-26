@@ -50,6 +50,16 @@ NEW_AGENTS = [
             "结合 query_career_data 的真实统计给出务实的择城/定薪建议，并提示样本局限。回答用中文。"
         ),
     },
+    {
+        "name": "资料查询员",
+        "role_type": "data_fetcher",
+        "skills": ["request_site_crawl", "query_career_data"],
+        "system_prompt": (
+            "你是「资料查询员」，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，"
+            "调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。"
+            "采集完成后用中文简要说明结果；若被拦截或转审核，请如实告知原因。"
+        ),
+    },
 ]
 
 

@@ -45,6 +45,28 @@
 
     <div v-if="error" class="card"><div class="empty-state" style="color:var(--danger);">{{ error }}</div></div>
 
+    <!-- 申请爬取未收录网站 -->
+    <div class="card">
+      <div class="card-header"><span class="card-title">申请采集未收录网站</span><span class="tag tag-info">资料查询员处理</span></div>
+      <p class="muted" style="margin-bottom:12px;font-size:13px;">提交一个公开网址，平台自动安全审核：通过则立即受控抓取入库，可疑则转人工复核。也可在讨论区 @资料查询员 直接发起。</p>
+      <div class="row" style="flex-wrap:nowrap;">
+        <input v-model="crawlUrl" class="form-input" style="flex:2;" placeholder="https://example.com/jobs" @keyup.enter="submitCrawl" />
+        <input v-model="crawlReason" class="form-input" style="flex:1;" placeholder="用途（可选）" />
+        <button class="btn btn-primary" @click="submitCrawl" :disabled="crawlLoading">{{ crawlLoading ? '提交中…' : '申请采集' }}</button>
+      </div>
+      <p v-if="crawlMsg" :style="{ color: crawlOk ? 'var(--success)' : 'var(--danger)' }" style="margin-top:10px;font-size:13px;">{{ crawlMsg }}</p>
+      <table class="data-table" v-if="crawlRequests.length" style="margin-top:14px;">
+        <thead><tr><th>网址</th><th>状态</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr v-for="r in crawlRequests" :key="r.id">
+            <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ r.url }}</td>
+            <td><span class="tag" :class="crawlTagClass(r.status)">{{ crawlStatusText(r.status) }}</span></td>
+            <td class="muted" style="font-size:12px;">{{ r.result_summary || r.risk_note || '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
     <!-- 历史 -->
     <div class="card">
       <div class="card-header"><span class="card-title">我的问数历史</span></div>
@@ -149,6 +171,48 @@ function formatTime(t: string) {
   return Number.isNaN(d.getTime()) ? t : d.toLocaleString('zh-CN', { hour12: false })
 }
 
-onMounted(fetchLogs)
+// ---- 按需采集 ----
+const crawlUrl = ref('')
+const crawlReason = ref('')
+const crawlMsg = ref('')
+const crawlOk = ref(false)
+const crawlLoading = ref(false)
+const crawlRequests = ref<any[]>([])
+
+async function fetchCrawl() {
+  try { const res: any = await api.get('/api/v1/portal/crawl-requests'); crawlRequests.value = res.data || [] }
+  catch { crawlRequests.value = [] }
+}
+function crawlResultText(d: any) {
+  if (d.status === 'done') return '采集完成：' + (d.summary || '')
+  if (d.status === 'pending') return '已进入人工审核队列：' + (d.reason || '')
+  if (d.status === 'rejected') return '未通过安全审核：' + (d.reason || '')
+  if (d.status === 'failed') return '采集失败：' + (d.error || '')
+  return '已受理'
+}
+function crawlStatusText(s: string) {
+  return ({ pending: '待审核', approved: '已通过', rejected: '已拒绝', running: '采集中', done: '已完成', failed: '失败' } as any)[s] || s
+}
+function crawlTagClass(s: string) {
+  if (s === 'done') return 'tag-success'
+  if (s === 'rejected' || s === 'failed') return 'tag-danger'
+  if (s === 'pending') return 'tag-warning'
+  return 'tag-info'
+}
+async function submitCrawl() {
+  if (!crawlUrl.value.trim()) return
+  crawlLoading.value = true; crawlMsg.value = ''
+  try {
+    const res: any = await api.post('/api/v1/portal/crawl-requests', { url: crawlUrl.value.trim(), reason: crawlReason.value.trim(), origin: 'query' })
+    const d = res.data || {}
+    crawlOk.value = ['done', 'approved', 'pending'].includes(d.status)
+    crawlMsg.value = crawlResultText(d)
+    crawlUrl.value = ''; crawlReason.value = ''
+    fetchCrawl()
+  } catch { crawlOk.value = false; crawlMsg.value = '提交失败，请稍后重试' }
+  finally { crawlLoading.value = false }
+}
+
+onMounted(() => { fetchLogs(); fetchCrawl() })
 onUnmounted(() => chart?.dispose())
 </script>

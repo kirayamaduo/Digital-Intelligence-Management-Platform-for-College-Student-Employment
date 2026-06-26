@@ -161,3 +161,46 @@ async def extract_keywords(text: str, max_keywords: int = 5) -> dict:
         keywords = ["就业", "求职", "实习"]
 
     return {"keywords": keywords}
+
+
+@registry.register(
+    name="request_site_crawl",
+    description=(
+        "当用户请求采集/爬取某个尚未收录的网址数据时调用。"
+        "传入 url（http/https）和可选 reason；平台会做安全审核，"
+        "若安全则立即受控抓取并清洗入库，否则进入人工审核或被拦截。"
+    ),
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "description": "需要采集的完整网址，必须以 http:// 或 https:// 开头"},
+            "reason": {"type": "string", "description": "采集用途说明（可选）"},
+        },
+        "required": ["url"],
+    },
+)
+async def request_site_crawl(url: str, reason: str = "") -> dict:
+    """受控按需爬取技能：归属当前用户、过安全闸、（安全则）立即抓取入库。"""
+    from ..ai.request_context import get_user_id, get_origin
+    from ..db.database import async_session_factory
+    from ..services.crawl_service import create_crawl_request
+
+    uid = get_user_id()
+    if not uid:
+        return {"result": "error", "summary": "无法识别申请用户，已取消爬取。"}
+
+    async with async_session_factory() as db:
+        res = await create_crawl_request(
+            db, uid, url, reason, origin=get_origin(), auto_execute=True
+        )
+
+    status = res.get("status")
+    mapping = {
+        "done": ("success", res.get("summary", "采集完成")),
+        "pending": ("pending", res.get("reason", "已进入人工审核队列")),
+        "rejected": ("rejected", res.get("reason", "未通过安全审核")),
+        "failed": ("error", res.get("error", "采集失败")),
+        "approved": ("ok", "已通过审核，正在采集"),
+    }
+    result, summary = mapping.get(status, ("ok", str(res)))
+    return {"result": result, "status": status, "request_id": res.get("id"), "summary": summary}

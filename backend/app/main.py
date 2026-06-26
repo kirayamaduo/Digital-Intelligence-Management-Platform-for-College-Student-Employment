@@ -135,6 +135,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"⚠️ 数据库初始化警告: {e}")
         print("   -- 请确保MySQL已启动，或使用SQLite fallback模式")
+
+    # 自愈：确保默认数字员工存在（含资料查询员等），旧库也会自动补齐
+    try:
+        from .ai.default_agents import ensure_default_agents
+        added = await ensure_default_agents(async_session_factory)
+        if added:
+            print(f"✅ 默认数字员工已补齐 {added} 个")
+    except Exception as e:
+        print(f"⚠️ 默认数字员工初始化警告: {e}")
+
     yield
     # Shutdown
     await close_db()
@@ -245,90 +255,58 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                     "display_order": message_id * 10,
                 })
                 
-                # --- @机器人 检测 ---
-                # 格式: @机器人名 问题内容
-                mention_match = re.match(r"^@(\S+)\s*(.*)", content)
-                
-                if mention_match:
-                    agent_name = mention_match.group(1)
-                    question = mention_match.group(2) or "你好"
-                    
+                # --- @数字员工 检测（支持同时 @ 多个 + 协调员综合）---
+                mentions = re.findall(r"@(\S+)", content)
+                if mentions:
                     try:
-                        # 查找Agent：遍历所有在线Agent对比名称
-                        found_agent = None
                         async with async_session_factory() as session:
-                            result = await session.execute(
-                                select(AgentModel).where(AgentModel.status == "active")
-                            )
-                            for agent in result.scalars():
-                                if agent.name == agent_name:
-                                    found_agent = agent
-                                    break
-                        
-                        if found_agent:
-                            from .ai.agent_memory_service import agent_memory_service
-
-                            async with async_session_factory() as agent_session:
-                                reply = await agent_memory_service.chat_with_agent(
-                                    db=agent_session,
-                                    agent=found_agent,
-                                    user_id=user_id,
-                                    message=question,
-                                    room_id=room_id,
-                                    provider="deepseek",
+                            rows = (
+                                await session.execute(
+                                    select(AgentModel).where(AgentModel.status == "active")
                                 )
+                            ).scalars().all()
 
-                            reply_created_at = datetime.now(timezone.utc)
-                            persisted_reply = f"[{found_agent.name}] {reply}"
-                            try:
-                                reply_id, reply_created_at = await persist_chat_message(
-                                    room_id=room_id,
-                                    user_id=None,
-                                    content=persisted_reply,
-                                    created_at=reply_created_at,
-                                )
-                            except Exception as exc:
-                                print(f"[agent-reply-db] save error: {exc}")
-                                await manager.broadcast(
-                                    room_id,
-                                    {
-                                        "type": "system",
-                                        "content": "AI助手回复保存失败，请稍后重试",
-                                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                                    },
-                                )
-                                continue
-
-                            await manager.broadcast(
-                                room_id,
-                                {
-                                    "type": "agent_reply",
-                                    "id": reply_id,
-                                    "agent_name": found_agent.name,
-                                    "agent_id": found_agent.id,
-                                    "content": persisted_reply,
-                                    "reply_to": content,
-                                    "timestamp": reply_created_at.isoformat(),
-                                    "display_order": reply_id * 10,
-                                },
-                            )
-                            await manager.broadcast(
-                                room_id,
-                                {
-                                    "type": "system",
-                                    "content": f"{username} @{found_agent.name}",
-                                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                                },
-                            )
+                        matched = [a for a in rows if f"@{a.name}" in content]
+                        if not matched:
+                            await manager.broadcast(room_id, {"type": "system", "content": "未找到可用的AI助手", "timestamp": datetime.now(timezone.utc).isoformat()})
                             continue
-                        else:
-                            await manager.broadcast(room_id, {"type": "system", "content": f"未找到可用的AI助手「{agent_name}」", "timestamp": datetime.now(timezone.utc).isoformat()})
+
+                        question = content
+                        for a in matched:
+                            question = question.replace(f"@{a.name}", "")
+                        question = re.sub(r"@\S+", "", question).strip() or "你好"
+
+                        from .ai.multi_agent import collaborate
+                        from .ai.request_context import set_request_context
+                        set_request_context(user_id, room_id, "chat")
+
+                        result = await collaborate(matched, user_id, question, room_id, origin="chat")
+
+                        name_to_id = {a.name: a.id for a in matched}
+
+                        async def _broadcast_agent(name: str, agent_id: int, reply: str):
+                            persisted = f"[{name}] {reply}"
+                            rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                            await manager.broadcast(room_id, {
+                                "type": "agent_reply", "id": rid, "agent_name": name,
+                                "agent_id": agent_id, "content": persisted, "reply_to": content,
+                                "timestamp": ts.isoformat(), "display_order": rid * 10,
+                            })
+
+                        for name, reply in result["replies"]:
+                            await _broadcast_agent(name, name_to_id.get(name, 0), reply)
+
+                        if result.get("synthesis"):
+                            await _broadcast_agent("协调员", 0, result["synthesis"])
+
+                        await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {('、'.join(a.name for a in matched))}", "timestamp": datetime.now(timezone.utc).isoformat()})
+                        continue
                     except Exception as e:
                         print(f"@mention error: {e}")
                         import traceback
                         traceback.print_exc()
                         try:
-                            await manager.broadcast(room_id, {"type": "system", "content": f"AI助手响应异常，请稍后重试", "timestamp": datetime.now(timezone.utc).isoformat()})
+                            await manager.broadcast(room_id, {"type": "system", "content": "AI助手响应异常，请稍后重试", "timestamp": datetime.now(timezone.utc).isoformat()})
                         except Exception:
                             pass
     

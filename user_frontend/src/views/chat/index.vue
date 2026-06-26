@@ -62,7 +62,7 @@
 
         <div ref="msgBox" style="flex:1;overflow-y:auto;padding:16px 24px;">
           <div v-if="!current.isSingle && agents.length" class="skill-trace" style="border-left-color:var(--accent-sage);">
-            在消息中输入 <code style="background:var(--bg-tertiary);padding:1px 4px;">@员工名 问题</code> 可召唤数字员工：
+            输入 <code style="background:var(--bg-tertiary);padding:1px 4px;">@员工名 问题</code> 召唤数字员工；可同时 @ 多个（自动综合），或 <code style="background:var(--bg-tertiary);padding:1px 4px;">@资料查询员 爬取 https://…</code> 申请采集新网站：
             <span v-for="a in agents" :key="a.id" class="tag" style="margin:2px;cursor:pointer;" @click="mention(a.name)">@{{ a.name }}</span>
           </div>
           <div v-if="!messages.length" class="empty-state">暂无消息，发送第一条消息吧</div>

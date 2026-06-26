@@ -277,25 +277,24 @@ CareerPlan/
 
 ## 🤖 数字员工
 
-**内置（seed.py）**
+**默认数字员工（后端启动自动补齐，无需手工 seed）**
 
-| Agent | 角色 | 能力 |
-|-------|------|------|
-| 政策解读专员 | 就业政策专家 | 考研/考公/落户/创业补贴政策解读 |
-| 就业数据分析员 | 市场分析师 | 行业趋势/薪资统计/城市对比 |
-| 安全审核员 | 安全审核专家 | 聊天内容安全审核 (管理端) |
-
-**用户向追加（`python _seed_agents.py`，绑定真实技能）**
+后端每次启动会调用 `app/ai/default_agents.py` 的 `ensure_default_agents()`：按名称检查、
+缺失则补齐（只新增、不改不删），因此旧库升级后这些数字员工会自动出现在「数字员工」页。
 
 | Agent | 角色 | 绑定技能 |
 |-------|------|----------|
+| 政策解读专员 | policy_analyst | query_career_data, extract_keywords |
+| 就业数据分析员 | data_analyst | query_career_data |
+| 安全审核员 | safety_auditor | analyze_message_safety |
 | 简历优化顾问 | resume_advisor | query_career_data, extract_keywords |
 | 面试辅导教练 | interview_coach | query_career_data |
 | 职业规划师 | career_planner | query_career_data |
 | 城市与薪资参谋 | city_salary_advisor | query_career_data |
+| 资料查询员 | data_fetcher | request_site_crawl, query_career_data |
 
-数字员工通过受控技能（function calling）访问数据库，而非自由编造答案；
-用户在群聊中 `@机器人名 问题` 即可触发 AI 回复。
+数字员工通过受控技能（function calling）访问数据库/执行受控爬取，而非自由编造答案；
+用户在群聊中 `@机器人名 问题` 即可触发 AI 回复，**可同时 @ 多个**（见下「多 Agent 协作」）。
 
 ### LangChain 记忆增强
 
@@ -306,6 +305,25 @@ CareerPlan/
 - **用户画像注入**：自动携带专业、目标城市、目标岗位、阶段、技能等画像信息
 - **技能保留**：继续支持原有 function calling 工具，如 `query_career_data`、`extract_keywords`
 - **本地自检**：运行 `python _agent_memory_check.py` 可验证上下文注入与记忆累积
+
+### 混合推荐 + 轻量向量库
+
+- **零配置向量库** `app/ai/vector_store.py`：jieba 分词 + 哈希向量 + 纯 Python 余弦（无 numpy/外部 embedding，离线可跑），向量落 `vector_records` 表。
+- **混合推荐**：`/api/v1/portal/recommended-users` 用 `0.6 × 规则分 + 0.4 × 向量语义相似度` 排序，能捕捉「不完全相等但画像相近」的同学；画像更新自动写向量。
+
+### 按需爬取（资料查询员 + 两级安全闸）
+
+用户在「智能问数」页或聊天 `@资料查询员 爬取 https://…` 申请采集未收录网站：
+
+1. **规则安全闸**：拦截非 http(s)、内网/保留 IP、localhost、异常端口（防 SSRF）。
+2. **自动判级**：安全审核员 LLM 判 normal/low → 立即受控抓取（保证聊天即时性）；medium/high → 进人工复核队列（管理员 approve/reject）。
+3. **受控执行**：复用现有爬虫引擎 → ODS → 清洗 → DWD → 向量索引，全程 `crawl_requests` 表可审计。**不执行 agent 生成的任意代码**。
+
+### 多 Agent 协作（LangChain）
+
+群聊中同时 `@` 多个数字员工：各 agent 并行作答（带记忆 + function calling），再由**协调员**综合去重整合成最终结论。
+
+> 新特性自检：`python _feature_verify.py`（向量/安全闸/混合推荐/多@解析）、`python _feature_live.py`（真实 DeepSeek 多agent+爬取）、`python _demo.py`（完整演示）。
 
 ---
 

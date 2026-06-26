@@ -5,17 +5,21 @@
 不要求管理员权限，区别于 dashboard / users / query/logs 等后台接口。
 """
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.security import get_current_user
+from ...core.security import get_current_user, require_admin
 from ...db.database import get_db
 from ...models.models import (
     Agent,
     ChatMessage,
     ChatRoom,
     ChatRoomMember,
+    CrawlRequest,
     DwdCareerArticles,
     DwdJobPost,
     User,
@@ -23,6 +27,8 @@ from ...models.models import (
     UserStatus,
 )
 from ...schemas.schemas import ApiResponse
+from ...ai import vector_store
+from ...services.crawl_service import create_crawl_request, execute_crawl
 from .chat import RoomCreate
 
 router = APIRouter(prefix="/api/v1/portal", tags=["用户门户"])
@@ -194,26 +200,39 @@ async def recommended_users(
     candidates = result.scalars().all()
     my_skills = {s.lower() for s in (me.skills or [])}
 
+    # 向量分支：用户画像文本 → 向量 → 余弦
+    me_vec = vector_store.embed(vector_store.user_profile_text(me))
+    RULE_MAX = 10.0  # 规则满分（用于归一化）
+
     scored = []
     for u in candidates:
-        score = 0
+        rule = 0
         reasons = []
         if me.major and u.major and me.major == u.major:
-            score += 3
+            rule += 3
             reasons.append(f"同专业 · {u.major}")
         if me.target_city and u.target_city and me.target_city == u.target_city:
-            score += 3
+            rule += 3
             reasons.append(f"同城 · {u.target_city}")
         if me.target_position and u.target_position and me.target_position == u.target_position:
-            score += 3
+            rule += 3
             reasons.append(f"同岗位方向 · {u.target_position}")
         if me.current_stage and u.current_stage and me.current_stage == u.current_stage:
-            score += 1
+            rule += 1
             reasons.append(u.current_stage)
         skill_overlap = my_skills & {s.lower() for s in (u.skills or [])}
         if skill_overlap:
-            score += min(len(skill_overlap), 3)
+            rule += min(len(skill_overlap), 3)
             reasons.append("技能：" + "、".join(list(skill_overlap)[:3]))
+
+        # 向量语义相似度（捕捉非完全相等但相近的画像）
+        u_vec = vector_store.embed(vector_store.user_profile_text(u))
+        vec_sim = max(0.0, vector_store.cosine(me_vec, u_vec))
+
+        rule_norm = min(rule / RULE_MAX, 1.0)
+        blended = 0.6 * rule_norm + 0.4 * vec_sim
+        if vec_sim >= 0.5 and not skill_overlap:
+            reasons.append("画像语义相近")
 
         scored.append(
             {
@@ -225,12 +244,14 @@ async def recommended_users(
                 "target_position": u.target_position,
                 "current_stage": u.current_stage,
                 "skills": u.skills or [],
-                "score": score,
+                "score": round(blended * 100),
+                "rule_score": rule,
+                "vector_sim": round(vec_sim, 3),
                 "reason": "、".join(reasons) if reasons else "新同学，欢迎结识",
             }
         )
 
-    scored.sort(key=lambda x: x["score"], reverse=True)
+    scored.sort(key=lambda x: (x["score"], x["rule_score"]), reverse=True)
     return ApiResponse(data=scored[:10])
 
 
@@ -338,3 +359,120 @@ async def list_direct_chats(
         )
 
     return ApiResponse(data=items)
+
+
+# ---------- 按需爬取申请 ----------
+
+class CrawlReq(BaseModel):
+    url: str = Field(..., min_length=4, max_length=500)
+    reason: str = Field("", max_length=300)
+    origin: str = "api"
+
+
+def _crawl_to_dict(r: CrawlRequest) -> dict:
+    return {
+        "id": r.id,
+        "user_id": r.user_id,
+        "url": r.url,
+        "reason": r.reason,
+        "status": r.status,
+        "risk_level": r.risk_level,
+        "risk_note": r.risk_note,
+        "result_summary": r.result_summary,
+        "origin": r.origin,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+    }
+
+
+@router.post("/crawl-requests", response_model=ApiResponse)
+async def submit_crawl_request(
+    body: CrawlReq,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """用户申请爬取未收录网站；过安全闸，安全则立即受控抓取。"""
+    res = await create_crawl_request(
+        db,
+        int(current_user["sub"]),
+        body.url,
+        body.reason,
+        origin=body.origin or "api",
+        auto_execute=True,
+    )
+    return ApiResponse(data=res)
+
+
+@router.get("/crawl-requests", response_model=ApiResponse)
+async def my_crawl_requests(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """我的爬取申请记录。"""
+    rows = (
+        await db.execute(
+            select(CrawlRequest)
+            .where(CrawlRequest.user_id == int(current_user["sub"]))
+            .order_by(CrawlRequest.created_at.desc())
+            .limit(50)
+        )
+    ).scalars().all()
+    return ApiResponse(data=[_crawl_to_dict(r) for r in rows])
+
+
+@router.get("/crawl-requests/pending", response_model=ApiResponse)
+async def pending_crawl_requests(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """管理员：待人工复核的爬取申请。"""
+    rows = (
+        await db.execute(
+            select(CrawlRequest)
+            .where(CrawlRequest.status == "pending")
+            .order_by(CrawlRequest.created_at.desc())
+        )
+    ).scalars().all()
+    return ApiResponse(data=[_crawl_to_dict(r) for r in rows])
+
+
+@router.post("/crawl-requests/{req_id}/approve", response_model=ApiResponse)
+async def approve_crawl_request(
+    req_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """管理员通过并立即执行爬取。"""
+    req = await db.get(CrawlRequest, req_id)
+    if not req:
+        return ApiResponse(code=404, message="申请不存在")
+    if req.status not in ("pending", "approved"):
+        return ApiResponse(code=400, message=f"当前状态不可执行: {req.status}")
+    req.status = "approved"
+    req.reviewed_at = datetime.now(timezone.utc)
+    await db.commit()
+    try:
+        summary = await execute_crawl(db, req)
+        return ApiResponse(message="已执行", data={"id": req.id, "summary": summary})
+    except Exception as exc:  # noqa: BLE001
+        req.status = "failed"
+        req.risk_note = str(exc)[:200]
+        await db.commit()
+        return ApiResponse(code=500, message="执行失败", data={"error": str(exc)[:200]})
+
+
+@router.post("/crawl-requests/{req_id}/reject", response_model=ApiResponse)
+async def reject_crawl_request(
+    req_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """管理员驳回爬取申请。"""
+    req = await db.get(CrawlRequest, req_id)
+    if not req:
+        return ApiResponse(code=404, message="申请不存在")
+    req.status = "rejected"
+    req.risk_note = "管理员驳回"
+    req.reviewed_at = datetime.now(timezone.utc)
+    await db.commit()
+    return ApiResponse(message="已驳回")

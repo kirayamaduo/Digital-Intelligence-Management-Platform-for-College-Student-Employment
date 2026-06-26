@@ -131,6 +131,9 @@ async def talk_to_agent(
     except (TypeError, ValueError):
         room_id = None
 
+    from ...ai.request_context import set_request_context
+    set_request_context(int(current_user["sub"]), room_id, "agent")
+
     reply = await agent_memory_service.chat_with_agent(
         db=db,
         agent=agent,

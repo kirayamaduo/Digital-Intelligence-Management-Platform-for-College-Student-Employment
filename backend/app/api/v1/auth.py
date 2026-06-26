@@ -186,4 +186,11 @@ async def update_me(
     user.updated_at = datetime.now(timezone.utc)
     await db.commit()
 
+    # 同步用户画像向量（混合推荐用）
+    try:
+        from ...ai import vector_store
+        await vector_store.upsert(db, "user", user.id, vector_store.user_profile_text(user))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[vector] user upsert skip: {exc}")
+
     return ApiResponse(message="更新成功")
