@@ -27,7 +27,7 @@ async def _run_one(
             user_id=user_id,
             message=question,
             room_id=room_id,
-            provider="deepseek",
+            provider=None,
         )
     return agent.name, reply
 
@@ -44,7 +44,7 @@ async def synthesize(question: str, pairs: list[tuple[str, str]]) -> str:
     )
     return await llm_service.chat(
         messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
-        provider="deepseek",
+        provider=None,
         temperature=0.5,
     )
 

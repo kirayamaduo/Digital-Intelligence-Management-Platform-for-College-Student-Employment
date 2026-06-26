@@ -306,6 +306,14 @@ CareerPlan/
 - **技能保留**：继续支持原有 function calling 工具，如 `query_career_data`、`extract_keywords`
 - **本地自检**：运行 `python _agent_memory_check.py` 可验证上下文注入与记忆累积
 
+### 模型管理（可在管理端切换 provider/模型）
+
+- **持久化设置**：管理端「系统设置」改的 provider（DeepSeek / Kimi）和模型名存入 `system_settings` 表（`app/core/runtime_settings.py`），**重启不丢、保存即生效**。
+- **动态路由**：`llm_service` 调用时读取当前 provider，模型解析优先级为「Agent.model（与 provider 匹配时）> 设置里的模型名 > provider 默认」，因此每个数字员工可用不同模型，跨 provider 不匹配会自动回退默认。
+- **Key 只走环境变量**：API Key 仅从 `.env`/环境变量读取，管理端只显示「已配置/未配置」，不回显、不接收明文。用 `setup_api_key.bat`(Windows) / `setup_api_key.sh`(macOS/Linux) 配置 `DEEPSEEK_API_KEY` / `KIMI_API_KEY`。
+- **未配置对应 Key 时**自动回退演示回复，不报错。
+- 自检：`python _model_verify.py`（设置持久化 + provider/模型解析 + demo 回退）。
+
 ### 混合推荐 + 轻量向量库
 
 - **零配置向量库** `app/ai/vector_store.py`：jieba 分词 + 哈希向量 + 纯 Python 余弦（无 numpy/外部 embedding，离线可跑），向量落 `vector_records` 表。

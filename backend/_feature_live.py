@@ -30,10 +30,7 @@ async def seed():
             DwdJobPost(title="前端开发工程师", company="字节", city="成都", category="前端", salary_min=15, salary_max=25, publish_date=date.today()),
             DwdJobPost(title="前端开发", company="腾讯", city="成都", category="前端", salary_min=14, salary_max=22, publish_date=date.today()),
         ])
-        s.add_all([
-            Agent(name="就业数据分析员", role_type="data_analyst", system_prompt="你是就业数据分析员，用 query_career_data 查真实数据后作答。", skills=["query_career_data"], model="deepseek-chat", temperature=0.5, status="active"),
-            Agent(name="职业规划师", role_type="career_planner", system_prompt="你是职业规划师，给出务实的求职建议。", skills=[], model="deepseek-chat", temperature=0.6, status="active"),
-        ])
+        # 数字员工由启动自愈 ensure_default_agents 自动补齐，无需重复 seed
         await s.commit()
 
 
@@ -46,7 +43,13 @@ with TestClient(app) as tc:
     async def agents():
         async with async_session_factory() as s:
             from sqlalchemy import select
-            return (await s.execute(select(Agent))).scalars().all()
+            rows = (await s.execute(select(Agent).where(Agent.name.in_(["就业数据分析员", "职业规划师"])))).scalars().all()
+            # 去重取两个不同名
+            seen, picks = set(), []
+            for a in rows:
+                if a.name not in seen:
+                    seen.add(a.name); picks.append(a)
+            return picks[:2]
     ags = loop.run_until_complete(agents())
 
     # 多 agent 协作 + 综合

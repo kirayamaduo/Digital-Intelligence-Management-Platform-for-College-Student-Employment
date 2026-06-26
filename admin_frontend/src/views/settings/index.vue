@@ -11,15 +11,26 @@
           <input v-model="settings.system_name" class="form-input" />
         </div>
         <div class="form-group">
-          <label class="form-label">默认AI模型</label>
+          <label class="form-label">默认AI模型（保存后立即生效）</label>
           <select v-model="settings.api_provider" class="form-input">
             <option value="deepseek">DeepSeek</option>
             <option value="kimi">Kimi (Moonshot)</option>
           </select>
+          <div style="font-size:12px;margin-top:6px;display:flex;gap:16px;">
+            <span :style="{ color: settings.deepseek_key_set ? 'var(--success)' : 'var(--text-tertiary)' }">
+              <span class="status-dot" :class="settings.deepseek_key_set ? '' : 'inactive'"></span>DeepSeek Key {{ settings.deepseek_key_set ? '已配置' : '未配置' }}
+            </span>
+            <span :style="{ color: settings.kimi_key_set ? 'var(--success)' : 'var(--text-tertiary)' }">
+              <span class="status-dot" :class="settings.kimi_key_set ? '' : 'inactive'"></span>Kimi Key {{ settings.kimi_key_set ? '已配置' : '未配置' }}
+            </span>
+          </div>
         </div>
         <div class="form-group">
-          <label class="form-label">模型名称</label>
-          <input v-model="settings.api_model" class="form-input" placeholder="如 deepseek-chat" />
+          <label class="form-label">模型名称（留空=用所选 provider 默认模型）</label>
+          <input v-model="settings.api_model" class="form-input" placeholder="如 deepseek-chat / moonshot-v1-8k" />
+          <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">
+            API Key 仅从环境变量 / backend/.env 读取，不在此填写（运行 setup_api_key 脚本配置）。
+          </div>
         </div>
         <div class="form-group">
           <label class="form-label">爬虫超时（秒）</label>
@@ -161,11 +172,13 @@
 import { ref, onMounted } from 'vue'
 import api from '../../api'
 
-const settings = ref({
+const settings = ref<any>({
   system_name: '',
   api_provider: 'deepseek',
-  api_model: 'deepseek-chat',
+  api_model: '',
   scraper_timeout: 30,
+  deepseek_key_set: false,
+  kimi_key_set: false,
 })
 const saved = ref(false)
 

@@ -202,7 +202,7 @@ class AgentMemoryService:
         user_id: int,
         message: str,
         room_id: Optional[int] = None,
-        provider: str = "deepseek",
+        provider: Optional[str] = None,
     ) -> str:
         memory_key = self._memory_key(
             agent_id=agent.id,
@@ -236,6 +236,7 @@ class AgentMemoryService:
             provider=provider,
             temperature=agent.temperature or 0.7,
             tools=context.tools or None,
+            model=agent.model or None,
         )
         self._save_turn(memory_key, message, reply)
         return reply

@@ -5,8 +5,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
 from typing import Optional
 
-from ...db.database import get_db
+from ...db.database import get_db, async_session_factory
 from ...core.security import require_admin
+from ...core.config import settings as app_settings
+from ...core import runtime_settings
 from ...skills.registry import registry
 
 router = APIRouter(prefix="/api/v1/admin", tags=["系统管理"])
@@ -73,21 +75,7 @@ async def unregister_skill(
     return {"code": 200, "message": f"技能 '{skill_name}' 已删除"}
 
 
-# ----- 系统设置 -----
-
-SETTINGS_DEFAULTS = {
-    "system_name": "数智管理 - 大学生职业发展平台",
-    "api_provider": "deepseek",
-    "api_model": "deepseek-chat",
-    "scraper_timeout": 30,
-    "max_group_members": 100,
-    "enable_auto_group_match": True,
-    "auto_match_tags": ["target_city", "target_position", "major"],
-}
-
-# In-memory settings store (would be DB in production)
-_system_settings = dict(SETTINGS_DEFAULTS)
-
+# ----- 系统设置（持久化到 system_settings 表）-----
 
 class SystemSettingsRequest(BaseModel):
     settings: dict
@@ -97,8 +85,11 @@ class SystemSettingsRequest(BaseModel):
 async def get_settings(
     admin: dict = Depends(require_admin),
 ):
-    """获取系统配置"""
-    return {"code": 200, "data": _system_settings}
+    """获取系统配置（含 API Key 是否已配置的状态，但不回显明文）"""
+    data = runtime_settings.all_settings()
+    data["deepseek_key_set"] = bool(app_settings.DEEPSEEK_API_KEY)
+    data["kimi_key_set"] = bool(app_settings.KIMI_API_KEY)
+    return {"code": 200, "data": data}
 
 
 @router.put("/settings")
@@ -106,11 +97,9 @@ async def update_settings(
     body: SystemSettingsRequest,
     admin: dict = Depends(require_admin),
 ):
-    """更新系统配置"""
-    for key, value in body.settings.items():
-        if key in SETTINGS_DEFAULTS:
-            _system_settings[key] = value
-    return {"code": 200, "message": "设置已更新", "data": _system_settings}
+    """更新并持久化系统配置（provider/模型等切换立即生效）"""
+    data = await runtime_settings.set_many(async_session_factory, body.settings)
+    return {"code": 200, "message": "设置已更新", "data": data}
 
 
 # ----- 群组匹配规则 -----
@@ -121,8 +110,8 @@ async def get_matching_rules(
 ):
     """获取群组自动匹配配置"""
     return {"code": 200, "data": {
-        "enabled": _system_settings.get("enable_auto_group_match", True),
-        "match_tags": _system_settings.get("auto_match_tags", []),
+        "enabled": runtime_settings.get("enable_auto_group_match", True),
+        "match_tags": runtime_settings.get("auto_match_tags", []),
     }}
 
 
@@ -132,10 +121,12 @@ async def update_matching_rules(
     admin: dict = Depends(require_admin),
 ):
     """更新群组匹配规则"""
+    updates = {}
     if "enabled" in body:
-        _system_settings["enable_auto_group_match"] = body["enabled"]
+        updates["enable_auto_group_match"] = body["enabled"]
     if "match_tags" in body:
-        _system_settings["auto_match_tags"] = body["match_tags"]
+        updates["auto_match_tags"] = body["match_tags"]
+    await runtime_settings.set_many(async_session_factory, updates)
     return {"code": 200, "message": "匹配规则已更新"}
 
 

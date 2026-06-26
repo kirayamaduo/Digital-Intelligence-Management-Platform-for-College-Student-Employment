@@ -136,6 +136,13 @@ async def lifespan(app: FastAPI):
         print(f"⚠️ 数据库初始化警告: {e}")
         print("   -- 请确保MySQL已启动，或使用SQLite fallback模式")
 
+    # 载入持久化系统设置（provider/模型/匹配规则等）
+    try:
+        from .core import runtime_settings
+        await runtime_settings.load(async_session_factory)
+    except Exception as e:
+        print(f"⚠️ 系统设置载入警告: {e}")
+
     # 自愈：确保默认数字员工存在（含资料查询员等），旧库也会自动补齐
     try:
         from .ai.default_agents import ensure_default_agents

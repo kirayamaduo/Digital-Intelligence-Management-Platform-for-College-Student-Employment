@@ -67,6 +67,17 @@ set_env() {
     c_ok "  已写入 $key"
 }
 
+# 显示当前状态（不回显明文）
+key_status() {
+    if grep -Eq "^[[:space:]]*$1=" "$ENV_FILE" 2>/dev/null; then echo "已配置"; else echo "未配置"; fi
+}
+echo "backend/.env 当前状态："
+echo "  DeepSeek API Key: $(key_status DEEPSEEK_API_KEY)"
+echo "  Kimi API Key:     $(key_status KIMI_API_KEY)"
+echo
+echo "提示：在「管理端 -> 系统设置」可切换当前使用的模型 (DeepSeek / Kimi)，保存即生效。"
+echo
+
 DEEPSEEK_KEY="${1:-}"
 KIMI_KEY="${2:-}"
 

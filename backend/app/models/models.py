@@ -282,6 +282,15 @@ class ModerationRecord(Base):
 
 # ---------- 智能问数 ----------
 
+class SystemSetting(Base):
+    """系统设置（持久化键值，重启不丢）"""
+    __tablename__ = "system_settings"
+
+    key = Column(String(64), primary_key=True)
+    value = Column(JSON, default=dict)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class VectorRecord(Base):
     """轻量向量索引（零配置：jieba+hashing 向量，存 JSON 列表）"""
     __tablename__ = "vector_records"

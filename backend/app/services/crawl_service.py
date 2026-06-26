@@ -95,7 +95,7 @@ async def _llm_risk(url: str, reason: str) -> Optional[str]:
         user_prompt = f"网址：{url}\n用途：{reason or '（未填写）'}\n只回风险等级词。"
         reply = await llm_service.chat(
             messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
-            provider="deepseek",
+            provider=None,
             temperature=0,
         )
         text = (reply or "").lower()

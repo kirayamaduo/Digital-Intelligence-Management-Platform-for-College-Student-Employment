@@ -33,6 +33,13 @@ if not exist "%ENV_FILE%" (
     )
 )
 
+echo Current keys in backend\.env:
+findstr /b /c:"DEEPSEEK_API_KEY=" "%ENV_FILE%" >nul 2>nul && (echo   DeepSeek API Key: configured) || (echo   DeepSeek API Key: NOT set)
+findstr /b /c:"KIMI_API_KEY=" "%ENV_FILE%" >nul 2>nul && (echo   Kimi API Key: configured) || (echo   Kimi API Key: NOT set)
+echo.
+echo Tip: switch the active model (DeepSeek / Kimi) in Admin -^> Settings; it takes effect immediately.
+echo.
+
 set "DEEPSEEK_KEY="
 set "KIMI_KEY="
 if not "%~1"=="" (

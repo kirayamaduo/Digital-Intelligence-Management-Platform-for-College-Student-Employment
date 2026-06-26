@@ -22,23 +22,59 @@ class LLMService:
             },
         }
 
+    # 各 provider 的默认模型与可识别的模型名前缀
+    PROVIDER_MODELS = {
+        "deepseek": ("deepseek-chat", ("deepseek",)),
+        "kimi": ("moonshot-v1-8k", ("moonshot", "kimi")),
+    }
+
+    def _active_provider(self, provider: Optional[str]) -> str:
+        """provider 为空时取管理端设置的 active provider。"""
+        if provider:
+            return provider
+        try:
+            from ..core import runtime_settings
+            p = runtime_settings.get("api_provider") or "deepseek"
+        except Exception:
+            p = "deepseek"
+        return p if p in self.providers else "deepseek"
+
+    def _resolve_model(self, prov: str, model: Optional[str]) -> str:
+        """模型解析优先级：显式传入(且与 provider 匹配) > 设置覆盖 > provider 默认。"""
+        default, prefixes = self.PROVIDER_MODELS.get(prov, ("deepseek-chat", ("deepseek",)))
+        if model and any(model.startswith(px) for px in prefixes):
+            return model
+        try:
+            from ..core import runtime_settings
+            sm = runtime_settings.get("api_model")
+            sp = runtime_settings.get("api_provider")
+            if sm and sp == prov and any(sm.startswith(px) for px in prefixes):
+                return sm
+        except Exception:
+            pass
+        return default
+
     async def chat(
         self,
         messages: list[dict],
-        provider: str = "deepseek",
+        provider: Optional[str] = None,
         temperature: float = 0.7,
         tools: Optional[list[dict]] = None,
+        model: Optional[str] = None,
     ) -> str:
         """调用LLM对话
 
         :param messages: OpenAI-format message list ``[{"role": ..., "content": ...}, ...]``
-        :param provider: Provider key (``"deepseek"`` or ``"kimi"``)
+        :param provider: Provider key；为空时取管理端设置的当前 provider
         :param temperature: Sampling temperature (0-2)
         :param tools: Optional list of tool definitions for function calling
+        :param model: 期望模型名（如 Agent.model）；不匹配 provider 时自动回退默认
         """
+        provider = self._active_provider(provider)
         config = self.providers.get(provider)
         if not config:
             return f"暂不支持该模型: {provider}"
+        use_model = self._resolve_model(provider, model)
 
         if not config["api_key"] or config["api_key"] in ("your-key-here", "sk-your-key", "", "none"):
             # 演示模式：根据用户消息和角色返回相关回复
@@ -61,7 +97,7 @@ class LLMService:
 
         try:
             request_body = {
-                "model": config["model"],
+                "model": use_model,
                 "messages": messages,
                 "temperature": temperature,
             }
@@ -83,7 +119,7 @@ class LLMService:
             # Handle function calling
             choice = data["choices"][0]
             if choice.get("finish_reason") == "tool_calls" and choice["message"].get("tool_calls"):
-                return await self._handle_tool_calls(choice["message"], messages, config, temperature, tools)
+                return await self._handle_tool_calls(choice["message"], messages, config, temperature, tools, use_model)
 
             return choice["message"]["content"]
 
@@ -94,7 +130,7 @@ class LLMService:
         except Exception as e:
             return f"AI服务调用失败: {str(e)}"
 
-    async def _handle_tool_calls(self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict]) -> str:
+    async def _handle_tool_calls(self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict], use_model: str = None) -> str:
         """处理函数调用：执行工具 → 返回结果 → 获取LLM最终回复"""
         from ..skills.registry import registry as skill_registry
 
@@ -125,7 +161,7 @@ class LLMService:
 
         # 第二次调用LLM：传入工具执行结果
         request_body = {
-            "model": config["model"],
+            "model": use_model or config["model"],
             "messages": messages,
             "temperature": temperature,
         }
@@ -164,7 +200,7 @@ class LLMService:
 
         return await self.chat(
             messages=[{"role": "user", "content": prompt}],
-            provider="deepseek",
+            provider=None,
             temperature=0.1,
         )
 
