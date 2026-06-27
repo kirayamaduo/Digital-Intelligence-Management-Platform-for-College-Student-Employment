@@ -25,11 +25,13 @@
       <h3 class="section-title">岗位描述</h3>
       <p style="white-space:pre-wrap;line-height:1.8;">{{ job.description || '该岗位暂无详细描述。' }}</p>
 
-      <div class="row" style="margin-top:24px;gap:12px;">
+      <div class="row" style="margin-top:24px;gap:12px;flex-wrap:wrap;">
         <button class="btn btn-primary" @click="goOptimize">用此岗位优化我的简历</button>
+        <button v-if="!tracked" class="btn btn-primary" @click="addTrack" :disabled="tracking">{{ tracking ? '添加中…' : '加入投递追踪' }}</button>
+        <router-link v-else to="/applications" class="btn btn-sm tag-success" style="text-decoration:none;">已在投递列表 · 查看进度</router-link>
         <a v-if="job.source_url" :href="job.source_url" target="_blank" class="btn btn-sm">查看原始来源 ↗</a>
       </div>
-      <p class="muted" style="font-size:12px;margin-top:8px;">{{ job.publish_date || '' }}</p>
+      <p class="muted" style="font-size:12px;margin-top:8px;">{{ job.publish_date || '' }}<span v-if="trackMsg" style="margin-left:8px;color:var(--success);">{{ trackMsg }}</span></p>
     </div>
 
     <!-- 简历适配度 -->
@@ -94,6 +96,9 @@ const resumes = ref<any[]>([])
 const selectedResume = ref<number | null>(null)
 const match = ref<any>(null)
 const matching = ref(false)
+const tracked = ref(false)
+const tracking = ref(false)
+const trackMsg = ref('')
 
 const ringStyle = computed(() => {
   const s = match.value?.score || 0
@@ -143,7 +148,35 @@ async function runMatch() {
   } catch { match.value = null } finally { matching.value = false }
 }
 
-onMounted(() => { fetchJob(); fetchResumes() })
+async function checkTracked() {
+  try {
+    const res: any = await api.get('/api/v1/applications')
+    const list = res.data || []
+    tracked.value = list.some((a: any) => a.job_id === Number(route.params.id))
+  } catch { tracked.value = false }
+}
+
+async function addTrack() {
+  if (tracking.value) return
+  tracking.value = true
+  trackMsg.value = ''
+  try {
+    const res: any = await api.post('/api/v1/applications', {
+      job_id: Number(route.params.id),
+      resume_id: selectedResume.value || null,
+      status: 'saved',
+    })
+    if (res.code !== 200) throw new Error(res.message)
+    tracked.value = true
+    trackMsg.value = '已加入投递列表'
+  } catch (e: any) {
+    trackMsg.value = e?.message || '添加失败'
+  } finally {
+    tracking.value = false
+  }
+}
+
+onMounted(() => { fetchJob(); fetchResumes(); checkTracked() })
 </script>
 
 <style scoped>

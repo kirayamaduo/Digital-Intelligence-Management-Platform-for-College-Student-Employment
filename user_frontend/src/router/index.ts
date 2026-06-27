@@ -17,6 +17,7 @@ const routes = [
       { path: 'query', name: 'Query', component: () => import('../views/query/index.vue') },
       { path: 'policy', name: 'Policy', component: () => import('../views/policy/index.vue') },
       { path: 'interview', name: 'Interview', component: () => import('../views/interview/index.vue') },
+      { path: 'applications', name: 'Applications', component: () => import('../views/applications/index.vue') },
       { path: 'resume', name: 'Resume', component: () => import('../views/resume/index.vue') },
       { path: 'jobs/:id', name: 'JobDetail', component: () => import('../views/jobDetail/index.vue') },
       { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },

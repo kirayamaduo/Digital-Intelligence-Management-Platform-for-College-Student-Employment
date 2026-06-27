@@ -377,6 +377,25 @@ class Friendship(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+class JobApplication(Base):
+    """岗位投递追踪"""
+    __tablename__ = "job_applications"
+    __table_args__ = (
+        UniqueConstraint("user_id", "job_id", name="uq_user_job_apply"),
+        Index("idx_apply_user_status", "user_id", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    job_id = Column(Integer, ForeignKey("dwd_job_posts.id"), nullable=False)
+    resume_id = Column(Integer, ForeignKey("resumes.id"), nullable=True)
+    status = Column(String(20), default="saved")   # saved/applied/written_test/interview/offer/rejected
+    notes = Column(Text, default="")
+    timeline = Column(JSON, default=list)            # [{status, note, at}]
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class Notification(Base):
     """站内消息通知"""
     __tablename__ = "notifications"
