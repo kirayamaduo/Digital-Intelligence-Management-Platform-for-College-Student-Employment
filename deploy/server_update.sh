@@ -50,6 +50,9 @@ if [ ! -f career_platform.db ]; then
   export DATABASE_URL="sqlite+aiosqlite:///./career_platform.db"
   python seed.py || true
 fi
+echo "==> 补充种子数据 (seed_m2 / seed_districts)"
+python seed_m2.py 2>/dev/null || true
+python seed_districts.py 2>/dev/null || true
 deactivate
 
 # ---------- 2. 前端构建 ----------

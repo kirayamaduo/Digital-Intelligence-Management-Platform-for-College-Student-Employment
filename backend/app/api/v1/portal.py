@@ -26,6 +26,7 @@ from ...models.models import (
     UserRole,
     UserStatus,
 )
+from ...data.china_regions import city_to_province, cities_of_province, districts_of_city
 from ...schemas.schemas import ApiResponse
 from ...ai import vector_store
 from ...services.crawl_service import create_crawl_request, execute_crawl
@@ -64,14 +65,41 @@ async def portal_job_filters(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """岗位筛选项：可选城市、类别（取自真实在库数据）。"""
-    cities = [
-        r[0] for r in (
-            await db.execute(
-                select(DwdJobPost.city).where(DwdJobPost.city != "").distinct().order_by(DwdJobPost.city)
-            )
-        ).all() if r[0]
-    ]
+    """岗位筛选项：省市区级联 + 类别（仅返回库内有岗位的省/市/区）。"""
+    city_counts = {
+        r[0]: r[1]
+        for r in (await db.execute(
+            select(DwdJobPost.city, func.count(DwdJobPost.id))
+            .where(DwdJobPost.city != "")
+            .group_by(DwdJobPost.city)
+        )).all()
+    }
+    district_rows = (await db.execute(
+        select(DwdJobPost.city, DwdJobPost.district, func.count(DwdJobPost.id))
+        .where(DwdJobPost.city != "", DwdJobPost.district != "")
+        .group_by(DwdJobPost.city, DwdJobPost.district)
+    )).all()
+    district_map: dict[str, list[str]] = {}
+    for c, d, _ in district_rows:
+        district_map.setdefault(c, []).append(d)
+
+    province_buckets: dict[str, list[dict]] = {}
+    for city, cnt in city_counts.items():
+        prov = city_to_province(city) or "其他"
+        static_districts = districts_of_city(city)
+        db_districts = district_map.get(city, [])
+        districts = sorted(set(db_districts) | set(static_districts))
+        province_buckets.setdefault(prov, []).append({
+            "name": city,
+            "job_count": cnt,
+            "districts": districts,
+        })
+
+    regions = []
+    for prov in sorted(province_buckets.keys(), key=lambda x: (x == "其他", x)):
+        cities = sorted(province_buckets[prov], key=lambda x: -x["job_count"])
+        regions.append({"province": prov, "cities": cities})
+
     categories = [
         r[0] for r in (
             await db.execute(
@@ -79,13 +107,15 @@ async def portal_job_filters(
             )
         ).all() if r[0]
     ]
-    return ApiResponse(data={"cities": cities, "categories": categories})
+    return ApiResponse(data={"regions": regions, "categories": categories})
 
 
 @router.get("/jobs", response_model=ApiResponse)
 async def portal_jobs(
     keyword: str = Query(None),
+    province: str = Query(None, description="省份，如「四川省」"),
     city: str = Query(None),
+    district: str = Query(None, description="区县"),
     category: str = Query(None),
     salary_min: float = Query(None, description="最低月薪（K），筛选薪资上限≥该值的岗位"),
     sort: str = Query("latest", description="latest / salary_desc"),
@@ -104,8 +134,14 @@ async def portal_jobs(
                 DwdJobPost.category.like(f"%{keyword}%"),
             )
         )
+    if province and not city:
+        prov_cities = cities_of_province(province)
+        if prov_cities:
+            stmt = stmt.where(DwdJobPost.city.in_(prov_cities))
     if city:
         stmt = stmt.where(DwdJobPost.city == city)
+    if district:
+        stmt = stmt.where(DwdJobPost.district == district)
     if category:
         stmt = stmt.where(DwdJobPost.category == category)
     if salary_min is not None:
@@ -125,6 +161,7 @@ async def portal_jobs(
             "title": j.title,
             "company": j.company,
             "city": j.city,
+            "district": j.district,
             "category": j.category,
             "salary_min": j.salary_min,
             "salary_max": j.salary_max,

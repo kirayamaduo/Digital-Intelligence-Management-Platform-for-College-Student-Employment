@@ -19,9 +19,17 @@
         <div class="row" style="flex-wrap:wrap;gap:8px;">
           <input v-model="keyword" class="form-input" style="width:200px;" placeholder="搜索关键词…" @keyup.enter="firstPage" />
           <template v-if="cat === 'job'">
-            <select v-model="city" class="form-input" style="width:120px;" @change="firstPage">
+            <select v-model="province" class="form-input" style="width:120px;" @change="onProvinceChange">
+              <option value="">全部省份</option>
+              <option v-for="r in filters.regions" :key="r.province" :value="r.province">{{ r.province }}</option>
+            </select>
+            <select v-model="city" class="form-input" style="width:110px;" @change="onCityChange" :disabled="!province && !cityOptions.length">
               <option value="">全部城市</option>
-              <option v-for="c in filters.cities" :key="c" :value="c">{{ c }}</option>
+              <option v-for="c in cityOptions" :key="c.name" :value="c.name">{{ c.name }}<template v-if="c.job_count"> ({{ c.job_count }})</template></option>
+            </select>
+            <select v-model="district" class="form-input" style="width:120px;" @change="firstPage" :disabled="!city">
+              <option value="">全部区县</option>
+              <option v-for="d in districtOptions" :key="d" :value="d">{{ d }}</option>
             </select>
             <select v-model="category" class="form-input" style="width:120px;" @change="firstPage">
               <option value="">全部类别</option>
@@ -55,7 +63,7 @@
             <span><span class="status-dot"></span>{{ it.source || (cat === 'job' ? it.company : '来源未知') }}</span>
             <span>{{ it.publish_date || '' }}</span>
             <template v-if="cat === 'job'">
-              <span v-if="it.city" class="tag">{{ it.city }}</span>
+              <span v-if="it.city" class="tag">{{ locationOf(it) }}</span>
               <span v-if="it.category" class="tag">{{ it.category }}</span>
               <span v-if="salaryOf(it)" class="tag">{{ salaryOf(it) }}</span>
             </template>
@@ -91,11 +99,27 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 10
 const keyword = ref('')
+const province = ref('')
 const city = ref('')
+const district = ref('')
 const category = ref('')
 const salaryMin = ref<number | ''>('')
 const sort = ref('latest')
-const filters = ref<{ cities: string[]; categories: string[] }>({ cities: [], categories: [] })
+type RegionCity = { name: string; job_count: number; districts: string[] }
+type Region = { province: string; cities: RegionCity[] }
+const filters = ref<{ regions: Region[]; categories: string[] }>({ regions: [], categories: [] })
+
+const cityOptions = computed(() => {
+  if (!province.value) {
+    return filters.value.regions.flatMap(r => r.cities)
+  }
+  return filters.value.regions.find(r => r.province === province.value)?.cities || []
+})
+const districtOptions = computed(() => {
+  if (!city.value) return []
+  const c = cityOptions.value.find(x => x.name === city.value)
+  return c?.districts || []
+})
 const loading = ref(false)
 
 const profileHint = computed(() => {
@@ -107,6 +131,10 @@ function summaryOf(it: any) {
   if (cat.value === 'article') return it.summary || '（暂无摘要）'
   const parts = [it.education, it.experience].filter(Boolean).join(' / ')
   return parts || '点击查看岗位详情'
+}
+function locationOf(it: any) {
+  if (it.district && it.city) return `${it.city} · ${it.district}`
+  return it.city || ''
 }
 function salaryOf(it: any) {
   if (it.salary_min || it.salary_max) {
@@ -131,7 +159,9 @@ async function reload() {
     const params: any = { page: page.value, page_size: pageSize }
     if (keyword.value) params.keyword = keyword.value
     if (cat.value === 'job') {
+      if (province.value) params.province = province.value
       if (city.value) params.city = city.value
+      if (district.value) params.district = district.value
       if (category.value) params.category = category.value
       if (salaryMin.value !== '') params.salary_min = salaryMin.value
       params.sort = sort.value
@@ -156,17 +186,29 @@ function switchCat(c: 'job' | 'article') {
   cat.value = c
   page.value = 1
   keyword.value = ''
+  province.value = ''
   city.value = ''
+  district.value = ''
   category.value = ''
   salaryMin.value = ''
   sort.value = 'latest'
   reload()
 }
 
+function onProvinceChange() {
+  city.value = ''
+  district.value = ''
+  firstPage()
+}
+function onCityChange() {
+  district.value = ''
+  firstPage()
+}
+
 async function fetchFilters() {
   try {
     const res: any = await api.get('/api/v1/portal/job-filters')
-    filters.value = { cities: res.data?.cities || [], categories: res.data?.categories || [] }
+    filters.value = { regions: res.data?.regions || [], categories: res.data?.categories || [] }
   } catch { /* ignore */ }
 }
 function changePage(delta: number) {

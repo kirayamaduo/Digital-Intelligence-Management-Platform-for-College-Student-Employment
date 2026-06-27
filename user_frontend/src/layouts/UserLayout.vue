@@ -135,6 +135,7 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
       { path: '/chat', label: '讨论交流', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
       // 智能推荐：星芒
       { path: '/recommend', label: '智能推荐', icon: ic('<path d="M12 3.5l2 5.2 5.2 2-5.2 2-2 5.2-2-5.2-5.2-2 5.2-2z"/>') },
+      { path: '/friends', label: '好友', icon: ic('<circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 5.6a3 3 0 0 1 0 5.8"/><path d="M17.5 14.2c2 .5 3.5 2 3.5 4.3"/>') },
     ],
   },
   {
@@ -157,6 +158,7 @@ const titleMap: Record<string, [string, string]> = {
   '/agents': ['数字员工', '由模型与受控技能组成的业务型助手'],
   '/chat': ['讨论交流', '群聊 · 群内 @数字员工 · 内容自动审核'],
   '/recommend': ['智能推荐', '基于画像相似度的讨论组撮合'],
+  '/friends': ['好友', '搜索同学 · 好友申请 · 通讯录'],
   '/profile': ['个人画像', '画像是推荐、问数与社交撮合的基础'],
 }
 

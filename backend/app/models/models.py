@@ -361,6 +361,22 @@ class Resume(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+class Friendship(Base):
+    """好友关系 / 好友申请"""
+    __tablename__ = "friendships"
+    __table_args__ = (
+        UniqueConstraint("from_user_id", "to_user_id", name="uq_friend_pair"),
+        Index("idx_friend_to_status", "to_user_id", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    to_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    status = Column(String(20), default="pending")   # pending / accepted / rejected
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class Notification(Base):
     """站内消息通知"""
     __tablename__ = "notifications"

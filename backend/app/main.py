@@ -21,7 +21,7 @@ from .models.models import (
 )
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
-from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends
 from sqlalchemy import select
 import re
 from datetime import datetime, timezone
@@ -192,6 +192,7 @@ app.include_router(resume.router)
 app.include_router(knowledge.router)
 app.include_router(interview.router)
 app.include_router(notifications.router)
+app.include_router(friends.router)
 
 
 # ---------- WebSocket 端点 ----------
