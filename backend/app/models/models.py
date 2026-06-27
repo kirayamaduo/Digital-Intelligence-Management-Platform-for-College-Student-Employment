@@ -361,6 +361,23 @@ class Resume(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+class Notification(Base):
+    """站内消息通知"""
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("idx_notif_user_read", "user_id", "is_read"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    type = Column(String(30), default="system")   # system / crawl / moderation / interview
+    title = Column(String(200), default="")
+    content = Column(Text, default="")
+    link = Column(String(200), default="")        # 前端跳转路径（hash 路由），如 /query
+    is_read = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class InterviewSession(Base):
     """AI 模拟面试会话（多面试官协作）"""
     __tablename__ = "interview_sessions"

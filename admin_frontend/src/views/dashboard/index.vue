@@ -24,6 +24,21 @@
         <div ref="locationChartRef" style="height:300px;"></div>
       </div>
     </div>
+
+    <!-- 全站公告广播 -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">发布全站公告</span>
+        <span class="muted" style="font-size:12px;">将以站内消息推送给所有用户</span>
+      </div>
+      <div class="row" style="flex-wrap:nowrap;gap:12px;align-items:flex-start;">
+        <input v-model="bc.title" class="form-input" style="flex:1;" placeholder="公告标题，如：系统将于今晚维护" />
+        <input v-model="bc.link" class="form-input" style="flex:1;" placeholder="跳转路径（可选），如 /home" />
+        <button class="btn btn-primary" @click="sendBroadcast" :disabled="bcLoading || !bc.title.trim()">{{ bcLoading ? '发送中…' : '发布' }}</button>
+      </div>
+      <textarea v-model="bc.content" class="form-input" rows="2" style="margin-top:10px;" placeholder="公告内容（可选）"></textarea>
+      <p v-if="bcMsg" :style="{ color: bcOk ? 'var(--success)' : 'var(--danger)' }" style="margin-top:8px;font-size:13px;">{{ bcMsg }}</p>
+    </div>
   </div>
 </template>
 
@@ -75,6 +90,33 @@ async function fetchStats() {
       { label: '数字员工', value: '0' },
       { label: '活跃采集', value: '0' },
     ]
+  }
+}
+
+const bc = ref({ title: '', content: '', link: '' })
+const bcLoading = ref(false)
+const bcMsg = ref('')
+const bcOk = ref(false)
+
+async function sendBroadcast() {
+  if (!bc.value.title.trim() || bcLoading.value) return
+  bcLoading.value = true
+  bcMsg.value = ''
+  try {
+    const res: any = await api.post('/api/v1/notifications/broadcast', {
+      title: bc.value.title.trim(),
+      content: bc.value.content.trim(),
+      link: bc.value.link.trim(),
+    })
+    if (res.code !== 200) throw new Error(res.message || '发送失败')
+    bcOk.value = true
+    bcMsg.value = res.message || '已发送'
+    bc.value = { title: '', content: '', link: '' }
+  } catch (e: any) {
+    bcOk.value = false
+    bcMsg.value = e?.message || '发送失败'
+  } finally {
+    bcLoading.value = false
   }
 }
 

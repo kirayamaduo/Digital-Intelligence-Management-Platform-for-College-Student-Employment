@@ -143,6 +143,23 @@ async def take_action(
     record.reviewed_at = datetime.now(timezone.utc)
     await db.commit()
 
+    # 通知被处理的发言用户（忽略不通知）
+    if action_type != "ignore":
+        try:
+            from ...models.models import ChatMessage
+            from ...services.notification_service import notify
+            msg = await db.get(ChatMessage, record.message_id)
+            if msg and msg.user_id:
+                action_label = {"warn": "警告", "mute": "禁言", "ban": "封禁"}.get(action_type, action_type)
+                await notify(
+                    db, msg.user_id,
+                    title=f"你的发言被处理：{action_label}",
+                    content=f"你在讨论区的一条发言被判定为「{record.risk_category or '违规'}」，已执行{action_label}。请遵守社区规范。",
+                    ntype="moderation", link="/chat",
+                )
+        except Exception:
+            pass
+
     return {"code": 200, "data": {
         "id": record.id,
         "reviewed": record.reviewed,

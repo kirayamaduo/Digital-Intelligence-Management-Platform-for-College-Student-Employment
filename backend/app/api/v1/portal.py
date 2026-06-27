@@ -29,6 +29,7 @@ from ...models.models import (
 from ...schemas.schemas import ApiResponse
 from ...ai import vector_store
 from ...services.crawl_service import create_crawl_request, execute_crawl
+from ...services.notification_service import notify
 from .chat import RoomCreate
 
 router = APIRouter(prefix="/api/v1/portal", tags=["用户门户"])
@@ -514,11 +515,23 @@ async def approve_crawl_request(
     await db.commit()
     try:
         summary = await execute_crawl(db, req)
+        await notify(
+            db, req.user_id,
+            title="采集申请已通过并完成",
+            content=f"你申请采集的 {req.url} 已通过审核并完成抓取。{summary}",
+            ntype="crawl", link="/query",
+        )
         return ApiResponse(message="已执行", data={"id": req.id, "summary": summary})
     except Exception as exc:  # noqa: BLE001
         req.status = "failed"
         req.risk_note = str(exc)[:200]
         await db.commit()
+        await notify(
+            db, req.user_id,
+            title="采集申请执行失败",
+            content=f"你申请采集的 {req.url} 执行失败：{str(exc)[:150]}",
+            ntype="crawl", link="/query",
+        )
         return ApiResponse(code=500, message="执行失败", data={"error": str(exc)[:200]})
 
 
@@ -536,4 +549,10 @@ async def reject_crawl_request(
     req.risk_note = "管理员驳回"
     req.reviewed_at = datetime.now(timezone.utc)
     await db.commit()
+    await notify(
+        db, req.user_id,
+        title="采集申请未通过",
+        content=f"你申请采集的 {req.url} 未通过人工审核。如有疑问可重新提交或联系管理员。",
+        ntype="crawl", link="/query",
+    )
     return ApiResponse(message="已驳回")

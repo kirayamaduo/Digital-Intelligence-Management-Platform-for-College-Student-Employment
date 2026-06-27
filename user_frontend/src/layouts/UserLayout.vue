@@ -44,6 +44,34 @@
           <div class="page-subtitle">{{ pageSubtitle }}</div>
         </div>
         <div class="header-meta">
+          <div class="notif-wrap">
+            <button class="notif-bell" @click="toggleNotif" aria-label="消息通知">
+              <span v-html="bellIcon"></span>
+              <span v-if="unread > 0" class="notif-dot">{{ unread > 99 ? '99+' : unread }}</span>
+            </button>
+            <div v-if="notifOpen" class="notif-panel">
+              <div class="notif-head">
+                <span>消息通知</span>
+                <a v-if="unread > 0" href="javascript:void(0)" @click="readAll">全部已读</a>
+              </div>
+              <div v-if="!notifications.length" class="notif-empty">暂无消息</div>
+              <div v-else class="notif-list">
+                <div
+                  v-for="n in notifications"
+                  :key="n.id"
+                  class="notif-item"
+                  :class="{ unread: !n.is_read }"
+                  @click="openNotif(n)"
+                >
+                  <div class="notif-item-title">
+                    <span class="notif-type" :class="'t-' + n.type"></span>{{ n.title }}
+                  </div>
+                  <div class="notif-item-body">{{ n.content }}</div>
+                  <div class="notif-item-time">{{ formatTime(n.created_at) }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
           <span class="meta-date">{{ currentDate }}</span>
         </div>
       </div>
@@ -55,9 +83,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import api from '../api'
 
 const route = useRoute()
 const router = useRouter()
@@ -65,10 +94,13 @@ const authStore = useAuthStore()
 
 const currentDate = ref('')
 
+const bellIcon = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>`
+
 const ic = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
 
-const menuGroups = [
+type NavItem = { path?: string; label: string; icon: string; disabled?: boolean }
+const menuGroups: { title: string; items: NavItem[] }[] = [
   {
     title: '发现',
     items: [
@@ -145,8 +177,69 @@ function updateDate() {
   currentDate.value = `${y} 年 ${m} 月 ${d} 日 · ${weekdays[now.getDay()]}`
 }
 
+// ---- 消息通知 ----
+const unread = ref(0)
+const notifOpen = ref(false)
+const notifications = ref<any[]>([])
+let pollTimer: number | undefined
+
+async function fetchUnread() {
+  try {
+    const res: any = await api.get('/api/v1/notifications/unread-count')
+    unread.value = res.data?.count || 0
+  } catch { /* ignore */ }
+}
+
+async function fetchNotifications() {
+  try {
+    const res: any = await api.get('/api/v1/notifications', { params: { limit: 20 } })
+    notifications.value = res.data || []
+  } catch { notifications.value = [] }
+}
+
+function toggleNotif() {
+  notifOpen.value = !notifOpen.value
+  if (notifOpen.value) fetchNotifications()
+}
+
+async function openNotif(n: any) {
+  if (!n.is_read) {
+    try { await api.post(`/api/v1/notifications/${n.id}/read`) } catch { /* ignore */ }
+    n.is_read = true
+    unread.value = Math.max(0, unread.value - 1)
+  }
+  if (n.link) {
+    notifOpen.value = false
+    router.push(n.link)
+  }
+}
+
+async function readAll() {
+  try { await api.post('/api/v1/notifications/read-all') } catch { /* ignore */ }
+  notifications.value.forEach(n => (n.is_read = true))
+  unread.value = 0
+}
+
+function formatTime(t: string) {
+  if (!t) return ''
+  const d = new Date(t)
+  return Number.isNaN(d.getTime()) ? t : d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function onDocClick(e: MouseEvent) {
+  const el = (e.target as HTMLElement).closest('.notif-wrap')
+  if (!el) notifOpen.value = false
+}
+
 onMounted(() => {
   updateDate()
+  fetchUnread()
+  pollTimer = window.setInterval(fetchUnread, 30000)
+  document.addEventListener('click', onDocClick)
+})
+onUnmounted(() => {
+  if (pollTimer) window.clearInterval(pollTimer)
+  document.removeEventListener('click', onDocClick)
 })
 </script>
 
@@ -205,4 +298,41 @@ onMounted(() => {
 .page-subtitle { font-size: 13px; color: var(--text-tertiary); margin-top: 4px; letter-spacing: 0.03em; }
 .meta-date { font-size: 13px; color: var(--text-tertiary); letter-spacing: 0.05em; }
 .content-body { padding: 32px 48px 48px; }
+
+/* 消息通知 */
+.header-meta { display: flex; align-items: center; gap: 18px; }
+.notif-wrap { position: relative; }
+.notif-bell {
+  position: relative; background: none; border: none; cursor: pointer;
+  color: var(--text-secondary); padding: 6px; border-radius: 8px; display: inline-flex;
+}
+.notif-bell:hover { background: var(--bg-secondary, #f4f4f2); color: var(--text-primary); }
+.notif-dot {
+  position: absolute; top: -2px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px;
+  background: var(--accent-vermilion, #C23B22); color: #fff; font-size: 10px; line-height: 16px;
+  border-radius: 8px; text-align: center; font-weight: 600;
+}
+.notif-panel {
+  position: absolute; top: 40px; right: 0; width: 340px; max-height: 460px; overflow-y: auto;
+  background: var(--bg-card, #fff); border: 1px solid var(--border-light); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0,0,0,0.12); z-index: 200;
+}
+.notif-head {
+  display: flex; justify-content: space-between; align-items: center; padding: 12px 16px;
+  border-bottom: 1px solid var(--border-light); font-weight: 600; font-size: 14px;
+  position: sticky; top: 0; background: var(--bg-card, #fff);
+}
+.notif-head a { font-size: 12px; font-weight: 400; }
+.notif-empty { padding: 32px; text-align: center; color: var(--text-tertiary); font-size: 13px; }
+.notif-list { padding: 4px 0; }
+.notif-item { padding: 12px 16px; cursor: pointer; border-bottom: 1px solid var(--border-light); }
+.notif-item:hover { background: var(--bg-secondary, #f7f7f5); }
+.notif-item.unread { background: rgba(194,59,34,0.04); }
+.notif-item-title { font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; }
+.notif-type { width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; flex-shrink: 0; background: var(--text-tertiary); }
+.notif-type.t-crawl { background: var(--info, #5A7B9A); }
+.notif-type.t-moderation { background: var(--accent-vermilion, #C23B22); }
+.notif-type.t-system { background: var(--accent-gold, #B8975A); }
+.notif-item-body { font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.5; }
+.notif-item-time { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; }
 </style>
