@@ -92,7 +92,7 @@ async def _gen_question(
         "向候选人提出【一个】简洁、具体、有区分度的面试问题。"
         "只输出问题本身，不要任何前缀、解释或编号。"
     )
-    raw = await llm_service.chat(messages=[{"role": "user", "content": prompt}], temperature=0.7)
+    raw = await llm_service.chat(messages=[{"role": "user", "content": prompt}], temperature=0.7, source="interview")
     q = (raw or "").strip().split("\n")[0].strip()
     q = re.sub(r"^(问题[:：]?|Q[:：]?|\d+[\.、)]\s*)", "", q).strip()
     if not q or len(q) > 200:
@@ -293,7 +293,7 @@ async def _gen_report(position: str, job_ctx: str, transcript: list[dict]) -> di
         '"strengths": ["亮点1","亮点2"], "improvements": ["改进建议1","改进建议2","改进建议3"]}\n'
         "评价要具体、对应候选人的真实回答，不要泛泛而谈。只输出 JSON。"
     )
-    raw = await llm_service.chat(messages=[{"role": "user", "content": prompt}], temperature=0.4)
+    raw = await llm_service.chat(messages=[{"role": "user", "content": prompt}], temperature=0.4, source="interview")
     parsed = _safe_parse_json(raw)
     if parsed is None:
         return {

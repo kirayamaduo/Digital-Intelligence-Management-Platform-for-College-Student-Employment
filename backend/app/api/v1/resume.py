@@ -216,6 +216,7 @@ async def optimize_resume(
     raw = await llm_service.chat(
         messages=[{"role": "user", "content": prompt}],
         temperature=0.4,
+        source="resume",
     )
 
     parsed = _safe_parse_json(raw)

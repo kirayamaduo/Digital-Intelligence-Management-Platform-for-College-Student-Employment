@@ -237,6 +237,7 @@ class AgentMemoryService:
             temperature=agent.temperature or 0.7,
             tools=context.tools or None,
             model=agent.model or None,
+            source="agent",
         )
         self._save_turn(memory_key, message, reply)
         return reply

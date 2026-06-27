@@ -25,6 +25,7 @@ from ...models.models import (
     User,
     UserRole,
     UserStatus,
+    UserFeedback,
 )
 from ...data.china_regions import city_to_province, cities_of_province, districts_of_city
 from ...schemas.schemas import ApiResponse
@@ -32,6 +33,7 @@ from ...ai import vector_store
 from ...services.crawl_service import create_crawl_request, execute_crawl
 from ...services.notification_service import notify
 from .chat import RoomCreate
+from .friends import are_friends, _relation
 
 router = APIRouter(prefix="/api/v1/portal", tags=["用户门户"])
 
@@ -347,6 +349,7 @@ async def recommended_users(
                 "rule_score": rule,
                 "vector_sim": round(vec_sim, 3),
                 "reason": "、".join(reasons) if reasons else "新同学，欢迎结识",
+                "relation": await _relation(db, me_id, u.id),
             }
         )
 
@@ -386,6 +389,9 @@ async def open_direct_chat(
     target = await db.get(User, target_user_id)
     if not target or target.status != UserStatus.ACTIVE or target.username == "__ai__":
         raise HTTPException(status_code=404, detail="对方不存在或不可用")
+
+    if not await are_friends(db, me_id, target_user_id):
+        raise HTTPException(status_code=403, detail="仅好友之间可发起私聊，请先添加对方为好友")
 
     existing = await _find_direct_room(db, me_id, target_user_id)
     if existing:
@@ -457,7 +463,44 @@ async def list_direct_chats(
             }
         )
 
+    items.sort(key=lambda x: x["last_time"] or "", reverse=True)
     return ApiResponse(data=items)
+
+
+# ---------- 意见反馈 ----------
+
+class FeedbackBody(BaseModel):
+    content: str = Field(..., min_length=5, max_length=1000)
+    category: str = Field("general", max_length=30)
+
+
+@router.post("/feedback", response_model=ApiResponse)
+async def submit_feedback(
+    body: FeedbackBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """提交意见反馈，并通知管理员。"""
+    uid = int(current_user["sub"])
+    row = UserFeedback(user_id=uid, category=body.category, content=body.content.strip())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+
+    me = await db.get(User, uid)
+    name = (me.nickname or me.username) if me else "用户"
+    admins = (await db.execute(
+        select(User.id).where(User.role == UserRole.ADMIN, User.status == UserStatus.ACTIVE)
+    )).scalars().all()
+    for aid in admins:
+        await notify(
+            db, aid,
+            title="收到用户反馈",
+            content=f"{name}：{body.content.strip()[:120]}",
+            ntype="system",
+            link="/dashboard",
+        )
+    return ApiResponse(message="感谢反馈，我们已收到", data={"id": row.id})
 
 
 # ---------- 按需爬取申请 ----------

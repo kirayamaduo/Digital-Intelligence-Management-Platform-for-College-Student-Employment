@@ -91,6 +91,7 @@ const menuGroups = [
       { path: '/settings', label: '模型与设置', icon: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M18.9 5.1l-2.1 2.1M7.2 16.8l-2.1 2.1"/>') },
       // 知识库管理：书本
       { path: '/knowledge', label: '知识库管理', icon: ic('<path d="M5 4.5h9a2 2 0 0 1 2 2v13l-5.5-2.5L5 19z"/><path d="M16 6.5h3v13l-3-1.4"/>') },
+      { path: '/llm-usage', label: 'Token 统计', icon: ic('<path d="M4 18V6M8 18V10M12 18V4M16 18v-6M20 18V8"/>') },
     ],
   },
   {
@@ -118,6 +119,7 @@ const pageTitle = computed(() => {
     '/cleaning': '数据清洗',
     '/warehouse': '数据仓库',
     '/knowledge': '知识库管理',
+    '/llm-usage': 'Token 用量统计',
   }
   return map[route.path] || '数智管理平台'
 })

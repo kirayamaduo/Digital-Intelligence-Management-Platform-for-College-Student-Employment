@@ -396,6 +396,41 @@ class JobApplication(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+class Favorite(Base):
+    """用户收藏（岗位 / 资讯）"""
+    __tablename__ = "favorites"
+    __table_args__ = (
+        UniqueConstraint("user_id", "target_type", "target_id", name="uq_user_favorite"),
+        Index("idx_fav_user_type", "user_id", "target_type"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    target_type = Column(String(20), nullable=False)   # job / article
+    target_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class LlmUsageLog(Base):
+    """LLM API 调用用量日志（Token 统计）"""
+    __tablename__ = "llm_usage_logs"
+    __table_args__ = (
+        Index("idx_llm_usage_created", "created_at"),
+        Index("idx_llm_usage_source", "source"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    provider = Column(String(30), default="deepseek")
+    model = Column(String(80), default="")
+    source = Column(String(40), default="api")   # chat / resume / interview / rag / query / crawl / agent / ...
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+    cost_yuan = Column(Float, default=0.0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class Notification(Base):
     """站内消息通知"""
     __tablename__ = "notifications"
@@ -425,7 +460,7 @@ class InterviewSession(Base):
     target_position = Column(String(120), default="")
     job_id = Column(Integer, nullable=True)
     status = Column(String(20), default="ongoing")        # ongoing / finished
-    panel = Column(JSON, default=list)                     # 面试官阵容
+    panel = Column(JSON, default=list)                     # [{role, interviewer, focus, content}]
     transcript = Column(JSON, default=list)                # [{role, interviewer, focus, content}]
     turn_index = Column(Integer, default=0)                # 已完成的问答轮次
     total_turns = Column(Integer, default=6)
@@ -433,6 +468,34 @@ class InterviewSession(Base):
     overall_score = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class CareerAssessment(Base):
+    """职业测评记录（问卷 + 维度分 + 职业规划师解读）"""
+    __tablename__ = "career_assessments"
+    __table_args__ = (
+        Index("idx_assess_user", "user_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    answers = Column(JSON, default=dict)                   # {q1: "a", ...}
+    dimensions = Column(JSON, default=list)                # [{key, name, score, full}]
+    directions = Column(JSON, default=list)                # top3 推荐方向
+    ai_report = Column(Text, default="")                   # 职业规划师解读
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class UserFeedback(Base):
+    """用户意见反馈"""
+    __tablename__ = "user_feedbacks"
+    __table_args__ = (Index("idx_feedback_user", "user_id"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    category = Column(String(30), default="general")   # general / bug / feature
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class KnowledgeChunk(Base):

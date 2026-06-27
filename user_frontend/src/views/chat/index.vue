@@ -28,7 +28,7 @@
 
       <!-- 单聊列表 -->
       <div v-else style="flex:1;overflow-y:auto;">
-        <div v-if="!directs.length" class="empty-state" style="padding:40px 0;font-size:13px;line-height:2;">暂无单聊<br>可在「智能推荐」向同学发起</div>
+        <div v-if="!directs.length" class="empty-state" style="padding:40px 0;font-size:13px;line-height:2;">暂无单聊<br>在「好友」页向同学发消息</div>
         <div v-for="c in directs" :key="c.id"
           class="room-item" :class="{ active: current?.id === c.id }" @click="selectDirect(c)">
           <div style="font-size:14px;font-weight:600;">{{ c.peer_name }}</div>
@@ -82,7 +82,7 @@
         </div>
       </template>
       <template v-else>
-        <div class="empty-state" style="margin:auto;">选择一个会话<br>或在「智能推荐」中加入群 / 发起单聊</div>
+        <div class="empty-state" style="margin:auto;">选择一个会话<br>或在「好友」中发起私聊</div>
       </template>
     </div>
 
@@ -106,11 +106,12 @@
 
 <script setup lang="ts">
 import { ref, nextTick, onMounted, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
 
 const route = useRoute()
+const router = useRouter()
 const authStore = useAuthStore()
 
 const tab = ref<'group' | 'single'>('group')
@@ -218,6 +219,14 @@ function upsert(msg: any) {
   if (idx >= 0) messages.value[idx] = { ...messages.value[idx], ...msg }
   else messages.value.push(msg)
   messages.value.sort((a, b) => (a.display_order || a.id) - (b.display_order || b.id))
+  if (current.value?.isSingle && msg.content) {
+    const row = directs.value.find(d => d.id === current.value.id)
+    if (row) {
+      row.last_message = msg.content
+      row.last_time = msg.created_at || msg.timestamp
+      directs.value.sort((a, b) => (b.last_time || '').localeCompare(a.last_time || ''))
+    }
+  }
   scrollBottom()
 }
 
@@ -248,7 +257,23 @@ function scrollBottom() { nextTick(() => { if (msgBox.value) msgBox.value.scroll
 
 onMounted(async () => {
   fetchAgents()
+  const peer = route.query.peer ? Number(route.query.peer) : null
   const dm = route.query.dm ? Number(route.query.dm) : null
+
+  if (peer) {
+    tab.value = 'single'
+    try {
+      const res: any = await api.post(`/api/v1/portal/direct/${peer}`)
+      if (res.code === 200 && res.data?.id) {
+        await fetchDirects()
+        const conv = directs.value.find(c => c.id === res.data.id) || res.data
+        selectDirect({ ...conv, id: res.data.id, peer_name: res.data.peer_name })
+        router.replace({ path: '/chat', query: { dm: String(res.data.id) } })
+        return
+      }
+    } catch { /* fall through */ }
+  }
+
   if (dm) {
     tab.value = 'single'
     await fetchDirects()

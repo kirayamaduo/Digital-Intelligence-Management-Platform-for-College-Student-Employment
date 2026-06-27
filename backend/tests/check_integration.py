@@ -108,7 +108,10 @@ def main():
         hist = c.get(f"/api/v1/chat/rooms/{rid}/messages", headers=hA).json()
         check("群聊消息落库", any("大家好" in m["content"] for m in hist["data"]["items"]))
 
-        # 7. 单聊：A → B
+        # 7. 单聊：先成为好友，再 A → B
+        fr = c.post("/api/v1/friends/request", json={"user_id": uidB}, headers=hA).json()
+        frid = fr["data"]["id"]
+        c.post(f"/api/v1/friends/{frid}/accept", headers=hB)
         d = c.post(f"/api/v1/portal/direct/{uidB}", headers=hA).json()
         drid = d["data"]["id"]
         check("发起单聊(get-or-create)", drid is not None and d["data"]["peer_name"] == "陈同学", str(d.get("data")))

@@ -21,7 +21,7 @@ from .models.models import (
 )
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
-from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment
 from sqlalchemy import select
 import re
 from datetime import datetime, timezone
@@ -124,6 +124,35 @@ async def ensure_ws_room_access(room_id: int, user_id: int, role: str) -> None:
             raise ValueError("请先加入该讨论群")
 
 
+async def _get_room_type(room_id: int) -> str:
+    async with async_session_factory() as session:
+        room = await session.get(ChatRoom, room_id)
+        return room.room_type if room else "group"
+
+
+async def _notify_dm_peer(room_id: int, sender_id: int, sender_name: str, content: str) -> None:
+    """单聊消息：对方不在线时推送站内通知。"""
+    async with async_session_factory() as session:
+        peer_row = await session.execute(
+            select(ChatRoomMember.user_id).where(
+                ChatRoomMember.room_id == room_id,
+                ChatRoomMember.user_id != sender_id,
+            ).limit(1)
+        )
+        peer_id = peer_row.scalar_one_or_none()
+        if not peer_id or manager.is_user_in_room(room_id, peer_id):
+            return
+        from .services.notification_service import notify
+        preview = content if len(content) <= 80 else content[:77] + "…"
+        await notify(
+            session, peer_id,
+            title=f"{sender_name} 发来私信",
+            content=preview,
+            ntype="system",
+            link=f"/chat?dm={room_id}",
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
@@ -194,6 +223,9 @@ app.include_router(interview.router)
 app.include_router(notifications.router)
 app.include_router(friends.router)
 app.include_router(applications.router)
+app.include_router(favorites.router)
+app.include_router(llm_usage.router)
+app.include_router(assessment.router)
 
 
 # ---------- WebSocket 端点 ----------
@@ -222,13 +254,17 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
             return
         
         await manager.connect(websocket, room_id, user_id)
-        
-        # Notify room
-        await manager.broadcast(room_id, {
-            "type": "system",
-            "content": f"{username} 加入了聊天室",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+
+        room_type = await _get_room_type(room_id)
+        is_single = room_type == "single"
+
+        # 群聊才广播加入提示
+        if not is_single:
+            await manager.broadcast(room_id, {
+                "type": "system",
+                "content": f"{username} 加入了聊天室",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
         
         while True:
             data = await websocket.receive_json()
@@ -267,10 +303,16 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                     "timestamp": created_at.isoformat(),
                     "display_order": message_id * 10,
                 })
+
+                if is_single:
+                    try:
+                        await _notify_dm_peer(room_id, user_id, username, content)
+                    except Exception as exc:
+                        print(f"[dm-notify] error: {exc}")
                 
-                # --- @数字员工 检测（支持同时 @ 多个 + 协调员综合）---
+                # --- @数字员工 检测（群聊专用）---
                 mentions = re.findall(r"@(\S+)", content)
-                if mentions:
+                if mentions and not is_single:
                     try:
                         async with async_session_factory() as session:
                             rows = (
@@ -339,11 +381,14 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
     except WebSocketDisconnect:
         if user_id is not None:
             manager.disconnect(websocket, room_id)
-        await manager.broadcast(room_id, {
-            "type": "system",
-            "content": f"用户离开了聊天室",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        if user_id is not None:
+            rt = await _get_room_type(room_id)
+            if rt != "single":
+                await manager.broadcast(room_id, {
+                    "type": "system",
+                    "content": "用户离开了聊天室",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                })
     except Exception as e:
         if user_id is not None:
             manager.disconnect(websocket, room_id)

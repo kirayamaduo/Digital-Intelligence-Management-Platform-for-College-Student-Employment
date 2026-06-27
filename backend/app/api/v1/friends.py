@@ -56,6 +56,22 @@ async def _relation(db: AsyncSession, me: int, other: int) -> str:
     return "pending_received"
 
 
+async def are_friends(db: AsyncSession, user_a: int, user_b: int) -> bool:
+    """双方是否为已接受的好友关系。"""
+    if user_a == user_b:
+        return False
+    row = (await db.execute(
+        select(Friendship).where(
+            Friendship.status == "accepted",
+            or_(
+                and_(Friendship.from_user_id == user_a, Friendship.to_user_id == user_b),
+                and_(Friendship.from_user_id == user_b, Friendship.to_user_id == user_a),
+            ),
+        )
+    )).scalar_one_or_none()
+    return row is not None
+
+
 @router.get("/search", response_model=ApiResponse)
 async def search_users(
     q: str = Query(..., min_length=1, max_length=50),
@@ -190,7 +206,7 @@ async def accept_request(
     await notify(
         db, fr.from_user_id,
         title="好友申请已通过",
-        content=f"{me_user.nickname or me_user.username} 已同意你的好友申请",
+        content=f"{me_user.nickname or me_user.username} 已同意你的好友申请，现在可以发私信了",
         ntype="system", link="/friends",
     )
     return ApiResponse(message="已添加为好友")

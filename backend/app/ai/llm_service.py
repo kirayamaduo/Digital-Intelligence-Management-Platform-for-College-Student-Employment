@@ -62,6 +62,7 @@ class LLMService:
         temperature: float = 0.7,
         tools: Optional[list[dict]] = None,
         model: Optional[str] = None,
+        source: Optional[str] = None,
     ) -> str:
         """调用LLM对话
 
@@ -70,12 +71,14 @@ class LLMService:
         :param temperature: Sampling temperature (0-2)
         :param tools: Optional list of tool definitions for function calling
         :param model: 期望模型名（如 Agent.model）；不匹配 provider 时自动回退默认
+        :param source: 调用来源标签（用于 Token 统计），默认取 request_context
         """
         provider = self._active_provider(provider)
         config = self.providers.get(provider)
         if not config:
             return f"暂不支持该模型: {provider}"
         use_model = self._resolve_model(provider, model)
+        call_source = source
 
         if not config["api_key"] or config["api_key"] in ("your-key-here", "sk-your-key", "", "none"):
             # 演示模式：根据用户消息和角色返回相关回复
@@ -128,8 +131,11 @@ class LLMService:
 
             if "choices" in data and data["choices"]:
                 choice = data["choices"][0]
+                await self._track_usage(provider, use_model, data.get("usage"), call_source)
                 if choice.get("finish_reason") == "tool_calls" and choice["message"].get("tool_calls"):
-                    return await self._handle_tool_calls(choice["message"], messages, config, temperature, tools, use_model)
+                    return await self._handle_tool_calls(
+                        choice["message"], messages, config, temperature, tools, use_model, provider, call_source,
+                    )
                 return choice["message"]["content"]
 
             err = data.get("error") if isinstance(data, dict) else None
@@ -143,7 +149,36 @@ class LLMService:
 
         return f"AI服务({provider}/{use_model})返回异常: {last_err}"
 
-    async def _handle_tool_calls(self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict], use_model: str = None) -> str:
+    async def _track_usage(
+        self,
+        provider: str,
+        model: str,
+        usage: Optional[dict],
+        source: Optional[str],
+    ) -> None:
+        if not usage:
+            return
+        try:
+            from ..db.database import async_session_factory
+            from .request_context import get_user_id, get_origin
+            from .usage_service import record_llm_usage
+
+            await record_llm_usage(
+                async_session_factory,
+                provider=provider,
+                model=model,
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                source=source or get_origin() or "api",
+                user_id=get_user_id(),
+            )
+        except Exception as exc:
+            print(f"[llm-usage] log error: {exc}")
+
+    async def _handle_tool_calls(
+        self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict],
+        use_model: str = None, provider: str = "deepseek", source: Optional[str] = None,
+    ) -> str:
         """处理函数调用：执行工具 → 返回结果 → 获取LLM最终回复"""
         from ..skills.registry import registry as skill_registry
 
@@ -191,6 +226,7 @@ class LLMService:
                 json=request_body,
             )
             data2 = resp2.json()
+            await self._track_usage(provider, use_model or config["model"], data2.get("usage"), source)
             if "choices" not in data2 or not data2["choices"]:
                 return msg.get("content") or "（工具调用后未获得有效回复）"
             return data2["choices"][0]["message"]["content"]
@@ -217,6 +253,7 @@ class LLMService:
             messages=[{"role": "user", "content": prompt}],
             provider=None,
             temperature=0.1,
+            source="query",
         )
 
 

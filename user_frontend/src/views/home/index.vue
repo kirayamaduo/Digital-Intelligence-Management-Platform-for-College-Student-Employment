@@ -56,20 +56,28 @@
       <div v-else-if="!items.length" class="empty-state">暂无数据<br>数据仓库尚无相关记录，可待管理员采集入库后查看</div>
 
       <div v-else class="feed-list">
-        <div v-for="it in items" :key="it.id" class="feed-item" @click="openSource(it)">
-          <div class="feed-item-title">{{ it.title }}</div>
-          <div class="feed-item-summary">{{ summaryOf(it) }}</div>
-          <div class="feed-item-meta">
-            <span><span class="status-dot"></span>{{ it.source || (cat === 'job' ? it.company : '来源未知') }}</span>
-            <span>{{ it.publish_date || '' }}</span>
-            <template v-if="cat === 'job'">
-              <span v-if="it.city" class="tag">{{ locationOf(it) }}</span>
-              <span v-if="it.category" class="tag">{{ it.category }}</span>
-              <span v-if="salaryOf(it)" class="tag">{{ salaryOf(it) }}</span>
-            </template>
-            <template v-else>
-              <span v-for="t in (it.tags || []).slice(0,3)" :key="t" class="tag">{{ t }}</span>
-            </template>
+        <div v-for="it in items" :key="it.id" class="feed-item">
+          <button
+            class="feed-fav"
+            :class="{ on: isFav(it.id) }"
+            @click.stop="toggleFav(it.id)"
+            :title="isFav(it.id) ? '取消收藏' : '收藏'"
+          >{{ isFav(it.id) ? '★' : '☆' }}</button>
+          <div class="feed-body" @click="openSource(it)">
+            <div class="feed-item-title">{{ it.title }}</div>
+            <div class="feed-item-summary">{{ summaryOf(it) }}</div>
+            <div class="feed-item-meta">
+              <span><span class="status-dot"></span>{{ it.source || (cat === 'job' ? it.company : '来源未知') }}</span>
+              <span>{{ it.publish_date || '' }}</span>
+              <template v-if="cat === 'job'">
+                <span v-if="it.city" class="tag">{{ locationOf(it) }}</span>
+                <span v-if="it.category" class="tag">{{ it.category }}</span>
+                <span v-if="salaryOf(it)" class="tag">{{ salaryOf(it) }}</span>
+              </template>
+              <template v-else>
+                <span v-for="t in (it.tags || []).slice(0,3)" :key="t" class="tag">{{ t }}</span>
+              </template>
+            </div>
           </div>
         </div>
       </div>
@@ -121,6 +129,7 @@ const districtOptions = computed(() => {
   return c?.districts || []
 })
 const loading = ref(false)
+const favIds = ref<Set<number>>(new Set())
 
 const profileHint = computed(() => {
   const u: any = authStore.user || {}
@@ -152,6 +161,32 @@ function openSource(it: any) {
   }
 }
 
+function isFav(id: number) {
+  return favIds.value.has(id)
+}
+
+async function loadFavIds() {
+  try {
+    const res: any = await api.get('/api/v1/favorites/ids', { params: { target_type: cat.value } })
+    favIds.value = new Set(res.data || [])
+  } catch {
+    favIds.value = new Set()
+  }
+}
+
+async function toggleFav(id: number) {
+  try {
+    const res: any = await api.post('/api/v1/favorites/toggle', {
+      target_type: cat.value,
+      target_id: id,
+    })
+    if (res.code !== 200) return
+    if (res.data?.favorited) favIds.value.add(id)
+    else favIds.value.delete(id)
+    favIds.value = new Set(favIds.value)
+  } catch { /* ignore */ }
+}
+
 async function reload() {
   loading.value = true
   try {
@@ -175,6 +210,7 @@ async function reload() {
   } finally {
     loading.value = false
   }
+  loadFavIds()
 }
 
 function firstPage() {

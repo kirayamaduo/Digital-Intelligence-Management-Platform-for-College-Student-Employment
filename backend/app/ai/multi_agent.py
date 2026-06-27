@@ -71,6 +71,7 @@ async def plan_team(question: str, candidates: list[Agent], k: int = MAX_TEAM) -
         messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
         provider=None,
         temperature=0.2,
+        source="multi_agent",
     )
     return _parse_plan(raw, candidates, question)
 
@@ -98,6 +99,7 @@ async def synthesize(question: str, triples: list[tuple[str, str, str]]) -> str:
         messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
         provider=None,
         temperature=0.5,
+        source="multi_agent",
     )
 
 

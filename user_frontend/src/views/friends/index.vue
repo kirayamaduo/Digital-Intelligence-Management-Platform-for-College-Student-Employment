@@ -21,6 +21,7 @@
               <div class="friend-name">{{ f.nickname || f.username }}</div>
               <div class="muted" style="font-size:12px;">{{ [f.major, f.target_city, f.target_position].filter(Boolean).join(' · ') || '暂无画像' }}</div>
             </div>
+            <button class="btn btn-sm btn-primary" @click="openChat(f.id)">发消息</button>
             <button class="btn btn-sm" @click="removeFriend(f.id)">删除</button>
           </div>
         </div>
@@ -71,7 +72,10 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import api from '../../api'
+
+const router = useRouter()
 
 const tab = ref<'list' | 'incoming' | 'search'>('list')
 const friends = ref<any[]>([])
@@ -148,6 +152,18 @@ async function removeFriend(uid: number) {
     await api.delete(`/api/v1/friends/${uid}`)
     fetchFriends()
   } catch { /* ignore */ }
+}
+
+async function openChat(uid: number) {
+  msg.value = ''
+  try {
+    const res: any = await api.post(`/api/v1/portal/direct/${uid}`)
+    if (res.code !== 200) throw new Error(res.message)
+    router.push({ path: '/chat', query: { dm: String(res.data.id) } })
+  } catch (e: any) {
+    ok.value = false
+    msg.value = e?.message || '无法发起私聊'
+  }
 }
 
 function formatTime(t: string) {

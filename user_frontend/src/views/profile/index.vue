@@ -70,6 +70,40 @@
         </div>
       </div>
     </div>
+
+    <!-- 帮助与反馈 -->
+    <div class="card" style="margin-top:24px;">
+      <div class="card-header"><span class="card-title">帮助与反馈</span></div>
+
+      <h4 class="section-title" style="font-size:14px;margin-top:0;">意见反馈</h4>
+      <textarea v-model="feedbackText" class="form-input" rows="3" placeholder="使用中遇到的问题或改进建议…"></textarea>
+      <div class="row" style="justify-content:flex-end;margin-top:8px;">
+        <button class="btn btn-sm btn-primary" @click="submitFeedback" :disabled="feedbackLoading">
+          {{ feedbackLoading ? '提交中…' : '提交反馈' }}
+        </button>
+      </div>
+      <p v-if="feedbackMsg" :style="{ color: feedbackOk ? 'var(--success)' : 'var(--danger)' }" style="font-size:13px;">{{ feedbackMsg }}</p>
+
+      <hr class="divider" />
+
+      <h4 class="section-title" style="font-size:14px;">申请采集网站</h4>
+      <p class="muted" style="font-size:13px;margin-bottom:10px;">提交公开网址，资料查询员受控抓取；也可在讨论区 @资料查询员 发起。</p>
+      <div class="row" style="flex-wrap:nowrap;">
+        <input v-model="crawlUrl" class="form-input" style="flex:2;" placeholder="https://example.com/jobs" />
+        <input v-model="crawlReason" class="form-input" style="flex:1;" placeholder="用途（可选）" />
+        <button class="btn btn-primary btn-sm" @click="submitCrawl" :disabled="crawlLoading">{{ crawlLoading ? '…' : '申请' }}</button>
+      </div>
+      <p v-if="crawlMsg" :style="{ color: crawlOk ? 'var(--success)' : 'var(--danger)' }" style="font-size:13px;margin-top:8px;">{{ crawlMsg }}</p>
+      <table class="data-table" v-if="crawlRequests.length" style="margin-top:12px;">
+        <thead><tr><th>网址</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr v-for="r in crawlRequests" :key="r.id">
+            <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ r.url }}</td>
+            <td><span class="tag" :class="crawlTagClass(r.status)">{{ crawlStatusText(r.status) }}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </template>
 
@@ -78,6 +112,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { authApi } from '../../api/auth'
+import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
 
 const authStore = useAuthStore()
@@ -87,6 +122,17 @@ const { user } = storeToRefs(authStore)
 const loading = ref(false)
 const saved = ref(false)
 const form = reactive({ nickname: '', major: '', target_city: '', current_stage: '', target_position: '', skillsText: '' })
+
+const feedbackText = ref('')
+const feedbackMsg = ref('')
+const feedbackOk = ref(false)
+const feedbackLoading = ref(false)
+const crawlUrl = ref('')
+const crawlReason = ref('')
+const crawlMsg = ref('')
+const crawlOk = ref(false)
+const crawlLoading = ref(false)
+const crawlRequests = ref<any[]>([])
 
 const completeness = computed(() => {
   const fields = [form.major, form.target_city, form.current_stage, form.target_position, form.nickname, form.skillsText]
@@ -129,8 +175,56 @@ function replayOnboarding() {
   router.push('/home')
 }
 
+async function submitFeedback() {
+  if (!feedbackText.value.trim() || feedbackLoading.value) return
+  feedbackLoading.value = true
+  feedbackMsg.value = ''
+  try {
+    const res: any = await api.post('/api/v1/portal/feedback', { content: feedbackText.value.trim() })
+    if (res.code !== 200) throw new Error(res.message)
+    feedbackOk.value = true
+    feedbackMsg.value = res.message || '感谢反馈'
+    feedbackText.value = ''
+  } catch (e: any) {
+    feedbackOk.value = false
+    feedbackMsg.value = e?.message || '提交失败'
+  } finally { feedbackLoading.value = false }
+}
+
+async function fetchCrawl() {
+  try { const res: any = await api.get('/api/v1/portal/crawl-requests'); crawlRequests.value = res.data || [] }
+  catch { crawlRequests.value = [] }
+}
+function crawlStatusText(s: string) {
+  return ({ pending: '待审核', approved: '已通过', rejected: '已拒绝', running: '采集中', done: '已完成', failed: '失败' } as any)[s] || s
+}
+function crawlTagClass(s: string) {
+  if (s === 'done') return 'tag-success'
+  if (s === 'rejected' || s === 'failed') return 'tag-danger'
+  if (s === 'pending') return 'tag-warning'
+  return 'tag-info'
+}
+async function submitCrawl() {
+  if (!crawlUrl.value.trim() || crawlLoading.value) return
+  crawlLoading.value = true
+  crawlMsg.value = ''
+  try {
+    const res: any = await api.post('/api/v1/portal/crawl-requests', {
+      url: crawlUrl.value.trim(), reason: crawlReason.value.trim(), origin: 'profile',
+    })
+    const d = res.data || {}
+    crawlOk.value = ['done', 'approved', 'pending'].includes(d.status)
+    crawlMsg.value = d.result_summary || d.risk_note || '已提交'
+    crawlUrl.value = ''
+    crawlReason.value = ''
+    fetchCrawl()
+  } catch { crawlOk.value = false; crawlMsg.value = '提交失败' }
+  finally { crawlLoading.value = false }
+}
+
 onMounted(async () => {
   if (!user.value) await authStore.fetchProfile()
   reset()
+  fetchCrawl()
 })
 </script>

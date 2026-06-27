@@ -40,5 +40,9 @@ class ConnectionManager:
     async def send_personal(self, websocket: WebSocket, message: dict):
         await websocket.send_json(message)
 
+    def is_user_in_room(self, room_id: int, user_id: int) -> bool:
+        conns = self.active_connections.get(room_id) or []
+        return any(getattr(c.state, "user_id", None) == user_id for c in conns)
+
 
 manager = ConnectionManager()

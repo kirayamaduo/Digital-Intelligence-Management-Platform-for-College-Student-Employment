@@ -1,0 +1,27 @@
+name: Deploy
+
+# 手动触发部署到腾讯云（需在仓库 Settings → Secrets 配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_PASSWORD）
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Rsync to server
+    runs-on: ubuntu-latest
+    if: ${{ secrets.DEPLOY_HOST != '' && secrets.DEPLOY_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install sshpass
+        run: sudo apt-get update && sudo apt-get install -y sshpass rsync
+
+      - name: Push to server
+        env:
+          SSHPASS: ${{ secrets.DEPLOY_PASSWORD }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          export SSHPASS
+          export DEPLOY_HOST
+          export DEPLOY_USER="${DEPLOY_USER:-root}"
+          bash deploy/push.sh

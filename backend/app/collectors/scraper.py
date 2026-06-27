@@ -149,6 +149,7 @@ async def _extract_jobs_via_llm(text: str, source_name: str, url: str) -> list[d
         ],
         provider=None,
         temperature=0,
+        source="scraper",
     )
     try:
         m = re.search(r"\[.*\]", raw or "", re.S)

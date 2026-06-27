@@ -11,7 +11,12 @@
           <h2 style="margin:0;font-family:var(--font-serif);">{{ job.title }}</h2>
           <div class="muted" style="margin-top:6px;">{{ job.company }}</div>
         </div>
-        <div v-if="salary" class="job-salary">{{ salary }}</div>
+        <div class="row" style="align-items:center;gap:12px;">
+          <button class="fav-btn" :class="{ on: favorited }" @click="toggleFav" :disabled="favLoading" :title="favorited ? '取消收藏' : '收藏岗位'">
+            {{ favorited ? '★' : '☆' }}
+          </button>
+          <div v-if="salary" class="job-salary">{{ salary }}</div>
+        </div>
       </div>
 
       <div class="row" style="margin:16px 0;">
@@ -99,6 +104,8 @@ const matching = ref(false)
 const tracked = ref(false)
 const tracking = ref(false)
 const trackMsg = ref('')
+const favorited = ref(false)
+const favLoading = ref(false)
 
 const ringStyle = computed(() => {
   const s = match.value?.score || 0
@@ -156,6 +163,27 @@ async function checkTracked() {
   } catch { tracked.value = false }
 }
 
+async function checkFavorited() {
+  try {
+    const res: any = await api.get('/api/v1/favorites/ids', { params: { target_type: 'job' } })
+    const ids: number[] = res.data || []
+    favorited.value = ids.includes(Number(route.params.id))
+  } catch { favorited.value = false }
+}
+
+async function toggleFav() {
+  if (favLoading.value) return
+  favLoading.value = true
+  try {
+    const res: any = await api.post('/api/v1/favorites/toggle', {
+      target_type: 'job',
+      target_id: Number(route.params.id),
+    })
+    if (res.code !== 200) throw new Error(res.message)
+    favorited.value = !!res.data?.favorited
+  } catch { /* ignore */ } finally { favLoading.value = false }
+}
+
 async function addTrack() {
   if (tracking.value) return
   tracking.value = true
@@ -176,11 +204,17 @@ async function addTrack() {
   }
 }
 
-onMounted(() => { fetchJob(); fetchResumes(); checkTracked() })
+onMounted(() => { fetchJob(); fetchResumes(); checkTracked(); checkFavorited() })
 </script>
 
 <style scoped>
 .job-salary { color: var(--accent-vermilion); font-size: 22px; font-weight: 600; white-space: nowrap; }
+.fav-btn {
+  background: none; border: 1px solid var(--border-light); border-radius: 8px;
+  width: 36px; height: 36px; font-size: 20px; line-height: 1; cursor: pointer; color: var(--text-tertiary);
+}
+.fav-btn.on { color: var(--accent-vermilion); border-color: var(--accent-vermilion); }
+.fav-btn:disabled { opacity: 0.5; cursor: default; }
 .match-result { display: flex; gap: 24px; align-items: center; margin-top: 18px; }
 .match-ring { position: relative; flex: 0 0 92px; width: 92px; height: 92px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .match-ring::before { content: ''; position: absolute; width: 70px; height: 70px; border-radius: 50%; background: var(--bg-card, #fff); }

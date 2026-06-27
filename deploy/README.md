@@ -39,6 +39,16 @@ bash deploy/push.sh
 
 > 服务器访问 GitHub 不稳定，因此采用 rsync 直推，而非在服务器 `git pull`。
 
+### GitHub Actions（CI / 可选自动部署）
+
+- **CI**（`.github/workflows/ci.yml`）：push / PR 到 `main` 时自动跑后端联调脚本 + 双端前端构建。
+- **Deploy**（`.github/workflows/deploy.yml`）：在 Actions 页手动触发，需配置 Secrets：
+  - `DEPLOY_HOST`：如 `43.138.240.228`
+  - `DEPLOY_USER`：如 `root`（可省略，默认 root）
+  - `DEPLOY_PASSWORD`：SSH 密码
+
+本地仍可用 `bash deploy/push.sh` 直推，与 CI 部署互不冲突。
+
 ## 仅在服务器上更新
 
 ```bash

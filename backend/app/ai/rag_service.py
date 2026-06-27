@@ -137,6 +137,7 @@ async def answer(db: AsyncSession, question: str, top_k: int = 4) -> dict:
     reply = await llm_service.chat(
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
+        source="rag",
     )
     sources = [
         {"doc_title": c["doc_title"], "source": c["source"], "source_url": c["source_url"], "score": c["score"]}

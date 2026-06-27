@@ -23,6 +23,7 @@ const routes = [
       { path: 'cleaning', name: 'Cleaning', component: () => import('../views/cleaning/index.vue') },
       { path: 'warehouse', name: 'Warehouse', component: () => import('../views/warehouse/index.vue') },
       { path: 'knowledge', name: 'Knowledge', component: () => import('../views/knowledge/index.vue') },
+      { path: 'llm-usage', name: 'LlmUsage', component: () => import('../views/llmUsage/index.vue') },
     ]
   }
 ]

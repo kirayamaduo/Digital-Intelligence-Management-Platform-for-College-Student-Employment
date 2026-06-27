@@ -32,10 +32,21 @@
         <div class="row" v-if="u.skills?.length">
           <span v-for="s in u.skills.slice(0,4)" :key="s" class="tag">{{ s }}</span>
         </div>
-        <div class="row" style="justify-content:flex-end;">
-          <button class="btn btn-sm btn-primary" @click="startDirect(u)" :disabled="dmLoading === u.id">
-            {{ dmLoading === u.id ? '创建中…' : '发起单聊' }}
-          </button>
+        <div class="row" style="justify-content:flex-end;gap:8px;">
+          <button
+            v-if="u.relation === 'friend'"
+            class="btn btn-sm btn-primary"
+            @click="startDirect(u)"
+            :disabled="dmLoading === u.id"
+          >{{ dmLoading === u.id ? '打开中…' : '发消息' }}</button>
+          <button
+            v-else-if="u.relation === 'none' || u.relation === 'rejected'"
+            class="btn btn-sm btn-primary"
+            @click="applyFriend(u)"
+            :disabled="applyLoading === u.id"
+          >{{ applyLoading === u.id ? '申请中…' : '加好友' }}</button>
+          <span v-else-if="u.relation === 'pending_sent'" class="tag tag-warning">已申请</span>
+          <span v-else-if="u.relation === 'pending_received'" class="tag tag-info">待你处理</span>
         </div>
       </div>
     </div>
@@ -80,6 +91,7 @@ const loading = ref(false)
 const users = ref<any[]>([])
 const loadingUsers = ref(false)
 const dmLoading = ref<number | null>(null)
+const applyLoading = ref<number | null>(null)
 
 const profileText = computed(() => {
   const u: any = authStore.user || {}
@@ -110,9 +122,19 @@ async function startDirect(u: any) {
     if (res.code !== 200) throw new Error(res.message)
     router.push({ path: '/chat', query: { dm: String(res.data.id) } })
   } catch {
-    // ignore，错误交由全局拦截
+    // ignore
   } finally {
     dmLoading.value = null
+  }
+}
+
+async function applyFriend(u: any) {
+  applyLoading.value = u.id
+  try {
+    const res: any = await api.post('/api/v1/friends/request', { user_id: u.id })
+    if (res.code === 200) u.relation = 'pending_sent'
+  } catch { /* ignore */ } finally {
+    applyLoading.value = null
   }
 }
 

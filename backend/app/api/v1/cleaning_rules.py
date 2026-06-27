@@ -169,6 +169,7 @@ async def ai_cleaning_assistant(
                       {"role": "user", "content": prompt}],
             provider="deepseek",
             temperature=0.3,
+            source="cleaning",
         )
         return {"code": 200, "data": {"analysis": reply}}
     
@@ -194,6 +195,7 @@ async def ai_cleaning_assistant(
                       {"role": "user", "content": prompt}],
             provider="deepseek",
             temperature=0.3,
+            source="cleaning",
         )
         return {"code": 200, "data": {"suggestions": reply}}
     
@@ -247,6 +249,7 @@ async def ai_cleaning_assistant(
                   {"role": "user", "content": prompt}],
         provider="deepseek",
         temperature=0.3,
+        source="cleaning",
     )
     return {"code": 200, "data": {"reply": reply}}
 

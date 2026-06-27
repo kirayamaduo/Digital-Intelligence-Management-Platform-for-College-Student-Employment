@@ -97,6 +97,7 @@ async def _llm_risk(url: str, reason: str) -> Optional[str]:
             messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
             provider=None,
             temperature=0,
+            source="crawl",
         )
         text = (reply or "").lower()
         for level in ("high", "medium", "low", "normal"):

@@ -146,6 +146,7 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
       { path: '/policy', label: '政策问答', icon: ic('<path d="M5 4.5h9a2 2 0 0 1 2 2v13l-5.5-2.5L5 19.5z"/><path d="M10.5 9.2a1.6 1.6 0 1 1 2 1.5c-.7.3-1 .7-1 1.4M11.5 14.2h.01"/>') },
       // 模拟面试：麦克风
       { path: '/interview', label: '模拟面试', icon: ic('<rect x="9.5" y="3.5" width="5" height="10" rx="2.5"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3.5"/>') },
+      { path: '/assessment', label: '职业测评', icon: ic('<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2.5"/><path d="M8 3.5h8"/>') },
       { path: '/applications', label: '我的投递', icon: ic('<rect x="5" y="4" width="14" height="16" rx="1"/><path d="M9 9h6M9 13h4"/><path d="M8 4V2.5h8V4"/>') },
     ],
   },
@@ -171,6 +172,7 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
     items: [
       // 个人画像：用户
       { path: '/profile', label: '个人画像', icon: ic('<circle cx="12" cy="8" r="3.4"/><path d="M5.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/>') },
+      { path: '/favorites', label: '我的收藏', icon: ic('<path d="M12 20.5l-1.1-1C6.5 15.2 3.5 12.4 3.5 8.9 3.5 6.3 5.5 4.2 8 4.2c1.4 0 2.7.7 3.5 1.7.8-1 2.1-1.7 3.5-1.7 2.5 0 4.5 2.1 4.5 4.7 0 3.5-3 6.3-7.5 10.6z"/>') },
     ],
   },
 ]
@@ -183,12 +185,14 @@ const titleMap: Record<string, [string, string]> = {
   '/query': ['就业数据问答', '自然语言 → 受控查询 → 图表与解释'],
   '/policy': ['政策问答', 'RAG 检索增强 · 基于政策资讯库回答并标注来源'],
   '/interview': ['模拟面试', '多面试官协作 · 逐轮提问 + 多维度评分报告'],
+  '/assessment': ['职业测评', '兴趣价值观问卷 · 职业规划师 AI 解读 · 方向推荐'],
   '/applications': ['我的投递', '岗位投递进度追踪 · 待投递 → Offer'],
   '/agents': ['数字员工', '由模型与受控技能组成的业务型助手'],
   '/chat': ['讨论交流', '群聊 · 群内 @数字员工 · 内容自动审核'],
   '/recommend': ['智能推荐', '基于画像相似度的讨论组撮合'],
   '/friends': ['好友', '搜索同学 · 好友申请 · 通讯录'],
   '/profile': ['个人画像', '画像是推荐、问数与社交撮合的基础'],
+  '/favorites': ['我的收藏', '收藏岗位与政策资讯 · 稍后查阅'],
 }
 
 const pageTitle = computed(() => titleMap[route.path]?.[0] || '数智管理用户中心')
