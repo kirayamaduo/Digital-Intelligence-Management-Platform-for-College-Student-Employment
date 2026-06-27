@@ -79,20 +79,47 @@
         <router-view />
       </div>
     </main>
+
+    <OnboardingWizard v-if="showOnboarding" @done="finishOnboarding" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
+import OnboardingWizard from '../components/OnboardingWizard.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
 const currentDate = ref('')
+const showOnboarding = ref(false)
+
+function onboardingKey(uid: number) {
+  return `onboarding_done_${uid}`
+}
+
+function checkOnboarding() {
+  const u = authStore.user
+  if (!u?.id) return
+  if (sessionStorage.getItem('force_onboarding')) {
+    sessionStorage.removeItem('force_onboarding')
+    showOnboarding.value = true
+    return
+  }
+  showOnboarding.value = !localStorage.getItem(onboardingKey(u.id))
+}
+
+function finishOnboarding() {
+  const uid = authStore.user?.id
+  if (uid) localStorage.setItem(onboardingKey(uid), '1')
+  showOnboarding.value = false
+}
+
+watch(() => authStore.user?.id, () => checkOnboarding(), { immediate: true })
 
 const bellIcon = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>`
 

@@ -61,6 +61,7 @@
           </div>
         </div>
         <hr class="divider" />
+        <button type="button" class="btn btn-text btn-sm" style="margin-bottom:12px;" @click="replayOnboarding">重新查看新手指引</button>
         <div class="row"><span class="muted" style="width:88px;">画像完整度</span>
           <div style="flex:1;height:6px;background:var(--bg-tertiary);">
             <div :style="{ width: completeness + '%', height: '100%', background: 'var(--accent-sage)' }"></div>
@@ -74,11 +75,13 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { authApi } from '../../api/auth'
 import { useAuthStore } from '../../stores/auth'
 
 const authStore = useAuthStore()
+const router = useRouter()
 const { user } = storeToRefs(authStore)
 
 const loading = ref(false)
@@ -117,6 +120,13 @@ async function save() {
   } finally {
     loading.value = false
   }
+}
+
+function replayOnboarding() {
+  const id = user.value?.id
+  if (id) localStorage.removeItem(`onboarding_done_${id}`)
+  sessionStorage.setItem('force_onboarding', '1')
+  router.push('/home')
 }
 
 onMounted(async () => {
