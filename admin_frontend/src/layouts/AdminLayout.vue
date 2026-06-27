@@ -3,20 +3,29 @@
     <!-- 侧边栏 -->
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <div class="sidebar-brand">
-        <h2 class="brand-title">数智管理</h2>
-        <p class="brand-subtitle">职业发展平台</p>
+        <h2 class="brand-title">数智职导</h2>
+        <p class="brand-subtitle">数据 · AI 中台</p>
       </div>
       <nav class="sidebar-nav">
-        <router-link
-          v-for="item in menuItems"
-          :key="item.path"
-          :to="item.path"
-          class="nav-item"
-          :class="{ active: currentPath === item.path }"
-        >
-          <span class="nav-icon" v-html="item.icon"></span>
-          <span class="nav-label">{{ item.label }}</span>
-        </router-link>
+        <div v-for="group in menuGroups" :key="group.title" class="nav-group">
+          <div class="nav-group-title">{{ group.title }}</div>
+          <template v-for="item in group.items" :key="item.path || item.label">
+            <router-link
+              v-if="!item.disabled"
+              :to="item.path"
+              class="nav-item"
+              :class="{ active: currentPath === item.path }"
+            >
+              <span class="nav-icon" v-html="item.icon"></span>
+              <span class="nav-label">{{ item.label }}</span>
+            </router-link>
+            <span v-else class="nav-item nav-item-disabled">
+              <span class="nav-icon" v-html="item.icon"></span>
+              <span class="nav-label">{{ item.label }}</span>
+              <span class="nav-badge">规划中</span>
+            </span>
+          </template>
+        </div>
       </nav>
       <div class="sidebar-footer">
         <div class="user-info">
@@ -57,23 +66,42 @@ const currentDate = ref('')
 const ic = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
 
-const menuItems = [
-  // 数智概览：仪表盘网格
-  { path: '/dashboard', label: '数智概览', icon: ic('<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>') },
-  // 用户管理：多人
-  { path: '/users', label: '用户管理', icon: ic('<circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 5.6a3 3 0 0 1 0 5.8"/><path d="M17.5 14.2c2 .5 3.5 2 3.5 4.3"/>') },
-  // 数据采集：下载入箱
-  { path: '/datacollection', label: '数据采集', icon: ic('<path d="M12 3.5v9M8.5 9L12 12.5 15.5 9"/><path d="M4 15.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.5"/>') },
-  // 数字员工：机器人
-  { path: '/agents', label: '数字员工', icon: ic('<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4.5M12 4.5h-2.2"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M3.5 12.5v2M20.5 12.5v2"/>') },
-  // 内容审核：盾牌对勾
-  { path: '/review', label: '内容审核', icon: ic('<path d="M12 3.2l7 2.8v5c0 4.4-3 7.4-7 8.8-4-1.4-7-4.4-7-8.8V6z"/><path d="M9 11.8l2 2 4-4"/>') },
-  // 讨论群组：双气泡
-  { path: '/chat', label: '讨论群组', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
-  // 数据清洗：漏斗
-  { path: '/cleaning', label: '数据清洗', icon: ic('<path d="M4 5h16l-6.2 7.2V19l-3.6 1.8v-8.6z"/>') },
-  // 系统设置：齿轮
-  { path: '/settings', label: '系统设置', icon: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M18.9 5.1l-2.1 2.1M7.2 16.8l-2.1 2.1"/>') },
+const menuGroups = [
+  {
+    title: '数据域',
+    items: [
+      // 数智概览：仪表盘网格
+      { path: '/dashboard', label: '数智概览', icon: ic('<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>') },
+      // 用户管理：多人
+      { path: '/users', label: '用户管理', icon: ic('<circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 5.6a3 3 0 0 1 0 5.8"/><path d="M17.5 14.2c2 .5 3.5 2 3.5 4.3"/>') },
+      // 数据采集：下载入箱
+      { path: '/datacollection', label: '数据采集', icon: ic('<path d="M12 3.5v9M8.5 9L12 12.5 15.5 9"/><path d="M4 15.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.5"/>') },
+      // 数据清洗：漏斗
+      { path: '/cleaning', label: '数据清洗', icon: ic('<path d="M4 5h16l-6.2 7.2V19l-3.6 1.8v-8.6z"/>') },
+      // 数据仓库：堆叠
+      { path: '/warehouse', label: '数据仓库', icon: ic('<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/>') },
+    ],
+  },
+  {
+    title: 'AI 域',
+    items: [
+      // 数字员工：机器人
+      { path: '/agents', label: '数字员工', icon: ic('<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4.5M12 4.5h-2.2"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M3.5 12.5v2M20.5 12.5v2"/>') },
+      // 系统设置：齿轮（含模型/技能配置）
+      { path: '/settings', label: '模型与设置', icon: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M18.9 5.1l-2.1 2.1M7.2 16.8l-2.1 2.1"/>') },
+      // 知识库管理：书本
+      { path: '/knowledge', label: '知识库管理', icon: ic('<path d="M5 4.5h9a2 2 0 0 1 2 2v13l-5.5-2.5L5 19z"/><path d="M16 6.5h3v13l-3-1.4"/>') },
+    ],
+  },
+  {
+    title: '治理域',
+    items: [
+      // 内容审核：盾牌对勾
+      { path: '/review', label: '内容审核', icon: ic('<path d="M12 3.2l7 2.8v5c0 4.4-3 7.4-7 8.8-4-1.4-7-4.4-7-8.8V6z"/><path d="M9 11.8l2 2 4-4"/>') },
+      // 讨论群组：双气泡
+      { path: '/chat', label: '讨论群组', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
+    ],
+  },
 ]
 
 const currentPath = computed(() => route.path)
@@ -86,8 +114,10 @@ const pageTitle = computed(() => {
     '/agents': '数字员工管理',
     '/review': '内容审核',
     '/chat': '就业讨论群',
-    '/settings': '系统设置',
+    '/settings': '模型与设置',
     '/cleaning': '数据清洗',
+    '/warehouse': '数据仓库',
+    '/knowledge': '知识库管理',
   }
   return map[route.path] || '数智管理平台'
 })
@@ -156,14 +186,24 @@ onMounted(() => {
 
 .sidebar-nav {
   flex: 1;
-  padding: 16px 12px;
+  padding: 12px 12px;
+  overflow-y: auto;
+}
+
+.nav-group { margin-bottom: 12px; }
+.nav-group-title {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  letter-spacing: 0.2em;
+  padding: 8px 16px 4px;
+  font-weight: 600;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
+  padding: 10px 16px;
   color: var(--text-secondary);
   text-decoration: none;
   border: none;
@@ -179,8 +219,20 @@ onMounted(() => {
 }
 
 .nav-item.active {
-  color: var(--accent-vermilion);
-  border-bottom-color: var(--accent-vermilion);
+  color: var(--accent-indigo);
+  border-bottom-color: var(--accent-indigo);
+}
+
+.nav-item-disabled { color: var(--text-tertiary); cursor: default; opacity: 0.6; }
+.nav-item-disabled:hover { background: transparent; color: var(--text-tertiary); }
+.nav-badge {
+  margin-left: auto;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+  border: 1px solid var(--border-light);
+  border-radius: 2px;
+  padding: 1px 5px;
 }
 
 .nav-icon {

@@ -16,10 +16,30 @@
       </div>
 
       <div class="toolbar">
-        <div class="row" style="flex-wrap:nowrap;">
-          <input v-model="keyword" class="form-input" style="width:240px;" placeholder="搜索关键词…" @keyup.enter="reload" />
-          <input v-if="cat === 'job'" v-model="city" class="form-input" style="width:130px;" placeholder="城市" @keyup.enter="reload" />
-          <button class="btn btn-sm" @click="reload">搜索</button>
+        <div class="row" style="flex-wrap:wrap;gap:8px;">
+          <input v-model="keyword" class="form-input" style="width:200px;" placeholder="搜索关键词…" @keyup.enter="firstPage" />
+          <template v-if="cat === 'job'">
+            <select v-model="city" class="form-input" style="width:120px;" @change="firstPage">
+              <option value="">全部城市</option>
+              <option v-for="c in filters.cities" :key="c" :value="c">{{ c }}</option>
+            </select>
+            <select v-model="category" class="form-input" style="width:120px;" @change="firstPage">
+              <option value="">全部类别</option>
+              <option v-for="c in filters.categories" :key="c" :value="c">{{ c }}</option>
+            </select>
+            <select v-model="salaryMin" class="form-input" style="width:130px;" @change="firstPage">
+              <option :value="''">薪资不限</option>
+              <option :value="10">10K 以上</option>
+              <option :value="20">20K 以上</option>
+              <option :value="30">30K 以上</option>
+              <option :value="40">40K 以上</option>
+            </select>
+            <select v-model="sort" class="form-input" style="width:120px;" @change="firstPage">
+              <option value="latest">最新发布</option>
+              <option value="salary_desc">薪资优先</option>
+            </select>
+          </template>
+          <button class="btn btn-sm" @click="firstPage">搜索</button>
         </div>
         <span class="toolbar-hint" v-if="profileHint">已结合你的画像「{{ profileHint }}」</span>
       </div>
@@ -57,10 +77,12 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
 
 const authStore = useAuthStore()
+const router = useRouter()
 
 const overview = ref<any>({})
 const cat = ref<'job' | 'article'>('job')
@@ -70,6 +92,10 @@ const page = ref(1)
 const pageSize = 10
 const keyword = ref('')
 const city = ref('')
+const category = ref('')
+const salaryMin = ref<number | ''>('')
+const sort = ref('latest')
+const filters = ref<{ cities: string[]; categories: string[] }>({ cities: [], categories: [] })
 const loading = ref(false)
 
 const profileHint = computed(() => {
@@ -91,7 +117,11 @@ function salaryOf(it: any) {
   return ''
 }
 function openSource(it: any) {
-  if (it.source_url) window.open(it.source_url, '_blank')
+  if (cat.value === 'job') {
+    router.push(`/jobs/${it.id}`)
+  } else if (it.source_url) {
+    window.open(it.source_url, '_blank')
+  }
 }
 
 async function reload() {
@@ -100,7 +130,12 @@ async function reload() {
     const path = cat.value === 'job' ? '/api/v1/portal/jobs' : '/api/v1/portal/articles'
     const params: any = { page: page.value, page_size: pageSize }
     if (keyword.value) params.keyword = keyword.value
-    if (cat.value === 'job' && city.value) params.city = city.value
+    if (cat.value === 'job') {
+      if (city.value) params.city = city.value
+      if (category.value) params.category = category.value
+      if (salaryMin.value !== '') params.salary_min = salaryMin.value
+      params.sort = sort.value
+    }
     const res: any = await api.get(path, { params })
     items.value = res.data?.items || []
     total.value = res.data?.total || 0
@@ -112,12 +147,27 @@ async function reload() {
   }
 }
 
+function firstPage() {
+  page.value = 1
+  reload()
+}
+
 function switchCat(c: 'job' | 'article') {
   cat.value = c
   page.value = 1
   keyword.value = ''
   city.value = ''
+  category.value = ''
+  salaryMin.value = ''
+  sort.value = 'latest'
   reload()
+}
+
+async function fetchFilters() {
+  try {
+    const res: any = await api.get('/api/v1/portal/job-filters')
+    filters.value = { cities: res.data?.cities || [], categories: res.data?.categories || [] }
+  } catch { /* ignore */ }
 }
 function changePage(delta: number) {
   page.value += delta
@@ -133,6 +183,7 @@ async function fetchOverview() {
 
 onMounted(() => {
   fetchOverview()
+  fetchFilters()
   reload()
 })
 </script>

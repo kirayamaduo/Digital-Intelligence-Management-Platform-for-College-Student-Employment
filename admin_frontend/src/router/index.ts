@@ -21,6 +21,8 @@ const routes = [
       { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
       { path: 'settings', name: 'Settings', component: () => import('../views/settings/index.vue') },
       { path: 'cleaning', name: 'Cleaning', component: () => import('../views/cleaning/index.vue') },
+      { path: 'warehouse', name: 'Warehouse', component: () => import('../views/warehouse/index.vue') },
+      { path: 'knowledge', name: 'Knowledge', component: () => import('../views/knowledge/index.vue') },
     ]
   }
 ]

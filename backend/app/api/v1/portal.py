@@ -58,16 +58,42 @@ async def portal_overview(
     )
 
 
+@router.get("/job-filters", response_model=ApiResponse)
+async def portal_job_filters(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """岗位筛选项：可选城市、类别（取自真实在库数据）。"""
+    cities = [
+        r[0] for r in (
+            await db.execute(
+                select(DwdJobPost.city).where(DwdJobPost.city != "").distinct().order_by(DwdJobPost.city)
+            )
+        ).all() if r[0]
+    ]
+    categories = [
+        r[0] for r in (
+            await db.execute(
+                select(DwdJobPost.category).where(DwdJobPost.category != "").distinct().order_by(DwdJobPost.category)
+            )
+        ).all() if r[0]
+    ]
+    return ApiResponse(data={"cities": cities, "categories": categories})
+
+
 @router.get("/jobs", response_model=ApiResponse)
 async def portal_jobs(
     keyword: str = Query(None),
     city: str = Query(None),
+    category: str = Query(None),
+    salary_min: float = Query(None, description="最低月薪（K），筛选薪资上限≥该值的岗位"),
+    sort: str = Query("latest", description="latest / salary_desc"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """浏览岗位明细（DWD 层）。"""
+    """浏览岗位明细（DWD 层），支持关键词/城市/类别/薪资筛选与排序。"""
     stmt = select(DwdJobPost)
     if keyword:
         stmt = stmt.where(
@@ -79,12 +105,19 @@ async def portal_jobs(
         )
     if city:
         stmt = stmt.where(DwdJobPost.city == city)
+    if category:
+        stmt = stmt.where(DwdJobPost.category == category)
+    if salary_min is not None:
+        stmt = stmt.where(DwdJobPost.salary_max >= salary_min)
+
+    if sort == "salary_desc":
+        stmt = stmt.order_by(DwdJobPost.salary_max.desc().nullslast(), DwdJobPost.created_at.desc())
+    else:
+        stmt = stmt.order_by(DwdJobPost.created_at.desc())
 
     total = await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     offset = (page - 1) * page_size
-    result = await db.execute(
-        stmt.order_by(DwdJobPost.created_at.desc()).offset(offset).limit(page_size)
-    )
+    result = await db.execute(stmt.offset(offset).limit(page_size))
     items = [
         {
             "id": j.id,
@@ -103,6 +136,34 @@ async def portal_jobs(
         for j in result.scalars().all()
     ]
     return ApiResponse(data={"total": total, "items": items})
+
+
+@router.get("/jobs/{job_id}", response_model=ApiResponse)
+async def portal_job_detail(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """岗位详情（站内）。"""
+    j = await db.get(DwdJobPost, job_id)
+    if not j:
+        return ApiResponse(code=404, message="岗位不存在")
+    return ApiResponse(data={
+        "id": j.id,
+        "title": j.title,
+        "company": j.company,
+        "city": j.city,
+        "district": j.district,
+        "category": j.category,
+        "salary_min": j.salary_min,
+        "salary_max": j.salary_max,
+        "education": j.education,
+        "experience": j.experience,
+        "description": j.description,
+        "source": j.source,
+        "source_url": j.source_url,
+        "publish_date": j.publish_date.isoformat() if j.publish_date else None,
+    })
 
 
 @router.get("/articles", response_model=ApiResponse)

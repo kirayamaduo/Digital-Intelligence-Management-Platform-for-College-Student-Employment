@@ -76,6 +76,43 @@ async def query_career_data(query_text: str) -> dict:
 
 
 @registry.register(
+    name="search_knowledge_base",
+    description=(
+        "检索就业政策知识库（RAG）。当用户询问考研、考公、落户、补贴、"
+        "基层项目、灵活就业、防诈骗等政策问题时调用，返回最相关的政策资料片段，"
+        "请基于返回的资料作答，不要编造。"
+    ),
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "用户的政策类问题"},
+        },
+        "required": ["query"],
+    },
+)
+async def search_knowledge_base(query: str) -> dict:
+    """知识库检索技能 — 供数字员工调用做检索增强。"""
+    from ..db.database import async_session_factory
+    from ..ai import rag_service
+
+    try:
+        async with async_session_factory() as db:
+            chunks = await rag_service.retrieve(db, query, top_k=4)
+        if not chunks:
+            return {"result": "empty", "summary": "知识库未检索到相关政策资料。", "passages": []}
+        return {
+            "result": "success",
+            "summary": f"检索到 {len(chunks)} 条相关政策资料。",
+            "passages": [
+                {"title": c["doc_title"], "source": c["source"], "content": c["content"], "score": c["score"]}
+                for c in chunks
+            ],
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"result": "error", "summary": f"知识库检索失败: {e}", "passages": []}
+
+
+@registry.register(
     name="analyze_message_safety",
     description="分析聊天消息的安全性，检测是否包含违规内容。返回风险等级和类别。",
     parameters_schema={

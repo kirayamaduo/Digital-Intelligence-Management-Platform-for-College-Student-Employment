@@ -2,8 +2,9 @@
   <div class="login-page">
     <div class="login-container">
       <div class="login-brand">
-        <h1 class="brand-title">数智管理</h1>
-        <p class="brand-subtitle">大学生职业发展数据平台</p>
+        <span class="brand-tag">管理后台</span>
+        <h1 class="brand-title">数智职导</h1>
+        <p class="brand-subtitle">数据 · AI 中台 · 运营管理</p>
       </div>
       
       <form class="login-form" @submit.prevent="handleLogin">
@@ -35,8 +36,7 @@
         </button>
         
         <div class="login-footer">
-          <span class="footer-text">初次使用？</span>
-          <router-link to="/register" class="footer-link">注册账号</router-link>
+          <span class="footer-text">管理员账号由超级管理员统一分配</span>
         </div>
       </form>
     </div>
@@ -95,6 +95,17 @@ async function handleLogin() {
   margin-bottom: 48px;
 }
 
+.brand-tag {
+  display: inline-block;
+  font-size: 12px;
+  letter-spacing: 0.3em;
+  color: var(--accent-indigo);
+  border: 1px solid var(--accent-indigo);
+  border-radius: 2px;
+  padding: 3px 12px;
+  margin-bottom: 16px;
+}
+
 .brand-title {
   font-size: 32px;
   font-weight: 600;
@@ -121,7 +132,11 @@ async function handleLogin() {
   padding: 12px;
   font-size: 16px;
   letter-spacing: 0.15em;
+  background: var(--accent-indigo);
+  border-color: var(--accent-indigo);
+  color: #fff;
 }
+.login-btn:hover { opacity: 0.92; }
 
 .error-msg {
   color: var(--danger);

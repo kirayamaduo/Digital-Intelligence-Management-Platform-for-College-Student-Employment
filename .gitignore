@@ -41,3 +41,13 @@ Thumbs.db
 screenshot*.png
 uploads/
 media/
+login_resp.json
+
+# ---- Shell 脚本默认忽略，例外保留团队脚本 ----
+*.sh
+!start.sh
+!setup_api_key.sh
+!deploy/*.sh
+
+# temp test dbs
+backend/_*.db

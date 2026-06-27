@@ -15,6 +15,10 @@ const routes = [
     children: [
       { path: 'home', name: 'Home', component: () => import('../views/home/index.vue') },
       { path: 'query', name: 'Query', component: () => import('../views/query/index.vue') },
+      { path: 'policy', name: 'Policy', component: () => import('../views/policy/index.vue') },
+      { path: 'interview', name: 'Interview', component: () => import('../views/interview/index.vue') },
+      { path: 'resume', name: 'Resume', component: () => import('../views/resume/index.vue') },
+      { path: 'jobs/:id', name: 'JobDetail', component: () => import('../views/jobDetail/index.vue') },
       { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
       { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
       { path: 'recommend', name: 'Recommend', component: () => import('../views/recommend/index.vue') },

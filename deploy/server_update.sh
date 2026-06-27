@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# server_update.sh — 在【服务器】上运行的部署/更新脚本（幂等）
+# 用法：cd ~/career-platform && bash deploy/server_update.sh
+#
+# 首次运行会自动：加 swap、建 venv、装依赖、初始化数据库、写 systemd、写 nginx。
+# 之后每次运行只做：更新依赖、重建前端、重启后端、reload nginx。
+set -euo pipefail
+
+# ===== 可配置 =====
+APP_DIR="$HOME/career-platform"
+BACKEND_PORT=9100      # 后端内部端口（仅本机）
+PUBLIC_PORT=9178       # nginx 对外端口（需在云安全组放行）
+PIP_MIRROR="https://pypi.tuna.tsinghua.edu.cn/simple"
+SERVICE=career-platform
+
+cd "$APP_DIR"
+echo "============================================"
+echo " 部署目录: $APP_DIR"
+echo "============================================"
+
+# ---------- 0. swap（仅首次）----------
+if ! swapon --show | grep -q swapfile && [ ! -f /swapfile ]; then
+  echo "==> 添加 2G swap"
+  sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+  sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
+# ---------- 1. 后端 ----------
+echo "==> 后端依赖"
+cd "$APP_DIR/backend"
+[ -d venv ] || python3 -m venv venv
+. venv/bin/activate
+python -m pip install --upgrade pip -q
+pip install -i "$PIP_MIRROR" -r requirements.txt -q
+
+# .env：缺失则生成（默认 SQLite，随机 SECRET_KEY）
+if [ ! -f .env ]; then
+  echo "==> 生成 backend/.env (SQLite + 随机密钥)"
+  cat > .env <<EOF
+DATABASE_URL=sqlite+aiosqlite:///./career_platform.db
+SECRET_KEY=$(openssl rand -hex 32)
+DEBUG=false
+EOF
+fi
+
+# 数据库：不存在才初始化（避免覆盖线上数据）
+if [ ! -f career_platform.db ]; then
+  echo "==> 初始化数据库 (seed.py)"
+  export DATABASE_URL="sqlite+aiosqlite:///./career_platform.db"
+  python seed.py || true
+fi
+deactivate
+
+# ---------- 2. 前端构建 ----------
+echo "==> 构建用户端"
+cd "$APP_DIR/user_frontend"
+npm install --no-audit --no-fund --silent
+npx vite build
+
+echo "==> 构建管理端 (base=/admin/)"
+cd "$APP_DIR/admin_frontend"
+npm install --no-audit --no-fund --silent
+npx vite build --base=/admin/
+
+# ---------- 3. systemd（仅首次）----------
+if [ ! -f /etc/systemd/system/${SERVICE}.service ]; then
+  echo "==> 创建 systemd 服务"
+  sudo tee /etc/systemd/system/${SERVICE}.service >/dev/null <<EOF
+[Unit]
+Description=Career Platform Backend (FastAPI)
+After=network.target
+
+[Service]
+Type=simple
+User=$USER
+WorkingDirectory=$APP_DIR/backend
+EnvironmentFile=$APP_DIR/backend/.env
+ExecStart=$APP_DIR/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port ${BACKEND_PORT} --workers 1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable ${SERVICE}
+fi
+
+# ---------- 4. nginx（仅首次）----------
+if [ ! -f /etc/nginx/sites-available/career-platform ]; then
+  echo "==> 创建 nginx 站点 (端口 ${PUBLIC_PORT})"
+  sudo tee /etc/nginx/sites-available/career-platform >/dev/null <<EOF
+server {
+    listen ${PUBLIC_PORT};
+    server_name _;
+    client_max_body_size 20m;
+
+    root $APP_DIR/user_frontend/dist;
+    index index.html;
+    location / { try_files \$uri \$uri/ /index.html; }
+
+    location /admin/ {
+        alias $APP_DIR/admin_frontend/dist/;
+        try_files \$uri \$uri/ /admin/index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT};
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 120s;
+    }
+
+    location /ws/ {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_read_timeout 3600s;
+    }
+
+    location /docs { proxy_pass http://127.0.0.1:${BACKEND_PORT}/docs; proxy_set_header Host \$host; }
+    location /openapi.json { proxy_pass http://127.0.0.1:${BACKEND_PORT}/openapi.json; }
+}
+EOF
+  sudo ln -sf /etc/nginx/sites-available/career-platform /etc/nginx/sites-enabled/career-platform
+  chmod o+x "$HOME"
+fi
+
+# ---------- 5. 重启 ----------
+echo "==> 重启后端 + reload nginx"
+sudo systemctl restart ${SERVICE}
+sudo nginx -t && sudo systemctl reload nginx
+
+sleep 3
+echo "==> 健康检查"
+curl -s -o /dev/null -w "后端 HTTP %{http_code}\n" "http://127.0.0.1:${BACKEND_PORT}/" || true
+curl -s -o /dev/null -w "公网入口 HTTP %{http_code}\n" "http://127.0.0.1:${PUBLIC_PORT}/" || true
+echo "============================================"
+echo " 完成 ✅  访问 http://<公网IP>:${PUBLIC_PORT}/   管理端 /admin/"
+echo "============================================"

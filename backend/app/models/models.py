@@ -326,6 +326,81 @@ class CrawlRequest(Base):
     reviewed_at = Column(DateTime, nullable=True)
 
 
+class Resume(Base):
+    """用户简历（结构化，支持多份 + 简历顾问 AI 评分）"""
+    __tablename__ = "resumes"
+    __table_args__ = (
+        Index("idx_resume_user", "user_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    title = Column(String(100), default="我的简历")
+
+    # 简历头部
+    real_name = Column(String(50), default="")
+    phone = Column(String(30), default="")
+    email = Column(String(100), default="")
+    intended_position = Column(String(100), default="")
+    intended_city = Column(String(50), default="")
+
+    # 正文分段（自由文本，便于编辑与 AI 解析）
+    education = Column(Text, default="")
+    experience = Column(Text, default="")
+    projects = Column(Text, default="")
+    skill_text = Column(Text, default="")
+    self_evaluation = Column(Text, default="")
+
+    # 简历顾问 AI 结果（最近一次）
+    ai_score = Column(Integer, nullable=True)
+    ai_feedback = Column(Text, default="")
+    ai_target_job = Column(String(200), default="")
+    last_optimized_at = Column(DateTime, nullable=True)
+
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class InterviewSession(Base):
+    """AI 模拟面试会话（多面试官协作）"""
+    __tablename__ = "interview_sessions"
+    __table_args__ = (
+        Index("idx_iv_user", "user_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    target_position = Column(String(120), default="")
+    job_id = Column(Integer, nullable=True)
+    status = Column(String(20), default="ongoing")        # ongoing / finished
+    panel = Column(JSON, default=list)                     # 面试官阵容
+    transcript = Column(JSON, default=list)                # [{role, interviewer, focus, content}]
+    turn_index = Column(Integer, default=0)                # 已完成的问答轮次
+    total_turns = Column(Integer, default=6)
+    report = Column(JSON, nullable=True)                   # 终评报告
+    overall_score = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class KnowledgeChunk(Base):
+    """RAG 知识库切片（来源于政策资讯等文档，切片后向量化检索）"""
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        Index("idx_kb_source", "source_type", "source_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_type = Column(String(30), default="article")   # article / manual
+    source_id = Column(Integer, nullable=True)             # 关联 dwd_career_articles.id
+    doc_title = Column(String(300), default="")
+    source = Column(String(100), default="")
+    source_url = Column(String(500), default="")
+    chunk_index = Column(Integer, default=0)
+    content = Column(Text, default="")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class DataQueryLog(Base):
     """智能问数日志"""
     __tablename__ = "data_query_logs"

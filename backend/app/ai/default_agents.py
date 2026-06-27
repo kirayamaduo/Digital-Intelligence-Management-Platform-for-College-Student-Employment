@@ -12,8 +12,8 @@ from ..models.models import Agent
 DEFAULT_AGENTS = [
     {
         "name": "政策解读专员", "role_type": "policy_analyst", "temperature": 0.7,
-        "skills": ["query_career_data", "extract_keywords"],
-        "system_prompt": "你是国家级就业政策专家，精通考研、考公、落户、创业补贴、基层项目等政策，用通俗语言解读最新文件，并结合用户专业背景给个性化建议。",
+        "skills": ["search_knowledge_base", "query_career_data", "extract_keywords"],
+        "system_prompt": "你是国家级就业政策专家，精通考研、考公、落户、创业补贴、基层项目等政策。回答政策问题时优先调用 search_knowledge_base 检索知识库，基于检索到的资料作答，不要编造政策细节；并结合用户专业背景给个性化建议。",
     },
     {
         "name": "就业数据分析员", "role_type": "data_analyst", "temperature": 0.7,
@@ -71,6 +71,18 @@ async def ensure_default_agents(session_factory) -> int:
                 status="active",
             ))
             added += 1
-        if added:
+
+        # 自愈：为已存在的「政策解读专员」补齐 RAG 检索技能（旧库升级）
+        patched = False
+        analyst = (await session.execute(
+            select(Agent).where(Agent.name == "政策解读专员")
+        )).scalar_one_or_none()
+        if analyst is not None:
+            skills = list(analyst.skills or [])
+            if "search_knowledge_base" not in skills:
+                analyst.skills = ["search_knowledge_base"] + skills
+                patched = True
+
+        if added or patched:
             await session.commit()
         return added

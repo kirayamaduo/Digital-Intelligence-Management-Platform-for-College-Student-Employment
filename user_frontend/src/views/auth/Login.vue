@@ -2,8 +2,8 @@
   <div class="auth-wrap">
     <div class="auth-card">
       <div class="auth-brand">
-        <h1>数 智 管 理</h1>
-        <p>大学生就业数智服务 · 用户中心</p>
+        <h1>数 智 职 导</h1>
+        <p>大学生求职全流程 AI 服务 · 学生端</p>
       </div>
 
       <div class="card">
