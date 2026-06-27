@@ -14,7 +14,7 @@
       <div class="card stat-card">
         <div class="stat-value">{{ stats.total_chunks }}</div>
         <div class="stat-label">知识切片数</div>
-        <div class="stat-desc">用于向量检索</div>
+        <div class="stat-desc">Embedding: {{ stats.embedding_model || 'jieba+hash' }}</div>
       </div>
       <div class="card stat-card" style="display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:10px;">
         <div class="stat-label">索引维护</div>

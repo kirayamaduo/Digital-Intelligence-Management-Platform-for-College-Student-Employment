@@ -12,22 +12,32 @@
         </div>
         <div class="form-group">
           <label class="form-label">默认AI模型（保存后立即生效）</label>
-          <select v-model="settings.api_provider" class="form-input">
-            <option value="deepseek">DeepSeek</option>
-            <option value="kimi">Kimi (Moonshot)</option>
+          <select v-model="settings.api_provider" class="form-input" @change="onProviderChange">
+            <option value="deepseek">DeepSeek（云端）</option>
+            <option value="kimi">Kimi / Moonshot（云端）</option>
+            <option value="ollama">Ollama（本地大模型）</option>
           </select>
-          <div style="font-size:12px;margin-top:6px;display:flex;gap:16px;">
+          <div style="font-size:12px;margin-top:6px;display:flex;gap:16px;flex-wrap:wrap;">
             <span :style="{ color: settings.deepseek_key_set ? 'var(--success)' : 'var(--text-tertiary)' }">
               <span class="status-dot" :class="settings.deepseek_key_set ? '' : 'inactive'"></span>DeepSeek Key {{ settings.deepseek_key_set ? '已配置' : '未配置' }}
             </span>
             <span :style="{ color: settings.kimi_key_set ? 'var(--success)' : 'var(--text-tertiary)' }">
               <span class="status-dot" :class="settings.kimi_key_set ? '' : 'inactive'"></span>Kimi Key {{ settings.kimi_key_set ? '已配置' : '未配置' }}
             </span>
+            <span :style="{ color: ollamaStatus.online ? 'var(--success)' : 'var(--text-tertiary)' }">
+              <span class="status-dot" :class="ollamaStatus.online ? '' : 'inactive'"></span>
+              Ollama {{ ollamaStatus.online ? '在线' : '离线' }}
+            </span>
+          </div>
+          <div v-if="settings.api_provider === 'ollama'" style="font-size:12px;color:var(--text-tertiary);margin-top:8px;line-height:1.6;">
+            本地部署：安装 <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> 后执行
+            <code>ollama pull {{ settings.api_model || settings.ollama_default_model || 'qwen2.5:7b' }}</code>。
+            RAG 向量化可执行 <code>ollama pull nomic-embed-text</code>（在 backend/.env 配置 OLLAMA_EMBEDDING_MODEL）。
           </div>
         </div>
         <div class="form-group">
           <label class="form-label">模型名称（留空=用所选 provider 默认模型）</label>
-          <input v-model="settings.api_model" class="form-input" placeholder="如 deepseek-chat / moonshot-v1-8k" />
+          <input v-model="settings.api_model" class="form-input" :placeholder="modelPlaceholder" />
           <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">
             API Key 仅从环境变量 / backend/.env 读取，不在此填写（运行 setup_api_key 脚本配置）。
           </div>
@@ -169,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import api from '../../api'
 
 const settings = ref<any>({
@@ -179,8 +189,23 @@ const settings = ref<any>({
   scraper_timeout: 30,
   deepseek_key_set: false,
   kimi_key_set: false,
+  ollama_default_model: 'qwen2.5:7b',
+  ollama_embedding_model: 'nomic-embed-text',
 })
+const ollamaStatus = ref<any>({ online: false, models: [] })
 const saved = ref(false)
+
+const modelPlaceholder = computed(() => {
+  if (settings.value.api_provider === 'ollama') return '如 qwen2.5:7b / deepseek-r1:7b'
+  if (settings.value.api_provider === 'kimi') return '如 moonshot-v1-8k'
+  return '如 deepseek-chat'
+})
+
+function onProviderChange() {
+  if (settings.value.api_provider === 'ollama' && !settings.value.api_model) {
+    settings.value.api_model = settings.value.ollama_default_model || 'qwen2.5:7b'
+  }
+}
 
 const allTags = ['target_city', 'target_position', 'major', 'current_stage']
 const tagLabels: Record<string, string> = {
@@ -202,6 +227,15 @@ async function fetchSettings() {
     const res: any = await api.get('/api/v1/admin/settings')
     settings.value = { ...settings.value, ...res.data }
   } catch {}
+}
+
+async function fetchOllamaStatus() {
+  try {
+    const res: any = await api.get('/api/v1/admin/ollama/status')
+    ollamaStatus.value = res.data || { online: false, models: [] }
+  } catch {
+    ollamaStatus.value = { online: false, models: [] }
+  }
 }
 
 async function fetchSkills() {
@@ -255,6 +289,7 @@ async function registerSkill() {
 
 onMounted(() => {
   fetchSettings()
+  fetchOllamaStatus()
   fetchSkills()
   fetchLogs()
 })

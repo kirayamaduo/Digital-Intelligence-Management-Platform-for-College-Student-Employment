@@ -89,7 +89,20 @@ async def get_settings(
     data = runtime_settings.all_settings()
     data["deepseek_key_set"] = bool(app_settings.DEEPSEEK_API_KEY)
     data["kimi_key_set"] = bool(app_settings.KIMI_API_KEY)
+    data["ollama_base_url"] = app_settings.OLLAMA_BASE_URL
+    data["ollama_default_model"] = app_settings.OLLAMA_MODEL
+    data["ollama_embedding_model"] = app_settings.OLLAMA_EMBEDDING_MODEL or ""
     return {"code": 200, "data": data}
+
+
+@router.get("/ollama/status")
+async def ollama_status(
+    admin: dict = Depends(require_admin),
+):
+    """检测 Ollama 本地服务是否在线及已安装模型。"""
+    from ...ai.llm_service import llm_service
+    status = await llm_service.check_ollama_status()
+    return {"code": 200, "data": status}
 
 
 @router.put("/settings")

@@ -74,8 +74,9 @@ key_status() {
 echo "backend/.env 当前状态："
 echo "  DeepSeek API Key: $(key_status DEEPSEEK_API_KEY)"
 echo "  Kimi API Key:     $(key_status KIMI_API_KEY)"
+echo "  Ollama 本地模型:  在 backend/.env 配置 OLLAMA_BASE_URL / OLLAMA_MODEL"
 echo
-echo "提示：在「管理端 -> 系统设置」可切换当前使用的模型 (DeepSeek / Kimi)，保存即生效。"
+echo "提示：在「管理端 -> 模型与设置」可切换 DeepSeek / Kimi / Ollama 本地模型。"
 echo
 
 DEEPSEEK_KEY="${1:-}"
@@ -94,6 +95,18 @@ set_env "KIMI_API_KEY" "$KIMI_KEY"
 # 确保 SQLite DATABASE_URL 存在
 if ! grep -q '^DATABASE_URL=' "$ENV_FILE"; then
     printf '\nDATABASE_URL=sqlite+aiosqlite:///./career_platform.db\n' >> "$ENV_FILE"
+fi
+
+# Ollama 本地大模型默认配置（不存在则追加）
+if ! grep -q '^OLLAMA_BASE_URL=' "$ENV_FILE" 2>/dev/null; then
+    cat >> "$ENV_FILE" <<'EOF'
+
+# Ollama 本地大模型（可选，管理端切换 provider=ollama 后生效）
+OLLAMA_BASE_URL=http://localhost:11434/v1
+OLLAMA_MODEL=qwen2.5:7b
+OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+EOF
+    c_ok "  已写入 Ollama 默认配置（可按需修改）"
 fi
 
 echo

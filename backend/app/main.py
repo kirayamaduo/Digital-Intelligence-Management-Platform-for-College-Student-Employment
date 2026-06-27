@@ -181,8 +181,20 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"⚠️ 默认数字员工初始化警告: {e}")
 
+    # 启动数据采集定时调度器（按数据源 frequency 自动采集）
+    try:
+        from .services import scheduler
+        scheduler.start()
+    except Exception as e:
+        print(f"⚠️ 调度器启动警告: {e}")
+
     yield
     # Shutdown
+    try:
+        from .services import scheduler
+        scheduler.shutdown()
+    except Exception:
+        pass
     await close_db()
     print("👋 应用已关闭")
 

@@ -1,7 +1,9 @@
 <template>
   <div class="admin-layout">
+    <!-- 移动端遮罩 -->
+    <div v-if="sidebarOpen" class="sidebar-overlay" @click="sidebarOpen = false"></div>
     <!-- 侧边栏 -->
-    <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
+    <aside class="sidebar" :class="{ collapsed: sidebarCollapsed, open: sidebarOpen }">
       <div class="sidebar-brand">
         <h2 class="brand-title">数智职导</h2>
         <p class="brand-subtitle">数据 · AI 中台</p>
@@ -38,6 +40,13 @@
 
     <!-- 主内容区 -->
     <main class="main-content">
+      <!-- 移动端顶栏 -->
+      <div class="mobile-topbar">
+        <button class="hamburger" @click="sidebarOpen = true" aria-label="打开菜单">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <span class="mobile-brand">数智职导 · 中台</span>
+      </div>
       <div class="content-header">
         <h1 class="page-title">{{ pageTitle }}</h1>
         <div class="header-meta">
@@ -52,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 
@@ -61,12 +70,18 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const sidebarCollapsed = ref(false)
+const sidebarOpen = ref(false)
 const currentDate = ref('')
+
+// 移动端：切换路由后自动收起抽屉
+watch(() => route.path, () => { sidebarOpen.value = false })
+
+type NavItem = { path: string; label: string; icon: string; disabled?: boolean }
 
 const ic = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
 
-const menuGroups = [
+const menuGroups: { title: string; items: NavItem[] }[] = [
   {
     title: '数据域',
     items: [
@@ -80,6 +95,7 @@ const menuGroups = [
       { path: '/cleaning', label: '数据清洗', icon: ic('<path d="M4 5h16l-6.2 7.2V19l-3.6 1.8v-8.6z"/>') },
       // 数据仓库：堆叠
       { path: '/warehouse', label: '数据仓库', icon: ic('<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/>') },
+      { path: '/query-logs', label: '问数日志', icon: ic('<path d="M4 6h16v12H4z"/><path d="M8 10h8M8 14h5"/>') },
     ],
   },
   {
@@ -118,6 +134,7 @@ const pageTitle = computed(() => {
     '/settings': '模型与设置',
     '/cleaning': '数据清洗',
     '/warehouse': '数据仓库',
+    '/query-logs': '智能问数日志',
     '/knowledge': '知识库管理',
     '/llm-usage': 'Token 用量统计',
   }
@@ -295,5 +312,37 @@ onMounted(() => {
 
 .content-body {
   padding: 32px 48px 48px;
+}
+
+/* 移动端顶栏 / 抽屉（桌面默认隐藏） */
+.mobile-topbar { display: none; }
+.sidebar-overlay { display: none; }
+
+@media (max-width: 768px) {
+  .sidebar {
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: 2px 0 16px rgba(0, 0, 0, 0.12);
+    z-index: 110;
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidebar-overlay {
+    display: block; position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.35); z-index: 105;
+  }
+  .main-content { margin-left: 0; }
+  .mobile-topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border-light);
+    position: sticky; top: 0; background: var(--bg-primary); z-index: 80;
+  }
+  .hamburger {
+    display: inline-flex; background: none; border: none; cursor: pointer;
+    color: var(--text-primary); padding: 4px;
+  }
+  .mobile-brand { font-size: 15px; font-weight: 600; letter-spacing: 0.1em; }
+  .content-header { padding: 18px 20px 12px; flex-wrap: wrap; gap: 8px; }
+  .page-title { font-size: 20px; }
+  .content-body { padding: 20px; }
 }
 </style>

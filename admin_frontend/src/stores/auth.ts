@@ -34,7 +34,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     isLoggedIn.value = false
     isAdmin.value = false
-    window.location.href = '/#/login'
+    window.location.href = `${import.meta.env.BASE_URL}login`
   }
 
   function checkAuth() {

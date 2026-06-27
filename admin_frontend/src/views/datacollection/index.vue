@@ -1,5 +1,21 @@
 <template>
   <div class="datacollection-page">
+    <div class="card scheduler-bar">
+      <div class="scheduler-info">
+        <span class="card-title">定时采集调度</span>
+        <span class="scheduler-meta">
+          <span class="status-dot" :class="sched.running && sched.enabled ? '' : 'warning'"></span>
+          {{ sched.running ? (sched.enabled ? `已启用 · 每 ${sched.tick_minutes} 分钟轮询，按数据源频率自动采集` : '调度器在运行，但自动采集已关闭') : '调度器未运行' }}
+        </span>
+      </div>
+      <div class="scheduler-actions">
+        <button class="btn btn-text btn-sm" @click="runNow" :disabled="schedBusy">立即轮询</button>
+        <button class="btn btn-sm" :class="sched.enabled ? 'btn-secondary' : 'btn-primary'" @click="toggleScheduler" :disabled="schedBusy">
+          {{ sched.enabled ? '关闭自动采集' : '开启自动采集' }}
+        </button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header">
         <span class="card-title">配置数据源</span>
@@ -27,6 +43,7 @@
             <option value="hourly">每小时</option>
             <option value="daily">每天</option>
             <option value="weekly">每周</option>
+            <option value="manual">仅手动</option>
           </select>
         </div>
         <button type="submit" class="btn btn-primary">添加</button>
@@ -43,6 +60,7 @@
             <th>频率</th>
             <th>状态</th>
             <th>最后运行</th>
+            <th>下次到期</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -57,13 +75,14 @@
               {{ source.status === 'active' ? '运行中' : '已暂停' }}
             </td>
             <td style="font-size:13px;color:var(--text-tertiary);">{{ formatDate(source.last_run_at) }}</td>
+            <td style="font-size:13px;color:var(--text-tertiary);">{{ source.frequency === 'manual' ? '仅手动' : formatDate(source.next_due_at) }}</td>
             <td>
               <button class="btn btn-text btn-sm" @click="scrapeSource(source.id)">采集</button>
               <button class="btn btn-text btn-sm" @click="deleteSource(source.id)">删除</button>
             </td>
           </tr>
           <tr v-if="sources.length === 0">
-            <td colspan="7" style="text-align:center;color:var(--text-tertiary);padding:48px;">暂无数据源，请添加</td>
+            <td colspan="8" style="text-align:center;color:var(--text-tertiary);padding:48px;">暂无数据源，请添加</td>
           </tr>
         </tbody>
       </table>
@@ -111,7 +130,33 @@ const newSource = reactive({
   frequency: 'daily',
 })
 
-const freqLabels: Record<string, string> = { hourly: '每小时', daily: '每天', weekly: '每周' }
+const freqLabels: Record<string, string> = { hourly: '每小时', daily: '每天', weekly: '每周', manual: '仅手动' }
+
+const sched = ref<{ running: boolean; enabled: boolean; tick_minutes: number }>({ running: false, enabled: false, tick_minutes: 10 })
+const schedBusy = ref(false)
+
+async function fetchScheduler() {
+  try {
+    const res: any = await api.get('/api/v1/datacollection/scheduler/status')
+    sched.value = res.data || sched.value
+  } catch {}
+}
+
+async function toggleScheduler() {
+  schedBusy.value = true
+  try {
+    const res: any = await api.post('/api/v1/datacollection/scheduler/toggle', { enabled: !sched.value.enabled })
+    sched.value = res.data || sched.value
+  } catch {} finally { schedBusy.value = false }
+}
+
+async function runNow() {
+  schedBusy.value = true
+  try {
+    await api.post('/api/v1/datacollection/scheduler/run-now')
+    fetchTasks(); fetchSources()
+  } catch {} finally { schedBusy.value = false }
+}
 
 async function fetchSources() {
   try {
@@ -152,7 +197,16 @@ async function deleteSource(id: number) {
   } catch {}
 }
 
-function formatDate(d: string) { return d ? d.slice(0, 16).replace('T', ' ') : '-' }
+function formatDate(d?: string | null) { return d ? d.slice(0, 16).replace('T', ' ') : '-' }
 
-onMounted(() => { fetchSources(); fetchTasks() })
+onMounted(() => { fetchSources(); fetchTasks(); fetchScheduler() })
 </script>
+
+<style scoped>
+.scheduler-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+}
+.scheduler-info { display: flex; flex-direction: column; gap: 4px; }
+.scheduler-meta { font-size: 13px; color: var(--text-tertiary); }
+.scheduler-actions { display: flex; gap: 8px; align-items: center; }
+</style>

@@ -224,7 +224,7 @@ async function fetchAgents() {
 
 function insertMention(name: string) {
   newMessage.value = `@${name} `
-  const input = document.querySelector('.chat-page input')
+  const input = document.querySelector<HTMLInputElement>('.chat-page input')
   input?.focus()
 }
 

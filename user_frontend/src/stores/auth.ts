@@ -42,7 +42,7 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem('refresh_token')
     user.value = null
     isLoggedIn.value = false
-    window.location.href = '/#/login'
+    window.location.href = `${import.meta.env.BASE_URL}login`
   }
 
   function checkAuth() {

@@ -18,6 +18,10 @@
       <div class="card-header">
         <span class="card-title">查询结果</span>
         <span class="tag tag-success">只读查询 · 已自动 LIMIT</span>
+        <span v-if="result.query_mode" class="tag" :class="result.query_mode === 'llm' ? 'tag-info' : 'tag-warning'" style="margin-left:8px;">
+          {{ result.query_mode === 'llm' ? 'LLM Text-to-SQL' : '规则兜底' }}
+        </span>
+        <span v-if="result.replay" class="tag tag-warning" style="margin-left:8px;">历史回看 · 当时前 5 行预览</span>
       </div>
 
       <div class="sql-block">{{ result.generated_sql }}</div>
@@ -55,7 +59,7 @@
       <table class="data-table" v-if="logs.length">
         <thead><tr><th>时间</th><th>问题</th><th>结果</th></tr></thead>
         <tbody>
-          <tr v-for="l in logs" :key="l.id">
+          <tr v-for="l in logs" :key="l.id" class="log-row" @click="openLog(l.id)" title="点击回看该次查询">
             <td class="muted">{{ formatTime(l.created_at) }}</td>
             <td>{{ l.question }}</td>
             <td><span class="tag" :class="l.status === 'success' ? 'tag-success' : 'tag-danger'">{{ l.status === 'success' ? '成功' : '失败' }}</span></td>
@@ -140,6 +144,29 @@ function renderChart() {
   })
 }
 
+async function openLog(id: number) {
+  error.value = ''
+  try {
+    const res: any = await api.get(`/api/v1/query/my-logs/${id}`)
+    if (res.code !== 200) throw new Error(res.message || '记录不存在')
+    const data = res.data
+    if (data.status !== 'success') {
+      result.value = null
+      error.value = `该次查询当时执行失败：${data.error_message || '未知错误'}`
+      return
+    }
+    result.value = data
+    canChart.value = ['line', 'bar'].includes(data.chart_type) && (data.rows?.length > 0)
+    view.value = canChart.value ? 'chart' : 'table'
+    question.value = data.question
+    await nextTick()
+    if (canChart.value) renderChart()
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  } catch (e: any) {
+    error.value = e?.message || '回看失败'
+  }
+}
+
 async function fetchLogs() {
   try {
     const res: any = await api.get('/api/v1/query/my-logs', { params: { page: 1, page_size: 10 } })
@@ -156,3 +183,8 @@ function formatTime(t: string) {
 onMounted(() => { fetchLogs() })
 onUnmounted(() => chart?.dispose())
 </script>
+
+<style scoped>
+.log-row { cursor: pointer; transition: background 0.15s; }
+.log-row:hover { background: var(--bg-secondary, #f7f7f5); }
+</style>

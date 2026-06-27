@@ -16,61 +16,22 @@ from .registry import registry
     },
 )
 async def query_career_data(query_text: str) -> dict:
-    """查询职业数据 - 从DWD层数据库真实查询
-
-    根据用户查询文本，从清洗后的岗位数据中检索统计信息。
-    """
-    from sqlalchemy import select, func, text
-    from sqlalchemy.ext.asyncio import AsyncSession
+    """查询职业数据 — 调用智能问数服务（LLM Text-to-SQL + 规则兜底）。"""
     from ..db.database import async_session_factory
-    from ..models.models import DwdJobPost
+    from ..services.query_service import run_data_query
 
     try:
         async with async_session_factory() as db:
-            # 城市分布统计
-            city_result = await db.execute(
-                select(DwdJobPost.city, func.count(DwdJobPost.id))
-                .group_by(DwdJobPost.city)
-                .order_by(func.count(DwdJobPost.id).desc())
-                .limit(10)
-            )
-            city_stats = [{"city": r[0], "count": r[1]} for r in city_result.all()]
-
-            # 分类统计
-            cat_result = await db.execute(
-                select(DwdJobPost.category, func.count(DwdJobPost.id))
-                .group_by(DwdJobPost.category)
-                .order_by(func.count(DwdJobPost.id).desc())
-            )
-            cat_stats = [{"category": r[0], "count": r[1]} for r in cat_result.all()]
-
-            # 总岗位数
-            total = (await db.execute(select(func.count(DwdJobPost.id)))).scalar() or 0
-
-            # 按关键词搜索（如果查询文本有意义）
-            keyword_parts = [kw for kw in query_text.split() if len(kw) > 1][:5]
-            keyword_result = None
-            if keyword_parts:
-                conditions = [DwdJobPost.title.like(f"%{kw}%") for kw in keyword_parts]
-                from sqlalchemy import or_
-                kw_count = (await db.execute(
-                    select(func.count(DwdJobPost.id)).where(or_(*conditions))
-                )).scalar() or 0
-                keyword_result = {"keyword": " ".join(keyword_parts), "count": kw_count}
-
-            return {
-                "result": "success",
-                "total_jobs": total,
-                "city_distribution": city_stats,
-                "category_distribution": cat_stats,
-                "keyword_search": keyword_result,
-                "summary": (
-                    f"系统共有 {total} 个清洗后岗位数据。"
-                    f"覆盖 {len(city_stats)} 个城市"
-                    f"和 {len(cat_stats)} 个岗位分类。"
-                    + (f"其中包含「{' '.join(keyword_parts)}」的岗位有 {keyword_result['count']} 个。" if keyword_result else "")
-                ),
-            }
+            data = await run_data_query(db, query_text)
+        return {
+            "result": "success",
+            "query_mode": data.get("query_mode", "rule"),
+            "generated_sql": data.get("generated_sql", ""),
+            "columns": data.get("columns", []),
+            "rows": data.get("rows", [])[:10],
+            "chart_type": data.get("chart_type", "table"),
+            "summary": data.get("explanation", ""),
+        }
     except Exception as e:
         return {"result": "error", "error": str(e), "summary": f"数据查询失败: {str(e)}"}
 

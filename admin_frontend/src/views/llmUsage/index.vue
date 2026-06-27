@@ -111,14 +111,15 @@ function renderCharts(data: any) {
         { type: 'value', name: '¥', splitLine: { show: false } },
       ],
       series: [
-        { name: 'Token', type: 'bar', data: data.daily.map((d: any) => d.total_tokens), itemStyle: { color: chartColors.primary } },
-        { name: '成本(¥)', type: 'line', yAxisIndex: 1, data: data.daily.map((d: any) => d.cost_yuan), itemStyle: { color: chartColors.accent } },
+        { name: 'Token', type: 'bar', data: data.daily.map((d: any) => d.total_tokens), itemStyle: { color: chartColors.vermilion } },
+        { name: '成本(¥)', type: 'line', yAxisIndex: 1, data: data.daily.map((d: any) => d.cost_yuan), itemStyle: { color: chartColors.gold } },
       ],
     })
   }
 
   const pie = (el: HTMLDivElement | undefined, items: any[], nameKey: string) => {
     if (!el || !items.length) return
+    const palette = chartPalette()
     const c = echarts.init(el)
     charts.push(c)
     c.setOption({
@@ -129,7 +130,7 @@ function renderCharts(data: any) {
         data: items.map((x, i) => ({
           name: x[nameKey] || x.provider || x.label,
           value: x.total_tokens,
-          itemStyle: { color: chartPalette[i % chartPalette.length] },
+          itemStyle: { color: palette[i % palette.length] },
         })),
       }],
     })

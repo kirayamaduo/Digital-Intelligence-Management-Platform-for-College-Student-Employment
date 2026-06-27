@@ -39,6 +39,7 @@ export interface DataSource {
   frequency: string
   status: string
   last_run_at: string
+  next_due_at?: string | null
   created_at: string
 }
 

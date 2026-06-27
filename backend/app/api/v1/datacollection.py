@@ -24,6 +24,7 @@ async def list_sources(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
+    from ...services import scheduler
     result = await db.execute(select(DataSource).order_by(DataSource.created_at.desc()))
     sources = result.scalars().all()
     return {
@@ -37,6 +38,7 @@ async def list_sources(
                 "frequency": s.frequency,
                 "status": s.status,
                 "last_run_at": s.last_run_at,
+                "next_due_at": scheduler.next_due_at(s) if s.status == "active" else None,
                 "created_at": s.created_at,
             }
             for s in sources
@@ -181,63 +183,52 @@ async def trigger_scrape(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
-    from ...collectors.scraper import run_scraper
-    from ...services.cleaner import batch_clean_and_save
+    """手动触发一次采集（采集→自动清洗→质量告警，复用 collection_runner）。"""
+    from ...services.collection_runner import run_source_collection
     result = await db.execute(select(DataSource).where(DataSource.id == source_id))
     source = result.scalar_one_or_none()
     if not source:
         raise HTTPException(status_code=404, detail="数据源不存在")
-    task = CollectionTask(source_id=source_id, status="running", started_at=datetime.now(timezone.utc))
-    db.add(task)
-    await db.commit()
-    await db.refresh(task)
-    try:
-        result_data = await run_scraper(source, db)
-        task.status = "success"
-        task.records_found = result_data.get("found", 0)
-        task.records_inserted = result_data.get("inserted", 0)
-        task.finished_at = datetime.now(timezone.utc)
-        source.last_run_at = datetime.now(timezone.utc)
-        
-        # === 自动清洗钩子：采集完成后自动对未处理的 ODS 记录执行清洗 ===
-        auto_clean_stats = None
-        if result_data.get("type") == "job" or source.scraper_type in ("mock_job", "job", "real_job"):
-            import json
-            # 只清洗本次采集新增的、未处理的记录
-            raw_result = await db.execute(
-                select(OddsCollectedRecord)
-                .where(OddsCollectedRecord.source_id == source_id, OddsCollectedRecord.processed == False)
-                .limit(100)
-            )
-            raw_items = raw_result.scalars().all()
-            input_records = []
-            for item in raw_items:
-                try:
-                    data = json.loads(item.raw_content)
-                except:
-                    data = {"title": item.raw_content[:100]}
-                data.setdefault("source_url", item.url or "")
-                input_records.append(data)
-                item.processed = True
-            
-            if input_records:
-                auto_clean_stats = await batch_clean_and_save(db, input_records)
-        
-        await db.commit()  # 额外 commit 确保清洗结果也持久化
-    except Exception as e:
-        task.status = "failed"
-        task.error_message = str(e)[:500]
-        task.finished_at = datetime.now(timezone.utc)
-        await db.commit()
-    
-    response = {"code": 200, "message": f"采集任务已完成: {task.status}", "data": {"task_id": task.id, "status": task.status}}
-    if auto_clean_stats:
-        response["data"]["auto_clean"] = {
-            "total": auto_clean_stats.get("total", 0),
-            "cleaned": auto_clean_stats.get("cleaned", 0),
-            "duplicates_skipped": auto_clean_stats.get("duplicates_skipped", 0),
-        }
-    return response
+    outcome = await run_source_collection(db, source, trigger="manual")
+    return {
+        "code": 200,
+        "message": f"采集任务已完成: {outcome['status']}",
+        "data": outcome,
+    }
+
+
+# ========== 定时调度 ==========
+
+class SchedulerToggle(BaseModel):
+    enabled: bool
+
+
+@router.get("/scheduler/status")
+async def scheduler_status(admin: dict = Depends(require_admin)):
+    """定时调度器状态（运行中 / 是否启用 / 轮询间隔）。"""
+    from ...services import scheduler
+    return {"code": 200, "data": scheduler.status()}
+
+
+@router.post("/scheduler/toggle")
+async def scheduler_toggle(
+    body: SchedulerToggle,
+    admin: dict = Depends(require_admin),
+):
+    """开启/关闭定时自动采集（持久化到运行期设置）。"""
+    from ...core import runtime_settings
+    from ...db.database import async_session_factory
+    from ...services import scheduler
+    await runtime_settings.set_many(async_session_factory, {"scheduler_enabled": body.enabled})
+    return {"code": 200, "message": "已更新", "data": scheduler.status()}
+
+
+@router.post("/scheduler/run-now")
+async def scheduler_run_now(admin: dict = Depends(require_admin)):
+    """立即执行一次调度轮询（跑所有到期数据源），便于演示与排障。"""
+    from ...services import scheduler
+    result = await scheduler.tick()
+    return {"code": 200, "message": "调度轮询已执行", "data": result}
 
 
 # ========== 数据清洗模块 ==========

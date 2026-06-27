@@ -7,7 +7,9 @@ from ..core.config import settings
 
 
 class LLMService:
-    """LLM服务分发器 - 支持多模型提供商路由"""
+    """LLM服务分发器 - 支持多模型提供商路由（含 Ollama 本地大模型）"""
+
+    INVALID_KEYS = frozenset({"your-key-here", "sk-your-key", "", "none"})
 
     def __init__(self):
         self.providers = {
@@ -15,22 +17,29 @@ class LLMService:
                 "api_key": settings.DEEPSEEK_API_KEY or "",
                 "base_url": settings.DEEPSEEK_API_BASE,
                 "model": "deepseek-chat",
+                "local": False,
             },
             "kimi": {
                 "api_key": settings.KIMI_API_KEY or "",
                 "base_url": "https://api.moonshot.cn/v1",
                 "model": "moonshot-v1-8k",
+                "local": False,
+            },
+            "ollama": {
+                "api_key": "ollama",
+                "base_url": settings.OLLAMA_BASE_URL.rstrip("/"),
+                "model": settings.OLLAMA_MODEL,
+                "local": True,
             },
         }
 
-    # 各 provider 的默认模型与可识别的模型名前缀
     PROVIDER_MODELS = {
         "deepseek": ("deepseek-chat", ("deepseek",)),
         "kimi": ("moonshot-v1-8k", ("moonshot", "kimi")),
+        "ollama": (settings.OLLAMA_MODEL, ("qwen", "deepseek", "llama", "mistral", "gemma", "nomic", "phi")),
     }
 
     def _active_provider(self, provider: Optional[str]) -> str:
-        """provider 为空时取管理端设置的 active provider。"""
         if provider:
             return provider
         try:
@@ -41,19 +50,66 @@ class LLMService:
         return p if p in self.providers else "deepseek"
 
     def _resolve_model(self, prov: str, model: Optional[str]) -> str:
-        """模型解析优先级：显式传入(且与 provider 匹配) > 设置覆盖 > provider 默认。"""
         default, prefixes = self.PROVIDER_MODELS.get(prov, ("deepseek-chat", ("deepseek",)))
-        if model and any(model.startswith(px) for px in prefixes):
+        if model and any(model.startswith(px) or px in model for px in prefixes):
             return model
         try:
             from ..core import runtime_settings
             sm = runtime_settings.get("api_model")
             sp = runtime_settings.get("api_provider")
-            if sm and sp == prov and any(sm.startswith(px) for px in prefixes):
+            if sm and sp == prov:
                 return sm
         except Exception:
             pass
         return default
+
+    def _cloud_key_valid(self, api_key: str) -> bool:
+        return bool(api_key) and api_key not in self.INVALID_KEYS
+
+    def is_provider_ready(self, provider: Optional[str] = None) -> bool:
+        """当前 provider 是否可用（云端需 Key，Ollama 仅需服务可达）。"""
+        prov = self._active_provider(provider)
+        config = self.providers.get(prov)
+        if not config:
+            return False
+        if config.get("local"):
+            return True
+        return self._cloud_key_valid(config.get("api_key", ""))
+
+    async def check_ollama_status(self) -> dict:
+        """检测 Ollama 本地服务是否在线，并返回已安装模型列表。"""
+        base = settings.OLLAMA_BASE_URL.rstrip("/")
+        native_base = base.replace("/v1", "") if base.endswith("/v1") else base
+        try:
+            async with httpx.AsyncClient(timeout=5) as client:
+                resp = await client.get(f"{native_base}/api/tags")
+                if resp.status_code != 200:
+                    return {"online": False, "models": [], "error": f"HTTP {resp.status_code}"}
+                data = resp.json()
+                models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+                return {"online": True, "models": models, "base_url": settings.OLLAMA_BASE_URL}
+        except Exception as exc:
+            return {"online": False, "models": [], "error": str(exc)[:200]}
+
+    async def embed_text(self, text: str, model: Optional[str] = None) -> list[float]:
+        """调用 Ollama OpenAI 兼容 Embeddings 接口；失败时返回空列表。"""
+        embed_model = model or settings.OLLAMA_EMBEDDING_MODEL
+        if not embed_model:
+            return []
+        base = settings.OLLAMA_BASE_URL.rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                resp = await client.post(
+                    f"{base}/embeddings",
+                    json={"model": embed_model, "input": text},
+                )
+                if resp.status_code != 200:
+                    return []
+                data = resp.json()
+                emb = data.get("data", [{}])[0].get("embedding")
+                return [float(x) for x in emb] if emb else []
+        except Exception:
+            return []
 
     async def chat(
         self,
@@ -64,24 +120,15 @@ class LLMService:
         model: Optional[str] = None,
         source: Optional[str] = None,
     ) -> str:
-        """调用LLM对话
-
-        :param messages: OpenAI-format message list ``[{"role": ..., "content": ...}, ...]``
-        :param provider: Provider key；为空时取管理端设置的当前 provider
-        :param temperature: Sampling temperature (0-2)
-        :param tools: Optional list of tool definitions for function calling
-        :param model: 期望模型名（如 Agent.model）；不匹配 provider 时自动回退默认
-        :param source: 调用来源标签（用于 Token 统计），默认取 request_context
-        """
         provider = self._active_provider(provider)
         config = self.providers.get(provider)
         if not config:
             return f"暂不支持该模型: {provider}"
         use_model = self._resolve_model(provider, model)
         call_source = source
+        is_local = config.get("local", False)
 
-        if not config["api_key"] or config["api_key"] in ("your-key-here", "sk-your-key", "", "none"):
-            # 演示模式：根据用户消息和角色返回相关回复
+        if not is_local and not self._cloud_key_valid(config["api_key"]):
             user_msg = messages[-1]["content"] if messages else ""
             demo_responses = {
                 "政策": "根据最新政策，2025届高校毕业生就业形势总体稳定。国家出台了一系列促就业措施，包括：\n1. 扩大基层就业空间\n2. 支持灵活就业\n3. 鼓励创新创业\n4. 开展就业见习计划\n建议您关注本地人社部门发布的最新通知。",
@@ -96,7 +143,7 @@ class LLMService:
                 "建议您可以：\n1. 在我的知识库中搜索相关信息\n"
                 "2. 查看平台采集的最新政策文章\n"
                 "3. 加入相关讨论群与其他同学交流\n\n"
-                "提示：配置API Key后可获得更精准的回答"
+                "提示：配置 API Key 或启动 Ollama 本地模型后可获得更精准的回答"
             )
 
         request_body = {
@@ -104,21 +151,21 @@ class LLMService:
             "messages": messages,
             "temperature": temperature,
         }
-        if tools:
+        if tools and not is_local:
             request_body["tools"] = tools
             request_body["tool_choice"] = "auto"
 
-        # 含限流重试：Kimi/Moonshot 并发与 RPM 限制较严，遇限流退避重试
+        headers = {"Content-Type": "application/json"}
+        if not is_local:
+            headers["Authorization"] = f"Bearer {config['api_key']}"
+
         last_err = ""
         for attempt in range(3):
             try:
-                async with httpx.AsyncClient(timeout=30) as client:
+                async with httpx.AsyncClient(timeout=60 if is_local else 30) as client:
                     resp = await client.post(
                         f"{config['base_url']}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {config['api_key']}",
-                            "Content-Type": "application/json",
-                        },
+                        headers=headers,
                         json=request_body,
                     )
                     data = resp.json()
@@ -127,11 +174,17 @@ class LLMService:
                 await asyncio.sleep(1.2 * (attempt + 1))
                 continue
             except Exception as e:  # noqa: BLE001
+                if is_local:
+                    return (
+                        f"Ollama 本地服务不可用（{config['base_url']}）。"
+                        f"请先安装并运行 Ollama，再执行 `ollama pull {use_model}`。错误: {e}"
+                    )
                 return f"AI服务调用失败: {str(e)}"
 
             if "choices" in data and data["choices"]:
                 choice = data["choices"][0]
-                await self._track_usage(provider, use_model, data.get("usage"), call_source)
+                if not is_local:
+                    await self._track_usage(provider, use_model, data.get("usage"), call_source)
                 if choice.get("finish_reason") == "tool_calls" and choice["message"].get("tool_calls"):
                     return await self._handle_tool_calls(
                         choice["message"], messages, config, temperature, tools, use_model, provider, call_source,
@@ -147,6 +200,11 @@ class LLMService:
                 continue
             break
 
+        if is_local:
+            return (
+                f"Ollama 模型 {use_model} 调用失败。请确认已执行 `ollama pull {use_model}`。"
+                f" 详情: {last_err}"
+            )
         return f"AI服务({provider}/{use_model})返回异常: {last_err}"
 
     async def _track_usage(
@@ -179,10 +237,8 @@ class LLMService:
         self, msg: dict, messages: list[dict], config: dict, temperature: float, tools: list[dict],
         use_model: str = None, provider: str = "deepseek", source: Optional[str] = None,
     ) -> str:
-        """处理函数调用：执行工具 → 返回结果 → 获取LLM最终回复"""
         from ..skills.registry import registry as skill_registry
 
-        # 把LLM的回复追加到消息列表
         messages.append({
             "role": "assistant",
             "content": msg.get("content") or "",
@@ -196,10 +252,7 @@ class LLMService:
                 fn_args = json.loads(fn.get("arguments", "{}"))
             except json.JSONDecodeError:
                 fn_args = {}
-
-            # 执行技能
             result = await skill_registry.execute(fn_name, **fn_args)
-
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc["id"],
@@ -207,7 +260,6 @@ class LLMService:
                 "content": json.dumps(result, ensure_ascii=False),
             })
 
-        # 第二次调用LLM：传入工具执行结果
         request_body = {
             "model": use_model or config["model"],
             "messages": messages,
@@ -232,23 +284,17 @@ class LLMService:
             return data2["choices"][0]["message"]["content"]
 
     async def text_to_sql(self, question: str, schema_info: str) -> str:
-        """Text-to-SQL - 将自然语言转为SQL查询
-
-        :param question: 用户自然语言问题
-        :param schema_info: 数据库表结构描述
-        :returns: SQL查询语句
-        """
         prompt = (
             "你是一个SQL专家。根据以下数据库表结构，将用户的问题转换为SQL查询语句。\n\n"
             f"数据库表结构：\n{schema_info}\n\n"
             "规则：\n"
             "1. 只生成SELECT查询\n"
             "2. 必须添加LIMIT 50限制\n"
-            "3. 使用中文别名\n\n"
+            "3. 只能查询上述白名单表\n"
+            "4. SQLite 语法\n\n"
             f"用户问题：{question}\n\n"
             "只返回SQL语句，不要解释。"
         )
-
         return await self.chat(
             messages=[{"role": "user", "content": prompt}],
             provider=None,
@@ -257,5 +303,4 @@ class LLMService:
         )
 
 
-# Global singleton
 llm_service = LLMService()

@@ -389,3 +389,10 @@ textarea.form-input {
 .el-input__wrapper.is-focus {
   box-shadow: 0 0 0 1px var(--text-primary) inset !important;
 }
+
+/* ====== 移动端响应式 ====== */
+@media (max-width: 768px) {
+  /* 宽表格在卡片内横向滚动 */
+  .card { overflow-x: auto; }
+  .data-table { min-width: 600px; }
+}

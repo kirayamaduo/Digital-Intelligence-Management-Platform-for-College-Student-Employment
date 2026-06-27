@@ -1,4 +1,4 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
   {
@@ -22,6 +22,7 @@ const routes = [
       { path: 'settings', name: 'Settings', component: () => import('../views/settings/index.vue') },
       { path: 'cleaning', name: 'Cleaning', component: () => import('../views/cleaning/index.vue') },
       { path: 'warehouse', name: 'Warehouse', component: () => import('../views/warehouse/index.vue') },
+      { path: 'query-logs', name: 'QueryLogs', component: () => import('../views/queryLogs/index.vue') },
       { path: 'knowledge', name: 'Knowledge', component: () => import('../views/knowledge/index.vue') },
       { path: 'llm-usage', name: 'LlmUsage', component: () => import('../views/llmUsage/index.vue') },
     ]
@@ -29,7 +30,8 @@ const routes = [
 ]
 
 const router = createRouter({
-  history: createWebHashHistory(),
+  // history 模式：base 取自 vite 的 BASE_URL（dev 为 '/'，生产构建 --base=/admin/ 时为 '/admin/'）
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes
 })
 

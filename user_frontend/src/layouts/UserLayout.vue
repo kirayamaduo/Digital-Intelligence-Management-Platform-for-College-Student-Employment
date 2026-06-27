@@ -1,7 +1,9 @@
 <template>
   <div class="user-layout">
+    <!-- 移动端遮罩 -->
+    <div v-if="sidebarOpen" class="sidebar-overlay" @click="sidebarOpen = false"></div>
     <!-- 侧边栏 -->
-    <aside class="sidebar">
+    <aside class="sidebar" :class="{ open: sidebarOpen }">
       <div class="sidebar-brand">
         <h2 class="brand-title">数智职导</h2>
         <p class="brand-subtitle">学生 · 求职服务中心</p>
@@ -38,6 +40,13 @@
 
     <!-- 主内容区 -->
     <main class="main-content">
+      <!-- 移动端顶栏 -->
+      <div class="mobile-topbar">
+        <button class="hamburger" @click="sidebarOpen = true" aria-label="打开菜单">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <span class="mobile-brand">数智职导</span>
+      </div>
       <div class="content-header">
         <div>
           <h1 class="page-title">{{ pageTitle }}</h1>
@@ -97,6 +106,10 @@ const authStore = useAuthStore()
 
 const currentDate = ref('')
 const showOnboarding = ref(false)
+const sidebarOpen = ref(false)
+
+// 移动端：切换路由后自动收起抽屉
+watch(() => route.path, () => { sidebarOpen.value = false })
 
 function onboardingKey(uid: number) {
   return `onboarding_done_${uid}`
@@ -370,4 +383,37 @@ onUnmounted(() => {
 .notif-type.t-system { background: var(--accent-gold, #B8975A); }
 .notif-item-body { font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.5; }
 .notif-item-time { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; }
+
+/* 移动端顶栏 / 抽屉（桌面默认隐藏） */
+.mobile-topbar { display: none; }
+.sidebar-overlay { display: none; }
+
+@media (max-width: 768px) {
+  .sidebar {
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: 2px 0 16px rgba(0, 0, 0, 0.12);
+    z-index: 110;
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidebar-overlay {
+    display: block; position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.35); z-index: 105;
+  }
+  .main-content { margin-left: 0; }
+  .mobile-topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border-light);
+    position: sticky; top: 0; background: var(--bg-primary); z-index: 80;
+  }
+  .hamburger {
+    display: inline-flex; background: none; border: none; cursor: pointer;
+    color: var(--text-primary); padding: 4px;
+  }
+  .mobile-brand { font-size: 16px; font-weight: 600; letter-spacing: 0.12em; }
+  .content-header { padding: 18px 20px 12px; flex-wrap: wrap; gap: 10px; }
+  .page-title { font-size: 20px; }
+  .content-body { padding: 20px; }
+  .notif-panel { width: calc(100vw - 32px); right: -8px; }
+}
 </style>

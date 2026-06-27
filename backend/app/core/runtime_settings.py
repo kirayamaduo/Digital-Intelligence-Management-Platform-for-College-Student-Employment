@@ -12,12 +12,13 @@ from ..models.models import SystemSetting
 
 DEFAULTS = {
     "system_name": "数智管理 - 大学生职业发展平台",
-    "api_provider": "deepseek",          # deepseek / kimi
+    "api_provider": "deepseek",          # deepseek / kimi / ollama
     "api_model": "",                      # 空 = 用 provider 默认模型
     "scraper_timeout": 30,
     "max_group_members": 100,
     "enable_auto_group_match": True,
     "auto_match_tags": ["target_city", "target_position", "major"],
+    "scheduler_enabled": True,             # 数据采集定时调度总开关
 }
 
 _cache: dict = dict(DEFAULTS)

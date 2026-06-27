@@ -217,5 +217,20 @@ select.form-input {
 
 @media (max-width: 880px) {
   .grid-2 { grid-template-columns: 1fr; }
-  .chat-shell { grid-template-columns: 1fr; }
+}
+
+/* ====== 移动端响应式 ====== */
+@media (max-width: 768px) {
+  :root { --card-padding: 18px; }
+  /* 宽表格在卡片内横向滚动，避免撑破布局 */
+  .card { overflow-x: auto; }
+  .data-table { min-width: 520px; }
+  /* 聊天三栏 → 单栏堆叠 */
+  .chat-shell { grid-template-columns: 1fr; min-height: 0; }
+  .chat-left { max-height: 220px; }
+  .msg-bubble { max-width: 88%; }
+  .stat-value { font-size: 26px; }
+  .empty-state { padding: 48px 0; }
+  .auth-brand h1 { font-size: 26px; letter-spacing: 0.2em; }
+  .agent-grid { grid-template-columns: 1fr; }
 }

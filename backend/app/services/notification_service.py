@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.models import Notification, User, UserStatus
+from ..models.models import Notification, User, UserRole, UserStatus
 
 
 async def notify(
@@ -51,3 +51,27 @@ async def broadcast(
         db.add(Notification(user_id=uid, type=ntype, title=title[:200], content=content[:1000], link=link[:200]))
     await db.commit()
     return len(user_ids)
+
+
+async def notify_admins(
+    db: AsyncSession,
+    title: str,
+    content: str = "",
+    ntype: str = "system",
+    link: str = "",
+) -> int:
+    """向所有管理员推送一条通知（用于数据质量告警等运营事件），返回发送条数。"""
+    admin_ids = [
+        row[0]
+        for row in (
+            await db.execute(
+                select(User.id).where(
+                    User.role == UserRole.ADMIN, User.status == UserStatus.ACTIVE
+                )
+            )
+        ).all()
+    ]
+    for uid in admin_ids:
+        db.add(Notification(user_id=uid, type=ntype, title=title[:200], content=content[:1000], link=link[:200]))
+    await db.commit()
+    return len(admin_ids)

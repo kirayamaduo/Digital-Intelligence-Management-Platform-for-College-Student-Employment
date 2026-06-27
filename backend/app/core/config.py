@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     DEEPSEEK_API_BASE: str = "https://api.deepseek.com/v1"
     KIMI_API_KEY: Optional[str] = None
 
+    # Ollama 本地大模型（OpenAI 兼容接口，默认 http://localhost:11434/v1）
+    OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
+    OLLAMA_MODEL: str = "qwen2.5:7b"
+    OLLAMA_EMBEDDING_MODEL: Optional[str] = "nomic-embed-text"
+
     # Scraper
     DEFAULT_USER_AGENT: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     SCRAPER_TIMEOUT: int = 30

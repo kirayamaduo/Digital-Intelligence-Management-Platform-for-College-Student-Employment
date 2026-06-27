@@ -147,6 +147,8 @@ async def answer(db: AsyncSession, question: str, top_k: int = 4) -> dict:
 
 
 async def stats(db: AsyncSession) -> dict:
+    from ..core.config import settings
+
     chunk_count = await db.scalar(select(func.count(KnowledgeChunk.id))) or 0
     doc_count = await db.scalar(
         select(func.count(func.distinct(KnowledgeChunk.source_id)))
@@ -156,4 +158,6 @@ async def stats(db: AsyncSession) -> dict:
         "indexed_documents": doc_count,
         "total_chunks": chunk_count,
         "article_total": article_total,
+        "embedding_backend": "ollama" if settings.OLLAMA_EMBEDDING_MODEL else "hash",
+        "embedding_model": settings.OLLAMA_EMBEDDING_MODEL or "jieba+hash",
     }
