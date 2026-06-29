@@ -70,6 +70,7 @@ const menuItems = [
   { path: '/review', label: '内容审核', icon: ic('<path d="M12 3.2l7 2.8v5c0 4.4-3 7.4-7 8.8-4-1.4-7-4.4-7-8.8V6z"/><path d="M9 11.8l2 2 4-4"/>') },
   // 讨论群组：双气泡
   { path: '/chat', label: '讨论群组', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
+  { path: '/workflows', label: '任务闭环', icon: ic('<path d="M4 6h6v6H4z"/><path d="M14 12h6v6h-6z"/><path d="M10 9h2.5a3 3 0 0 1 3 3"/><path d="M14 15h-2.5a3 3 0 0 1-3-3"/><path d="M16.5 9.5 15.5 12l2.5-.5"/><path d="M7.5 14.5 8.5 12l-2.5.5"/>') },
   // 数据清洗：漏斗
   { path: '/cleaning', label: '数据清洗', icon: ic('<path d="M4 5h16l-6.2 7.2V19l-3.6 1.8v-8.6z"/>') },
   // 系统设置：齿轮
@@ -86,6 +87,7 @@ const pageTitle = computed(() => {
     '/agents': '数字员工管理',
     '/review': '内容审核',
     '/chat': '就业讨论群',
+    '/workflows': '任务闭环状态',
     '/settings': '系统设置',
     '/cleaning': '数据清洗',
   }

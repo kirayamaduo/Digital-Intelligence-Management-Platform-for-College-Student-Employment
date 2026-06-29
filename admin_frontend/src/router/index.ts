@@ -19,6 +19,7 @@ const routes = [
       { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
       { path: 'review', name: 'Review', component: () => import('../views/review/index.vue') },
       { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
+      { path: 'workflows', name: 'Workflows', component: () => import('../views/workflows/index.vue') },
       { path: 'settings', name: 'Settings', component: () => import('../views/settings/index.vue') },
       { path: 'cleaning', name: 'Cleaning', component: () => import('../views/cleaning/index.vue') },
     ]

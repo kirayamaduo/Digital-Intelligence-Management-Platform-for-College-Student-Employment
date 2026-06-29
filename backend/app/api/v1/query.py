@@ -180,6 +180,25 @@ async def ask_data_query(
         db.add(log)
         await db.commit()
         await db.refresh(log)
+        try:
+            from ...services.user_event_service import record_user_event
+            await record_user_event(
+                db,
+                user_id=_user_id(current_user),
+                event_type="data_query",
+                content=body.question,
+                source="query",
+                source_id=log.id,
+                metadata={
+                    "chart_type": data["chart_type"],
+                    "columns": data["columns"],
+                    "rag_candidate": True,
+                },
+                auto_process=True,
+                commit=True,
+            )
+        except Exception as event_exc:  # noqa: BLE001
+            print(f"[user-event] data_query skip: {event_exc}")
         data["id"] = log.id
         return ApiResponse(data=data)
     except Exception as exc:

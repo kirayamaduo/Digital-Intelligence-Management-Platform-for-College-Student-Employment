@@ -1,7 +1,9 @@
 """内置技能 - 注册到全局 SkillRegistry"""
 import random
-from datetime import datetime
+from datetime import datetime, timezone
 from .registry import registry
+from ..workflows import persona_matrix  # noqa: F401 - register workflow adapters
+from ..workflows.registry import workflow_registry
 
 
 @registry.register(
@@ -204,3 +206,128 @@ async def request_site_crawl(url: str, reason: str = "") -> dict:
     }
     result, summary = mapping.get(status, ("ok", str(res)))
     return {"result": result, "status": status, "request_id": res.get("id"), "summary": summary}
+
+
+@registry.register(
+    name="search_knowledge_base",
+    description=(
+        "检索平台 RAG 知识库，覆盖岗位、政策/资讯、采集原文和高价值用户事件。"
+        "当用户要求查资料、引用依据、根据知识库回答、找岗位/政策/资讯时优先调用。"
+    ),
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "检索问题或关键词"},
+            "top_k": {"type": "integer", "description": "返回片段数量，默认 5，最多 10"},
+            "source_types": {
+                "type": "array",
+                "items": {"type": "string", "enum": ["job", "article", "ods", "user_event"]},
+                "description": "可选，限制来源类型",
+            },
+        },
+        "required": ["query"],
+    },
+)
+async def search_knowledge_base(query: str, top_k: int = 5, source_types: list[str] | None = None) -> dict:
+    """Search the RAG knowledge base for agent grounding."""
+    from ..db.database import async_session_factory
+    from ..services.knowledge_index_service import search_knowledge
+
+    top_k = max(1, min(int(top_k or 5), 10))
+    async with async_session_factory() as db:
+        hits = await search_knowledge(
+            db,
+            query,
+            top_k=top_k,
+            source_types=source_types,
+        )
+
+    return {
+        "result": "success",
+        "query": query,
+        "hits": [
+            {
+                "score": hit["score"],
+                "source_type": hit["source_type"],
+                "source_id": hit["source_id"],
+                "title": hit["title"],
+                "content": hit["content"][:700],
+                "source_url": hit.get("source_url", ""),
+                "metadata": hit.get("metadata", {}),
+            }
+            for hit in hits
+        ],
+        "summary": f"知识库检索到 {len(hits)} 条相关片段。",
+    }
+
+
+@registry.register(
+    name="analyze_user_persona",
+    description=(
+        "调用 Career-Persona-Matrix 工作流，基于聊天、简历、搜索词或行为日志增量分析用户画像。"
+        "会读取当前用户已有画像，生成 profile/meta/matrix 三层结构，并同步写回用户基础画像。"
+    ),
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "data_type": {
+                "type": "string",
+                "enum": ["chat_log", "resume_text", "search_query", "action_log"],
+                "description": "输入数据类型",
+            },
+            "raw_content": {
+                "type": "string",
+                "description": "待分析的原始内容，如聊天文本、简历文本、搜索词或行为日志",
+            },
+            "timestamp": {
+                "type": "string",
+                "description": "ISO 时间戳，可为空，默认使用当前时间",
+            },
+        },
+        "required": ["data_type", "raw_content"],
+    },
+)
+async def analyze_user_persona(data_type: str, raw_content: str, timestamp: str = "") -> dict:
+    """Run the persona workflow and persist the result for the current user."""
+    from ..ai.request_context import get_user_id
+    from ..db.database import async_session_factory
+    from ..workflows.persona_matrix.service import load_user_persona_tags, save_user_persona
+
+    user_id = get_user_id()
+    current_persona = {}
+    async with async_session_factory() as db:
+        if user_id:
+            current_persona = await load_user_persona_tags(db, int(user_id))
+
+        result = await workflow_registry.execute(
+            "career_persona_matrix",
+            data_type=data_type,
+            raw_content=raw_content,
+            timestamp=timestamp or datetime.now(timezone.utc).isoformat(),
+            current_persona=current_persona,
+        )
+
+        if user_id and result.get("final_persona"):
+            await save_user_persona(
+                db,
+                int(user_id),
+                result["final_persona"],
+                result.get("updated_tags", {}),
+            )
+
+    final_persona = result.get("final_persona", {})
+    meta = final_persona.get("meta", {})
+    profile = final_persona.get("profile", {})
+    return {
+        "result": "success",
+        "workflow": "career_persona_matrix",
+        "route_branch": result.get("route_branch"),
+        "noise_filtered": result.get("noise_filtered", False),
+        "profile": profile,
+        "meta": meta,
+        "matrix": final_persona.get("matrix", {}),
+        "summary": (
+            f"画像分析完成，当前累计 {meta.get('tag_count', 0)} 个标签，"
+            f"平均置信度 {meta.get('average_confidence', 0)}。"
+        ),
+    }

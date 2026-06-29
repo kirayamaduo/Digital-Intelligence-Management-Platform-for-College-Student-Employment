@@ -23,6 +23,7 @@ class AgentRuntimeContext:
     system_prompt: str
     memory_messages: list[BaseMessage]
     room_context: str
+    knowledge_context: str
     tools: list[dict[str, Any]]
 
 
@@ -120,6 +121,56 @@ class AgentMemoryService:
             + "\n".join(f"- {line}" for line in lines)
         )
 
+    async def _load_knowledge_context(
+        self,
+        db: AsyncSession,
+        agent: Agent,
+        question: str,
+    ) -> str:
+        rag_roles = {
+            "policy_analyst",
+            "data_analyst",
+            "resume_advisor",
+            "interview_coach",
+            "career_planner",
+            "city_salary_advisor",
+            "data_fetcher",
+        }
+        agent_skills = agent.skills or []
+        if agent.role_type not in rag_roles and "search_knowledge_base" not in agent_skills:
+            return ""
+        if not (question or "").strip():
+            return ""
+
+        try:
+            from ..services.knowledge_index_service import search_knowledge
+
+            hits = await search_knowledge(db, question, top_k=4)
+        except Exception as exc:
+            print(f"[rag] knowledge context skipped: {exc}")
+            return ""
+
+        if not hits:
+            return ""
+
+        lines: list[str] = []
+        for idx, hit in enumerate(hits, 1):
+            content = (hit.get("content") or "").strip().replace("\n", " ")
+            if len(content) > 360:
+                content = content[:357] + "..."
+            source = f"{hit.get('source_type')}#{hit.get('source_id')}"
+            title = hit.get("title") or source
+            url = hit.get("source_url") or ""
+            heading = f"[{idx}] {title} ({source}, score={hit.get('score')})"
+            if url:
+                heading += f" {url}"
+            lines.append(f"{heading}\n{content}")
+
+        return (
+            "知识库检索片段（自动召回，用于事实依据；若与问题无关请忽略，不要编造未出现的信息）：\n"
+            + "\n".join(lines)
+        )
+
     def _build_tools(self, agent: Agent) -> list[dict[str, Any]]:
         agent_skills = agent.skills or []
         tools: list[dict[str, Any]] = []
@@ -144,9 +195,11 @@ class AgentMemoryService:
         agent: Agent,
         user_id: int,
         room_id: Optional[int] = None,
+        question: str = "",
     ) -> AgentRuntimeContext:
         profile_context = await self._load_user_profile(db, user_id)
         room_context = await self._load_room_context(db, room_id)
+        knowledge_context = await self._load_knowledge_context(db, agent, question)
         memory_key = self._memory_key(
             agent_id=agent.id,
             user_id=user_id,
@@ -166,6 +219,8 @@ class AgentMemoryService:
             system_parts.append(profile_context)
         if room_context:
             system_parts.append(room_context)
+        if knowledge_context:
+            system_parts.append(knowledge_context)
         system_parts.append(
             "当用户追问“刚才/他们/上面/这个”等指代内容时，优先参考短期记忆和最近群聊上下文。"
         )
@@ -174,6 +229,7 @@ class AgentMemoryService:
             system_prompt="\n\n".join(system_parts),
             memory_messages=self._load_memory_messages(memory_key),
             room_context=room_context,
+            knowledge_context=knowledge_context,
             tools=self._build_tools(agent),
         )
 
@@ -204,6 +260,13 @@ class AgentMemoryService:
         room_id: Optional[int] = None,
         provider: Optional[str] = None,
     ) -> str:
+        if agent.role_type == "persona_analyst":
+            return await self._chat_with_persona_agent(
+                agent=agent,
+                user_id=user_id,
+                message=message,
+            )
+
         memory_key = self._memory_key(
             agent_id=agent.id,
             user_id=user_id,
@@ -214,6 +277,7 @@ class AgentMemoryService:
             agent=agent,
             user_id=user_id,
             room_id=room_id,
+            question=message,
         )
 
         prompt = ChatPromptTemplate.from_messages(
@@ -240,6 +304,61 @@ class AgentMemoryService:
         )
         self._save_turn(memory_key, message, reply)
         return reply
+
+    def _infer_persona_data_type(self, message: str) -> str:
+        lowered = message.lower()
+        if any(keyword in message for keyword in ("简历", "教育经历", "项目经历", "工作经历")):
+            return "resume_text"
+        if any(keyword in message for keyword in ("搜索", "查了", "关键词", "query")):
+            return "search_query"
+        if any(keyword in lowered for keyword in ("click_", "view_", "apply_", "action_log")):
+            return "action_log"
+        return "chat_log"
+
+    async def _chat_with_persona_agent(self, *, agent: Agent, user_id: int, message: str) -> str:
+        from datetime import datetime, timezone
+
+        result = await skill_registry.execute(
+            "analyze_user_persona",
+            data_type=self._infer_persona_data_type(message),
+            raw_content=message,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+        )
+        if result.get("result") != "success":
+            return result.get("summary") or "画像分析暂时不可用，请稍后再试。"
+
+        profile = result.get("profile") or {}
+        meta = result.get("meta") or {}
+        skills = profile.get("hard_skills") or []
+        intents = profile.get("career_intent") or {}
+
+        skill_text = "、".join(
+            f"{item.get('name')}({item.get('confidence', 0)})"
+            for item in skills[:8]
+            if isinstance(item, dict) and item.get("name")
+        ) or "暂未识别到明确技能"
+
+        intent_parts = []
+        if intents.get("target_position"):
+            intent_parts.append(f"目标岗位：{intents['target_position']}")
+        if intents.get("target_city"):
+            intent_parts.append(f"目标城市：{intents['target_city']}")
+        if intents.get("preferred_cities"):
+            intent_parts.append(f"偏好城市：{intents['preferred_cities']}")
+        if intents.get("salary_expectation_lower") or intents.get("salary_expectation_upper"):
+            intent_parts.append(
+                f"薪资期望：{intents.get('salary_expectation_lower', '?')}-{intents.get('salary_expectation_upper', '?')}K"
+            )
+        intent_text = "；".join(intent_parts) or "暂未识别到明确职业意向"
+
+        return (
+            "已完成用户画像分析并写入画像库。\n\n"
+            f"- 路由分支：{result.get('route_branch') or 'unknown'}\n"
+            f"- 累计标签：{meta.get('tag_count', 0)} 个，平均置信度：{meta.get('average_confidence', 0)}\n"
+            f"- 技能画像：{skill_text}\n"
+            f"- 职业意向：{intent_text}\n\n"
+            "后续你继续发聊天记录、简历文本、搜索词或行为日志，我会在现有画像上做增量更新。"
+        )
 
 
 agent_memory_service = AgentMemoryService()

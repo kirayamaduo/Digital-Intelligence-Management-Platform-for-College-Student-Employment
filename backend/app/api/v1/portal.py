@@ -102,6 +102,26 @@ async def portal_jobs(
         }
         for j in result.scalars().all()
     ]
+    if keyword or city:
+        try:
+            from ...services.user_event_service import record_user_event
+            await record_user_event(
+                db,
+                user_id=int(current_user["sub"]),
+                event_type="job_search",
+                content=" ".join(part for part in [keyword or "", city or ""] if part),
+                source="portal.jobs",
+                metadata={
+                    "keyword": keyword,
+                    "city": city,
+                    "result_count": len(items),
+                    "rag_candidate": False,
+                },
+                auto_process=True,
+                commit=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[user-event] job_search skip: {exc}")
     return ApiResponse(data={"total": total, "items": items})
 
 
@@ -140,6 +160,25 @@ async def portal_articles(
         }
         for a in result.scalars().all()
     ]
+    if keyword:
+        try:
+            from ...services.user_event_service import record_user_event
+            await record_user_event(
+                db,
+                user_id=int(current_user["sub"]),
+                event_type="article_search",
+                content=keyword,
+                source="portal.articles",
+                metadata={
+                    "keyword": keyword,
+                    "result_count": len(items),
+                    "rag_candidate": True,
+                },
+                auto_process=True,
+                commit=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[user-event] article_search skip: {exc}")
     return ApiResponse(data={"total": total, "items": items})
 
 
@@ -400,6 +439,27 @@ async def submit_crawl_request(
         origin=body.origin or "api",
         auto_execute=True,
     )
+    try:
+        from ...services.user_event_service import record_user_event
+        await record_user_event(
+            db,
+            user_id=int(current_user["sub"]),
+            event_type="article_search",
+            content=f"{body.reason} {body.url}".strip(),
+            source="crawl_request",
+            source_id=res.get("id", ""),
+            metadata={
+                "url": body.url,
+                "reason": body.reason,
+                "origin": body.origin,
+                "status": res.get("status"),
+                "rag_candidate": True,
+            },
+            auto_process=True,
+            commit=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[user-event] crawl_request skip: {exc}")
     return ApiResponse(data=res)
 
 

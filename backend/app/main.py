@@ -1,5 +1,6 @@
 """FastAPI 应用入口"""
 from contextlib import asynccontextmanager
+import asyncio
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -84,6 +85,26 @@ async def persist_chat_message(
             except Exception as exc:
                 print(f"[moderation] analyze error: {exc}")
 
+        if user_id is not None:
+            try:
+                from .services.user_event_service import record_user_event
+                await record_user_event(
+                    session,
+                    user_id=user_id,
+                    event_type="chat_message",
+                    content=content,
+                    source="chat",
+                    source_id=msg.id,
+                    metadata={
+                        "room_id": room_id,
+                        "message_id": msg.id,
+                        "rag_candidate": True,
+                    },
+                    auto_process=True,
+                )
+            except Exception as exc:
+                print(f"[user-event] chat_message skip: {exc}")
+
         await session.commit()
         return msg.id, msg.created_at
 
@@ -152,8 +173,34 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"⚠️ 默认数字员工初始化警告: {e}")
 
+    user_event_task = None
+    knowledge_index_task = None
+    try:
+        from .workers.user_event_worker import user_event_loop
+        user_event_task = asyncio.create_task(
+            user_event_loop(async_session_factory, interval_seconds=600)
+        )
+        print("✅ 用户事件画像闭环 worker 已启动")
+    except Exception as e:
+        print(f"⚠️ 用户事件 worker 启动警告: {e}")
+    try:
+        from .workers.knowledge_index_worker import knowledge_index_loop
+        knowledge_index_task = asyncio.create_task(
+            knowledge_index_loop(async_session_factory, interval_seconds=900)
+        )
+        print("✅ 知识库自动向量化 worker 已启动")
+    except Exception as e:
+        print(f"⚠️ 知识库向量化 worker 启动警告: {e}")
+
     yield
     # Shutdown
+    for task in (user_event_task, knowledge_index_task):
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     await close_db()
     print("👋 应用已关闭")
 
