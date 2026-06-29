@@ -21,6 +21,7 @@ from .user_event_service import process_user_events, record_user_event
 
 
 POLICY_JOB_WORKFLOW_CODE = "policy_job_recommend_coze_v1"
+PERSONA_WORKFLOW_CODE = "career_persona_matrix_v1"
 
 POLICY_JOB_MERMAID = """flowchart LR
   A["触发入口<br/>群聊 mention / 数字员工 / 管理端"] --> B["意图识别"]
@@ -75,6 +76,80 @@ POLICY_JOB_DEFINITION = {
     },
 }
 
+PERSONA_MATRIX_MERMAID = """flowchart LR
+  A["业务事件<br/>聊天 / 搜索 / 简历 / 行为"] --> B["事件清洗与去噪"]
+  B --> C["多源画像抽取"]
+  C --> D["标签矩阵归一"]
+  D --> E["画像置信合并"]
+  E --> F["写回用户画像"]
+  F --> G["业务侧可见"]
+  G --> H["推荐与工作流可调用"]
+"""
+
+PERSONA_MATRIX_DEFINITION = {
+    "nodes": [
+        {"id": "event_ingestion", "name": "业务事件采集", "type": "service"},
+        {"id": "noise_filter", "name": "事件清洗与去噪", "type": "rule"},
+        {"id": "chat_parser", "name": "聊天意图抽取", "type": "llm"},
+        {"id": "search_parser", "name": "搜索偏好抽取", "type": "llm"},
+        {"id": "resume_parser", "name": "简历能力抽取", "type": "llm"},
+        {"id": "matrix_normalizer", "name": "标签矩阵归一", "type": "service"},
+        {"id": "persona_merger", "name": "画像置信合并", "type": "workflow"},
+        {"id": "business_sync", "name": "业务侧可见", "type": "service"},
+    ],
+    "edges": [
+        ["event_ingestion", "noise_filter"],
+        ["noise_filter", "chat_parser"],
+        ["noise_filter", "search_parser"],
+        ["noise_filter", "resume_parser"],
+        ["chat_parser", "matrix_normalizer"],
+        ["search_parser", "matrix_normalizer"],
+        ["resume_parser", "matrix_normalizer"],
+        ["matrix_normalizer", "persona_merger"],
+        ["persona_merger", "business_sync"],
+    ],
+    "input_schema": {
+        "user_id": "int",
+        "event_type": "chat | query | resume | behavior | workflow",
+        "content": "string",
+        "metadata": "object",
+    },
+    "output_schema": {
+        "profile": "object",
+        "tag_matrix": "array",
+        "evidence": "array",
+        "confidence": "float",
+        "updated_fields": "array",
+    },
+}
+
+DEFAULT_WORKFLOW_SPECS = [
+    {
+        "code": POLICY_JOB_WORKFLOW_CODE,
+        "name": "政策匹配与岗位推荐闭环",
+        "workflow_type": "integration",
+        "source": "coze",
+        "version": "1.0.0",
+        "description": "从当前用户画像和问题出发，检索政策、岗位知识库，生成岗位与政策建议，并把交互沉淀回画像事件。",
+        "trigger_modes": ["chat_mention", "agent_panel", "admin_manual", "batch"],
+        "definition": POLICY_JOB_DEFINITION,
+        "mermaid": POLICY_JOB_MERMAID,
+        "status": "active",
+    },
+    {
+        "code": PERSONA_WORKFLOW_CODE,
+        "name": "用户画像标签矩阵闭环",
+        "workflow_type": "persona",
+        "source": "builtin",
+        "version": "1.0.0",
+        "description": "消费用户聊天、搜索、简历和行为事件，抽取标签矩阵，合并置信度后写回用户画像，并供推荐和工作流调用。",
+        "trigger_modes": ["event_sink", "batch", "admin_manual"],
+        "definition": PERSONA_MATRIX_DEFINITION,
+        "mermaid": PERSONA_MATRIX_MERMAID,
+        "status": "active",
+    },
+]
+
 
 def _workflow_to_dict(workflow: WorkflowDefinition) -> dict[str, Any]:
     return {
@@ -114,25 +189,20 @@ def _run_to_dict(run: WorkflowRun) -> dict[str, Any]:
 
 async def ensure_default_workflows(session_factory: async_sessionmaker[AsyncSession]) -> int:
     async with session_factory() as db:
-        existing = await db.scalar(
-            select(WorkflowDefinition).where(WorkflowDefinition.code == POLICY_JOB_WORKFLOW_CODE)
-        )
-        if existing:
-            return 0
-        db.add(WorkflowDefinition(
-            code=POLICY_JOB_WORKFLOW_CODE,
-            name="政策匹配与岗位推荐闭环",
-            workflow_type="integration",
-            source="coze",
-            version="1.0.0",
-            description="从当前用户画像和问题出发，检索政策/岗位知识库，生成岗位与政策建议，并把交互沉淀回画像事件。",
-            trigger_modes=["chat_mention", "agent_panel", "admin_manual", "batch"],
-            definition=POLICY_JOB_DEFINITION,
-            mermaid=POLICY_JOB_MERMAID,
-            status="active",
-        ))
-        await db.commit()
-        return 1
+        codes = [item["code"] for item in DEFAULT_WORKFLOW_SPECS]
+        rows = (
+            await db.execute(select(WorkflowDefinition.code).where(WorkflowDefinition.code.in_(codes)))
+        ).scalars().all()
+        existing_codes = set(rows)
+        created = 0
+        for spec in DEFAULT_WORKFLOW_SPECS:
+            if spec["code"] in existing_codes:
+                continue
+            db.add(WorkflowDefinition(**spec))
+            created += 1
+        if created:
+            await db.commit()
+        return created
 
 
 async def list_workflows(db: AsyncSession) -> list[dict[str, Any]]:

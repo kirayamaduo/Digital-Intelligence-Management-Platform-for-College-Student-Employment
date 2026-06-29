@@ -3,7 +3,7 @@
     <div class="toolbar">
       <div>
         <h2>工作流管理</h2>
-        <p>查看平台工作流定义、触发方式、运行记录，以及画像处理和知识库向量化状态。</p>
+        <p>统一查看平台工作流、触发入口、运行状态，以及画像处理和知识库向量化闭环。</p>
       </div>
       <div class="toolbar-actions">
         <button class="btn" @click="refreshAll">刷新</button>
@@ -16,7 +16,7 @@
     <div v-if="message" class="notice">{{ message }}</div>
 
     <div class="workflow-grid">
-      <div
+      <button
         v-for="item in workflowList"
         :key="item.id"
         class="card workflow-card"
@@ -24,41 +24,68 @@
         @click="selectWorkflow(item)"
       >
         <div class="workflow-top">
-          <strong>{{ item.name }}</strong>
           <span class="type-pill">{{ typeText(item.workflow_type) }}</span>
+          <span class="workflow-version">{{ item.version || '-' }}</span>
         </div>
-        <p>{{ item.description }}</p>
-        <div class="trigger-row">
-          <span v-for="mode in item.trigger_modes || []" :key="mode">{{ triggerText(mode) }}</span>
+        <strong class="workflow-name">{{ item.name }}</strong>
+        <p>{{ briefDescription(item.description) }}</p>
+        <div class="workflow-meta">
+          <span>{{ item.trigger_modes?.length || 0 }} 个触发入口</span>
+          <span>{{ item.source || 'builtin' }}</span>
         </div>
-      </div>
+        <div class="mermaid-preview" v-html="diagramHtml[item.code] || '<span>图例加载中</span>'"></div>
+      </button>
     </div>
 
-    <div v-if="selectedWorkflow" class="detail-grid">
-      <div class="card">
-        <div class="card-header">
-          <span class="card-title">工作流图例</span>
-          <span class="muted">{{ selectedWorkflow.source }} · {{ selectedWorkflow.version }}</span>
+    <div v-if="selectedWorkflow" class="card detail-panel">
+      <div class="detail-head">
+        <div>
+          <span class="type-pill">{{ typeText(selectedWorkflow.workflow_type) }}</span>
+          <h3>{{ selectedWorkflow.name }}</h3>
+          <p>{{ selectedWorkflow.description }}</p>
         </div>
-        <div class="flow-legend">
-          <template v-for="(node, index) in selectedNodes" :key="node.id">
-            <div class="flow-node">
+        <div class="detail-meta">
+          <span>来源：{{ selectedWorkflow.source || '-' }}</span>
+          <span>版本：{{ selectedWorkflow.version || '-' }}</span>
+          <span>状态：{{ selectedWorkflow.status || '-' }}</span>
+        </div>
+      </div>
+
+      <div class="detail-grid">
+        <div class="detail-main">
+          <div class="card-header">
+            <span class="card-title">Mermaid 图例</span>
+            <span class="muted">点击卡片后展示完整视图</span>
+          </div>
+          <div class="mermaid-full" v-html="diagramHtml[selectedWorkflow.code] || ''"></div>
+          <details class="mermaid-box">
+            <summary>查看 Mermaid 源码</summary>
+            <pre>{{ selectedWorkflow.mermaid }}</pre>
+          </details>
+        </div>
+
+        <div class="detail-side">
+          <div class="card-header">
+            <span class="card-title">触发入口</span>
+            <span class="muted">预留创建/编排接口</span>
+          </div>
+          <div class="trigger-row">
+            <span v-for="mode in selectedWorkflow.trigger_modes || []" :key="mode">{{ triggerText(mode) }}</span>
+          </div>
+
+          <div class="node-list">
+            <div v-for="node in selectedNodes" :key="node.id">
               <b>{{ node.name }}</b>
               <span>{{ node.type }}</span>
             </div>
-            <div v-if="index < selectedNodes.length - 1" class="flow-arrow">→</div>
-          </template>
+          </div>
         </div>
-        <details class="mermaid-box">
-          <summary>查看 Mermaid 源码</summary>
-          <pre>{{ selectedWorkflow.mermaid }}</pre>
-        </details>
       </div>
 
-      <div class="card run-card">
+      <div v-if="canRunSelectedWorkflow" class="run-card">
         <div class="card-header">
           <span class="card-title">手动试运行</span>
-          <span class="muted">当前登录用户画像</span>
+          <span class="muted">集成工作流可从后台直接触发</span>
         </div>
         <textarea
           v-model="runQuery"
@@ -169,23 +196,42 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import mermaid from 'mermaid'
 import api from '../../api'
+
+mermaid.initialize({
+  startOnLoad: false,
+  securityLevel: 'loose',
+  theme: 'base',
+  themeVariables: {
+    primaryColor: '#f7f7f4',
+    primaryTextColor: '#24303a',
+    primaryBorderColor: '#9aa7b3',
+    lineColor: '#7f8a94',
+    secondaryColor: '#eef3f8',
+    tertiaryColor: '#ffffff',
+    fontFamily: 'Inter, "Microsoft YaHei", sans-serif',
+  },
+})
 
 const status = ref<any>({})
 const workflowList = ref<any[]>([])
 const runs = ref<any[]>([])
 const selectedWorkflow = ref<any>(null)
+const diagramHtml = ref<Record<string, string>>({})
 const runQuery = ref('我是软件工程应届生，想在成都找 Java 后端，有什么政策和岗位建议？')
 const runResult = ref<any>(null)
 const running = ref(false)
 const message = ref('')
+let renderSeq = 0
 
 const persona = computed(() => status.value.persona || {})
 const knowledge = computed(() => status.value.knowledge || {})
 const vectorDb = computed(() => status.value.vector_db || {})
 const workers = computed(() => status.value.workers || {})
 const selectedNodes = computed(() => selectedWorkflow.value?.definition?.nodes || [])
+const canRunSelectedWorkflow = computed(() => selectedWorkflow.value?.code === 'policy_job_recommend_coze_v1')
 
 async function fetchStatus() {
   try {
@@ -211,6 +257,7 @@ async function fetchWorkflows() {
   const res: any = await api.get('/api/v1/workflows')
   workflowList.value = res.data || []
   if (!selectedWorkflow.value && workflowList.value.length) selectedWorkflow.value = workflowList.value[0]
+  await renderWorkflowDiagrams()
 }
 
 async function fetchRuns() {
@@ -222,6 +269,22 @@ async function refreshAll() {
   message.value = ''
   const results = await Promise.allSettled([fetchStatus(), fetchWorkflows(), fetchRuns()])
   if (results.some(item => item.status === 'rejected')) message.value = '部分数据加载失败'
+}
+
+async function renderWorkflowDiagrams() {
+  await nextTick()
+  const rendered: Record<string, string> = {}
+  for (const item of workflowList.value) {
+    if (!item.code || !item.mermaid) continue
+    try {
+      const id = `workflow_${item.code.replace(/[^a-zA-Z0-9_]/g, '_')}_${renderSeq++}`
+      const { svg } = await mermaid.render(id, item.mermaid)
+      rendered[item.code] = svg
+    } catch {
+      rendered[item.code] = `<pre>${escapeHtml(item.mermaid)}</pre>`
+    }
+  }
+  diagramHtml.value = rendered
 }
 
 function selectWorkflow(item: any) {
@@ -282,7 +345,8 @@ function triggerText(mode: string) {
     chat_mention: '群聊 @',
     agent_panel: '数字员工',
     admin_manual: '管理员',
-    batch: '批处理'
+    batch: '批处理',
+    event_sink: '事件沉淀'
   }
   return map[mode] || mode || '-'
 }
@@ -295,6 +359,20 @@ function sourceText(source: string) {
     massive_vector_seed_v1: '行为'
   }
   return map[source] || source || '-'
+}
+
+function briefDescription(value: string) {
+  if (!value) return '暂无描述'
+  return value.length > 52 ? `${value.slice(0, 52)}...` : value
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;')
 }
 
 function formatDate(value: string) {
@@ -342,26 +420,38 @@ onMounted(refreshAll)
 
 .workflow-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 16px;
   margin-bottom: 18px;
 }
 
 .workflow-card {
+  text-align: left;
   cursor: pointer;
   border-radius: 6px;
+  background: var(--bg-primary);
+  color: inherit;
+  min-height: 300px;
 }
 
 .workflow-card.active {
   border-color: var(--primary);
+  box-shadow: 0 8px 26px rgba(68, 93, 123, 0.12);
 }
 
-.workflow-top {
+.workflow-top,
+.workflow-meta,
+.detail-head {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  align-items: center;
-  margin-bottom: 8px;
+  align-items: flex-start;
+}
+
+.workflow-name {
+  display: block;
+  margin-top: 12px;
+  font-size: 17px;
 }
 
 .workflow-card p {
@@ -369,7 +459,13 @@ onMounted(refreshAll)
   font-size: 13px;
   line-height: 1.7;
   min-height: 44px;
-  margin: 0 0 12px;
+  margin: 8px 0 10px;
+}
+
+.workflow-version,
+.workflow-meta {
+  color: var(--text-tertiary);
+  font-size: 12px;
 }
 
 .type-pill,
@@ -385,44 +481,78 @@ onMounted(refreshAll)
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin: 10px 0 16px;
+}
+
+.mermaid-preview {
+  height: 132px;
+  margin-top: 14px;
+  padding: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  overflow: hidden;
+}
+
+.mermaid-preview :deep(svg),
+.mermaid-full :deep(svg) {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+.detail-panel {
+  margin-bottom: 16px;
+}
+
+.detail-head {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--border-light);
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+}
+
+.detail-head h3 {
+  margin: 8px 0 6px;
+  font-size: 20px;
+}
+
+.detail-head p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.8;
+}
+
+.detail-meta {
+  display: grid;
+  gap: 8px;
+  min-width: 180px;
+  color: var(--text-tertiary);
+  font-size: 13px;
+  text-align: right;
 }
 
 .detail-grid,
 .split-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(340px, 0.7fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.65fr);
   gap: 16px;
   margin-bottom: 16px;
 }
 
-.flow-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  padding: 10px 0 4px;
+.detail-main,
+.detail-side,
+.run-card {
+  border: 1px solid var(--border-light);
+  padding: 16px;
+  background: var(--bg-primary);
 }
 
-.flow-node {
-  min-width: 130px;
-  border: 1px solid var(--border-color);
-  padding: 10px 12px;
+.mermaid-full {
+  height: 320px;
+  padding: 12px;
   background: var(--bg-secondary);
-}
-
-.flow-node b,
-.flow-node span {
-  display: block;
-}
-
-.flow-node span {
-  margin-top: 3px;
-  color: var(--text-tertiary);
-  font-size: 12px;
-}
-
-.flow-arrow {
-  color: var(--text-tertiary);
+  border: 1px solid var(--border-light);
+  overflow: auto;
 }
 
 .mermaid-box {
@@ -435,6 +565,28 @@ onMounted(refreshAll)
   background: var(--bg-secondary);
   padding: 12px;
   overflow: auto;
+}
+
+.node-list {
+  display: grid;
+  gap: 8px;
+}
+
+.node-list div {
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  padding: 10px 12px;
+}
+
+.node-list b,
+.node-list span {
+  display: block;
+}
+
+.node-list span {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  margin-top: 3px;
 }
 
 .run-card textarea {
@@ -493,13 +645,18 @@ onMounted(refreshAll)
 @media (max-width: 1100px) {
   .toolbar,
   .detail-grid,
-  .split-grid {
+  .split-grid,
+  .detail-head {
     grid-template-columns: 1fr;
     display: grid;
   }
 
   .toolbar {
     display: block;
+  }
+
+  .detail-meta {
+    text-align: left;
   }
 }
 </style>
