@@ -38,6 +38,10 @@
         <strong>{{ knowledge.total_vectors ?? 0 }}</strong>
       </div>
       <div class="metric-item">
+        <span class="metric-label">通用向量</span>
+        <strong>{{ vectorDb.total_records ?? 0 }}</strong>
+      </div>
+      <div class="metric-item">
         <span class="metric-label">待向量化</span>
         <strong>{{ knowledge.pending_vectors ?? 0 }}</strong>
       </div>
@@ -48,6 +52,53 @@
     </div>
 
     <div v-if="message" class="notice">{{ message }}</div>
+
+    <div class="health-grid">
+      <div class="card health-card">
+        <div class="card-header">
+          <span class="card-title">向量数据库</span>
+          <span class="health-badge" :class="healthClass(vectorDb.health)">{{ healthText(vectorDb.health) }}</span>
+        </div>
+        <div class="health-line">
+          <span>记录总量</span>
+          <strong>{{ vectorDb.total_records ?? 0 }}</strong>
+        </div>
+        <div class="health-line">
+          <span>空向量</span>
+          <strong>{{ vectorDb.empty_records ?? 0 }}</strong>
+        </div>
+        <div class="health-line">
+          <span>默认维度</span>
+          <strong>{{ vectorDb.expected_hash_dim ?? '-' }}</strong>
+        </div>
+        <div class="probe-box">
+          <span>检索探针</span>
+          <b>{{ probeText(vectorDb.probe_status, vectorDb.probe_hits) }}</b>
+        </div>
+      </div>
+
+      <div class="card health-card">
+        <div class="card-header">
+          <span class="card-title">知识库向量</span>
+          <span class="health-badge" :class="healthClass(knowledge.health)">{{ healthText(knowledge.health) }}</span>
+        </div>
+        <div class="coverage-row">
+          <span>切块覆盖率</span>
+          <strong>{{ knowledge.coverage_percent ?? 0 }}%</strong>
+        </div>
+        <div class="coverage-track">
+          <i :style="{ width: `${Math.min(Number(knowledge.coverage_percent || 0), 100)}%` }"></i>
+        </div>
+        <div class="health-line">
+          <span>知识切块 / 向量</span>
+          <strong>{{ knowledge.total_chunks ?? 0 }} / {{ knowledge.total_vectors ?? 0 }}</strong>
+        </div>
+        <div class="probe-box">
+          <span>检索探针</span>
+          <b>{{ probeText(knowledge.probe_status, knowledge.probe_hits) }}</b>
+        </div>
+      </div>
+    </div>
 
     <div class="split-grid">
       <div class="card">
@@ -73,6 +124,29 @@
 
       <div class="card">
         <div class="card-header">
+          <span class="card-title">通用向量分布</span>
+          <span class="muted">vector_records</span>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>引用类型</th><th>向量数量</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in vectorDb.by_ref_type || []" :key="item.ref_type">
+              <td>{{ item.ref_type }}</td>
+              <td>{{ item.count }}</td>
+            </tr>
+            <tr v-if="!(vectorDb.by_ref_type || []).length">
+              <td colspan="2" class="empty-cell">暂无通用向量</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="split-grid">
+      <div class="card">
+        <div class="card-header">
           <span class="card-title">知识库来源分布</span>
           <span class="muted">worker: {{ workers.knowledge_index_loop || '-' }}</span>
         </div>
@@ -87,6 +161,27 @@
             </tr>
             <tr v-if="!Object.keys(knowledge.by_type || {}).length">
               <td colspan="2" class="empty-cell">暂无知识切块</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">向量维度分布</span>
+          <span class="muted">用于发现异常维度</span>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>维度</th><th>数量</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in vectorDb.dim_distribution || []" :key="item.dim">
+              <td>{{ item.dim }}</td>
+              <td>{{ item.count }}</td>
+            </tr>
+            <tr v-if="!(vectorDb.dim_distribution || []).length">
+              <td colspan="2" class="empty-cell">暂无维度统计</td>
             </tr>
           </tbody>
         </table>
@@ -128,6 +223,7 @@ const message = ref('')
 
 const persona = computed(() => status.value.persona || {})
 const knowledge = computed(() => status.value.knowledge || {})
+const vectorDb = computed(() => status.value.vector_db || {})
 const workers = computed(() => status.value.workers || {})
 
 async function fetchStatus() {
@@ -163,6 +259,24 @@ function formatDate(value: string) {
   return value ? value.slice(0, 16).replace('T', ' ') : '-'
 }
 
+function healthText(value: string) {
+  if (value === 'healthy') return '正常'
+  if (value === 'warning') return '需关注'
+  return '暂无数据'
+}
+
+function healthClass(value: string) {
+  if (value === 'healthy') return 'healthy'
+  if (value === 'warning') return 'warning'
+  return 'empty'
+}
+
+function probeText(status: string, hits: any[]) {
+  if (status === 'skipped_large') return '数据量大，已跳过'
+  if (status === 'error') return '探针异常'
+  return (hits || []).length ? '可命中' : '暂无命中'
+}
+
 onMounted(fetchStatus)
 </script>
 
@@ -196,7 +310,7 @@ onMounted(fetchStatus)
 
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 24px;
 }
@@ -229,6 +343,66 @@ onMounted(fetchStatus)
   font-size: 13px;
 }
 
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-bottom: 24px;
+}
+
+.health-card {
+  margin-bottom: 0;
+}
+
+.health-badge {
+  border: 1px solid var(--border-color);
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.health-badge.healthy {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.health-badge.warning {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.health-badge.empty {
+  color: var(--text-tertiary);
+}
+
+.health-line,
+.coverage-row,
+.probe-box {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 14px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.health-line span,
+.coverage-row span,
+.probe-box span {
+  color: var(--text-tertiary);
+}
+
+.coverage-track {
+  height: 8px;
+  border: 1px solid var(--border-light);
+  margin: 6px 0 12px;
+}
+
+.coverage-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent-sage);
+}
+
 .split-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -251,6 +425,7 @@ onMounted(fetchStatus)
 
 @media (max-width: 1080px) {
   .metric-grid,
+  .health-grid,
   .split-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

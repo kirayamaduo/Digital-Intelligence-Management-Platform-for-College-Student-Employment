@@ -177,7 +177,8 @@ async def get_workflow_status(
 ):
     """Status for persona processing and knowledge-vectorization loops."""
     from sqlalchemy import func
-    from ...models.models import KnowledgeChunk, KnowledgeVector, UserEvent
+    from ...models.models import KnowledgeChunk, KnowledgeVector, UserEvent, VectorRecord
+    from ...ai import vector_store
     from ...services.knowledge_index_service import knowledge_stats
 
     total_events = await db.scalar(select(func.count(UserEvent.id))) or 0
@@ -220,6 +221,75 @@ async def get_workflow_status(
             .limit(1)
         )
     ).scalar_one_or_none()
+    vector_record_total = await db.scalar(select(func.count(VectorRecord.id))) or 0
+    vector_record_empty = await db.scalar(
+        select(func.count(VectorRecord.id)).where(VectorRecord.dim <= 0)
+    ) or 0
+    vector_type_rows = (
+        await db.execute(
+            select(VectorRecord.ref_type, func.count(VectorRecord.id))
+            .group_by(VectorRecord.ref_type)
+            .order_by(func.count(VectorRecord.id).desc())
+        )
+    ).all()
+    vector_dim_rows = (
+        await db.execute(
+            select(VectorRecord.dim, func.count(VectorRecord.id))
+            .group_by(VectorRecord.dim)
+            .order_by(func.count(VectorRecord.id).desc())
+            .limit(8)
+        )
+    ).all()
+
+    knowledge_stats_data = await knowledge_stats(db)
+    knowledge_total = knowledge_stats_data.get("total_chunks", 0) or 0
+    knowledge_vectors = knowledge_stats_data.get("total_vectors", 0) or 0
+    knowledge_coverage = round((knowledge_vectors / knowledge_total) * 100, 2) if knowledge_total else 0.0
+
+    probe_query = "成都 数据分析 SQL Python 就业政策"
+    knowledge_probe_hits: list[dict] = []
+    knowledge_probe_status = "empty"
+    vector_probe_hits: list[dict] = []
+    vector_probe_status = "empty"
+    if knowledge_vectors == 0:
+        knowledge_probe_status = "empty"
+    elif knowledge_vectors > 5000:
+        knowledge_probe_status = "skipped_large"
+    else:
+        try:
+            from ...services.knowledge_index_service import search_knowledge
+
+            knowledge_probe_hits = await search_knowledge(db, probe_query, top_k=3)
+            knowledge_probe_status = "hit" if knowledge_probe_hits else "miss"
+        except Exception:
+            knowledge_probe_hits = []
+            knowledge_probe_status = "error"
+    if vector_record_total == 0:
+        vector_probe_status = "empty"
+    elif vector_record_total > 5000:
+        vector_probe_status = "skipped_large"
+    else:
+        try:
+            vector_probe_hits = [
+                {"ref_id": ref_id, "score": round(score, 4)}
+                for ref_id, score in await vector_store.search(db, "job", probe_query, top_k=3)
+            ]
+            vector_probe_status = "hit" if vector_probe_hits else "miss"
+        except Exception:
+            vector_probe_hits = []
+            vector_probe_status = "error"
+
+    vector_health = "empty"
+    if vector_record_total and vector_record_empty == 0:
+        vector_health = "healthy"
+    elif vector_record_total:
+        vector_health = "warning"
+
+    knowledge_health = "empty"
+    if knowledge_total and pending_vectors == 0 and knowledge_vectors:
+        knowledge_health = "healthy"
+    elif knowledge_total:
+        knowledge_health = "warning"
 
     return {
         "code": 200,
@@ -246,8 +316,20 @@ async def get_workflow_status(
                 ],
             },
             "knowledge": {
-                **(await knowledge_stats(db)),
+                **knowledge_stats_data,
                 "pending_vectors": pending_vectors,
+                "coverage_percent": knowledge_coverage,
+                "health": knowledge_health,
+                "probe_query": probe_query,
+                "probe_status": knowledge_probe_status,
+                "probe_hits": [
+                    {
+                        "title": hit.get("title"),
+                        "source_type": hit.get("source_type"),
+                        "score": hit.get("score"),
+                    }
+                    for hit in knowledge_probe_hits
+                ],
                 "latest_chunk": {
                     "id": latest_chunk.id,
                     "source_type": latest_chunk.source_type,
@@ -255,6 +337,23 @@ async def get_workflow_status(
                     "title": latest_chunk.title,
                     "indexed_at": str(latest_chunk.indexed_at) if latest_chunk.indexed_at else None,
                 } if latest_chunk else None,
+            },
+            "vector_db": {
+                "health": vector_health,
+                "total_records": vector_record_total,
+                "empty_records": vector_record_empty,
+                "expected_hash_dim": vector_store.DIM,
+                "by_ref_type": [
+                    {"ref_type": ref_type, "count": count}
+                    for ref_type, count in vector_type_rows
+                ],
+                "dim_distribution": [
+                    {"dim": dim, "count": count}
+                    for dim, count in vector_dim_rows
+                ],
+                "probe_query": probe_query,
+                "probe_status": vector_probe_status,
+                "probe_hits": vector_probe_hits,
             },
             "workers": {
                 "persona_loop": "started_on_app_start",
