@@ -81,6 +81,12 @@ class SystemSettingsRequest(BaseModel):
     settings: dict
 
 
+class KnowledgeSearchRequest(BaseModel):
+    query: str
+    top_k: int = 8
+    source_types: Optional[list[str]] = None
+
+
 @router.get("/settings")
 async def get_settings(
     admin: dict = Depends(require_admin),
@@ -115,7 +121,148 @@ async def update_settings(
     return {"code": 200, "message": "设置已更新", "data": data}
 
 
+# ----- 知识库向量化 -----
+
+@router.get("/knowledge/stats")
+async def get_knowledge_stats(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    from ...services.knowledge_index_service import knowledge_stats
+    return {"code": 200, "data": await knowledge_stats(db)}
+
+
+@router.post("/knowledge/index-pending")
+async def index_pending_knowledge(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    from ...services.knowledge_index_service import index_all_pending
+    return {"code": 200, "data": await index_all_pending(db)}
+
+
+@router.post("/knowledge/rebuild")
+async def rebuild_knowledge(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    from ...services.knowledge_index_service import rebuild_all
+    return {"code": 200, "data": await rebuild_all(db)}
+
+
+@router.post("/knowledge/search")
+async def search_knowledge(
+    body: KnowledgeSearchRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    from ...services.knowledge_index_service import search_knowledge
+    return {
+        "code": 200,
+        "data": await search_knowledge(
+            db,
+            body.query,
+            top_k=body.top_k,
+            source_types=body.source_types,
+        ),
+    }
+
+
 # ----- 群组匹配规则 -----
+
+@router.get("/workflows/status")
+async def get_workflow_status(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """Status for persona processing and knowledge-vectorization loops."""
+    from sqlalchemy import func
+    from ...models.models import KnowledgeChunk, KnowledgeVector, UserEvent
+    from ...services.knowledge_index_service import knowledge_stats
+
+    total_events = await db.scalar(select(func.count(UserEvent.id))) or 0
+    pending_events = await db.scalar(
+        select(func.count(UserEvent.id)).where(UserEvent.processed == False)  # noqa: E712
+    ) or 0
+    processed_events = await db.scalar(
+        select(func.count(UserEvent.id)).where(UserEvent.processed == True)  # noqa: E712
+    ) or 0
+    failed_events = await db.scalar(
+        select(func.count(UserEvent.id)).where(UserEvent.process_error != "")
+    ) or 0
+
+    event_type_rows = (
+        await db.execute(
+            select(UserEvent.event_type, func.count(UserEvent.id))
+            .group_by(UserEvent.event_type)
+            .order_by(func.count(UserEvent.id).desc())
+            .limit(12)
+        )
+    ).all()
+    recent_errors = (
+        await db.execute(
+            select(UserEvent)
+            .where(UserEvent.process_error != "")
+            .order_by(UserEvent.created_at.desc(), UserEvent.id.desc())
+            .limit(8)
+        )
+    ).scalars().all()
+
+    pending_vectors = await db.scalar(
+        select(func.count(KnowledgeChunk.id))
+        .outerjoin(KnowledgeVector, KnowledgeVector.chunk_id == KnowledgeChunk.id)
+        .where(KnowledgeVector.id.is_(None))
+    ) or 0
+    latest_chunk = (
+        await db.execute(
+            select(KnowledgeChunk)
+            .order_by(KnowledgeChunk.indexed_at.desc(), KnowledgeChunk.updated_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    return {
+        "code": 200,
+        "data": {
+            "persona": {
+                "total_events": total_events,
+                "pending_events": pending_events,
+                "processed_events": processed_events,
+                "failed_events": failed_events,
+                "event_types": [
+                    {"event_type": event_type, "count": count}
+                    for event_type, count in event_type_rows
+                ],
+                "recent_errors": [
+                    {
+                        "id": event.id,
+                        "user_id": event.user_id,
+                        "event_type": event.event_type,
+                        "source": event.source,
+                        "error": event.process_error,
+                        "created_at": str(event.created_at) if event.created_at else None,
+                    }
+                    for event in recent_errors
+                ],
+            },
+            "knowledge": {
+                **(await knowledge_stats(db)),
+                "pending_vectors": pending_vectors,
+                "latest_chunk": {
+                    "id": latest_chunk.id,
+                    "source_type": latest_chunk.source_type,
+                    "source_id": latest_chunk.source_id,
+                    "title": latest_chunk.title,
+                    "indexed_at": str(latest_chunk.indexed_at) if latest_chunk.indexed_at else None,
+                } if latest_chunk else None,
+            },
+            "workers": {
+                "persona_loop": "started_on_app_start",
+                "knowledge_index_loop": "started_on_app_start",
+            },
+        },
+    }
+
 
 @router.get("/matching-rules")
 async def get_matching_rules(

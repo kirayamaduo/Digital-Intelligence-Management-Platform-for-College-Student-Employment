@@ -145,6 +145,33 @@ async def talk_to_agent(
         provider="deepseek",
     )
 
+    try:
+        from datetime import datetime, timezone
+        from ...services.user_event_service import record_user_event
+        event = await record_user_event(
+            db,
+            user_id=int(current_user["sub"]),
+            event_type="agent_talk",
+            content=message,
+            source="agent",
+            source_id=agent.id,
+            metadata={
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "role_type": agent.role_type,
+                "rag_candidate": True,
+            },
+            immediate=False,
+            auto_process=agent.role_type != "persona_analyst",
+            commit=False,
+        )
+        if agent.role_type == "persona_analyst":
+            event.processed = True
+            event.processed_at = datetime.now(timezone.utc)
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[user-event] agent_talk skip: {exc}")
+
     return ApiResponse(data={"reply": reply})
 
 

@@ -534,3 +534,62 @@ class DataQueryLog(Base):
     error_message = Column(String(500), default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     reviewed_at = Column(DateTime, nullable=True)
+
+
+class UserEvent(Base):
+    """统一用户行为事件池，用于画像闭环和后续 RAG 知识库入库候选。"""
+    __tablename__ = "user_events"
+    __table_args__ = (
+        Index("idx_user_events_user_processed", "user_id", "processed", "created_at"),
+        Index("idx_user_events_type_time", "event_type", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    event_type = Column(String(50), nullable=False)
+    content = Column(Text, default="")
+    source = Column(String(50), default="api")
+    source_id = Column(String(100), default="")
+    metadata_json = Column("metadata", JSON, default=dict)
+    processed = Column(Boolean, default=False)
+    processed_at = Column(DateTime, nullable=True)
+    process_error = Column(String(500), default="")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class KnowledgeChunk(Base):
+    """RAG 知识库切块，覆盖岗位、资讯、采集原文和高价值用户事件。"""
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        UniqueConstraint("source_type", "source_id", "chunk_index", name="uq_knowledge_chunk_source"),
+        Index("idx_knowledge_source", "source_type", "source_id"),
+        Index("idx_knowledge_updated", "updated_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_type = Column(String(30), nullable=False)  # job / article / ods / user_event
+    source_id = Column(Integer, nullable=False)
+    chunk_index = Column(Integer, default=0)
+    title = Column(String(300), default="")
+    content = Column(Text, default="")
+    source_url = Column(String(500), default="")
+    metadata_json = Column("metadata", JSON, default=dict)
+    content_hash = Column(String(64), default="", index=True)
+    indexed_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class KnowledgeVector(Base):
+    """RAG 知识库向量，和 chunk 一一对应。"""
+    __tablename__ = "knowledge_vectors"
+    __table_args__ = (
+        UniqueConstraint("chunk_id", name="uq_knowledge_vector_chunk"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    chunk_id = Column(Integer, ForeignKey("knowledge_chunks.id"), nullable=False, index=True)
+    vector = Column(JSON, default=list)
+    dim = Column(Integer, default=0)
+    embedding_model = Column(String(80), default="local-hashing-v1")
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
