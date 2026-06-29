@@ -1,126 +1,112 @@
 <template>
-  <div class="chat-page" style="display:grid;grid-template-columns:300px 1fr;gap:0;border:1px solid var(--border-color);">
-    <!-- 左侧面板 -->
-    <div style="border-right:1px solid var(--border-light);display:flex;flex-direction:column;">
-      <!-- 用户画像 -->
-      <div style="padding:16px;border-bottom:1px solid var(--border-light);">
-        <h3 style="font-size:15px;letter-spacing:0.08em;margin:0;">就业讨论群</h3>
-        <p style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">相似经历的同学在这里交流</p>
-        <div v-if="userProfile" style="margin-top:8px;font-size:12px;color:var(--text-secondary);line-height:1.6;font-family:var(--font-sans);">
+  <div class="chat-page">
+    <aside class="room-sidebar">
+      <div class="profile-block">
+        <h3>就业讨论群</h3>
+        <p>相似经历的同学在这里交流</p>
+        <div v-if="userProfile" class="profile-lines">
           <div v-if="userProfile.major">专业 · {{ userProfile.major }}</div>
           <div v-if="userProfile.target_city">城市 · {{ userProfile.target_city }}</div>
           <div v-if="userProfile.target_position">岗位 · {{ userProfile.target_position }}</div>
         </div>
       </div>
-      
-      <!-- 房间列表 -->
-      <div style="flex:1;overflow-y:auto;">
-        <div v-for="room in rooms" :key="room.id" 
+
+      <div class="room-list">
+        <div v-for="room in rooms" :key="room.id"
           class="room-item"
           :class="{ active: currentRoom?.id === room.id }"
           @click="selectRoom(room)">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="room-row">
             <div>
-              <div style="font-size:14px;font-weight:600;">{{ room.name }}</div>
-              <div style="font-size:12px;color:var(--text-tertiary);margin-top:2px;">
-                {{ room.member_count }} 人 · {{ room.tags?.slice(0,2).join('、') || '' }}
-              </div>
+              <div class="room-name">{{ room.name }}</div>
+              <div class="room-meta">{{ room.member_count }} 人 · {{ room.tags?.slice(0, 2).join('、') || '' }}</div>
             </div>
-            <button v-if="!isRoomJoined(room.id)" class="btn btn-sm" style="font-size:11px;padding:2px 10px;" @click.stop="joinRoom(room)">加入</button>
+            <button v-if="!isRoomJoined(room.id)" class="btn btn-sm join-btn" @click.stop="joinRoom(room)">加入</button>
           </div>
         </div>
       </div>
-      
-      <!-- 推荐群组 -->
-      <div v-if="recommendedRooms.length" style="border-top:1px solid var(--border-light);padding:12px 16px;background:var(--bg-secondary);">
-        <div style="font-size:12px;color:var(--text-tertiary);letter-spacing:0.05em;margin-bottom:8px;">智能推荐</div>
-        <div v-for="room in recommendedRooms" :key="'rec-'+room.id" 
-          style="padding:8px 4px;cursor:pointer;border-bottom:1px solid var(--border-light);"
-          @click="selectRoom(room)">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <div>
-              <div style="font-size:13px;font-weight:600;">{{ room.name }}</div>
-              <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px;">{{ room.match_reason }}</div>
-            </div>
-            <button class="btn btn-sm btn-primary" style="font-size:11px;padding:2px 10px;" @click.stop="joinRoom(room)">加入</button>
-          </div>
-        </div>
-      </div>
-      
-      <!-- 底部按钮 -->
-      <div style="padding:12px 16px;border-top:1px solid var(--border-light);display:flex;gap:8px;">
-        <button class="btn btn-sm" style="flex:1;justify-content:center;" @click="showCreateRoom = true">+ 创建群</button>
-        <button v-if="isAdmin" class="btn btn-sm" style="flex:1;justify-content:center;" @click="showInviteUser = true">拉人</button>
-      </div>
-    </div>
 
-    <!-- 右侧聊天区 -->
-    <div style="display:flex;flex-direction:column;height:600px;">
-      <template v-if="currentRoom">
-        <div style="padding:16px 24px;border-bottom:1px solid var(--border-light);">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div v-if="recommendedRooms.length" class="recommend-block">
+        <div class="section-label">智能推荐</div>
+        <div v-for="room in recommendedRooms" :key="'rec-' + room.id" class="recommend-room" @click="selectRoom(room)">
+          <div class="room-row">
             <div>
-              <h3 style="font-size:16px;letter-spacing:0.05em;margin:0;">{{ currentRoom.name }}</h3>
-              <p style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">
-                {{ currentRoom.description }} · {{ roomMembers.length }} 位成员
-              </p>
+              <div class="recommend-name">{{ room.name }}</div>
+              <div class="recommend-reason">{{ room.match_reason }}</div>
+            </div>
+            <button class="btn btn-sm btn-primary join-btn" @click.stop="joinRoom(room)">加入</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn btn-sm" @click="showCreateRoom = true">+ 创建群</button>
+        <button v-if="isAdmin" class="btn btn-sm" @click="showInviteUser = true">拉人</button>
+      </div>
+    </aside>
+
+    <main class="chat-main">
+      <template v-if="currentRoom">
+        <header class="chat-header">
+          <div class="room-row">
+            <div>
+              <h3>{{ currentRoom.name }}</h3>
+              <p>{{ currentRoom.description }} · {{ roomMembers.length }} 位成员</p>
             </div>
             <button v-if="!isRoomJoined(currentRoom.id)" class="btn btn-sm btn-primary" @click="joinRoom(currentRoom)">加入群聊</button>
           </div>
-          <!-- 成员列表 -->
-          <div v-if="roomMembers.length" style="margin-top:8px;display:flex;gap:4px;flex-wrap:wrap;">
-            <span v-for="m in roomMembers" :key="m.id" class="tag" style="font-size:11px;padding:1px 8px;">
-              {{ m.nickname || m.username }}
-            </span>
+          <div v-if="roomMembers.length" class="member-row">
+            <span v-for="m in roomMembers" :key="m.id" class="tag member-tag">{{ m.nickname || m.username }}</span>
           </div>
-        </div>
-        
-        <div ref="msgContainer" style="flex:1;overflow-y:auto;padding:16px 24px;">
-          <!-- @机器人 快捷提示 -->
-          <div v-if="agents.length" style="margin-bottom:12px;padding:8px 12px;background:var(--bg-secondary);font-size:12px;color:var(--text-tertiary);line-height:1.8;border:1px solid var(--border-light);">
-            在消息中输入 <code style="background:var(--bg-tertiary);padding:1px 4px;">@机器人名 问题</code> 可召唤AI助手：
-            <span v-for="a in agents" :key="a.id" class="tag" style="margin:2px;cursor:pointer;" @click="insertMention(a.name)">@{{ a.name }}</span>
-          </div>
-          <div v-for="msg in messages" :key="msg.id" 
-            style="margin-bottom:16px;"
-            :style="{textAlign: msg.user_id === currentUserId && !msg.is_agent && msg.user_id !== 0 ? 'right' : 'left'}">
-            <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:4px;font-family:var(--font-sans);">
-              <span v-if="msg.user_id === 0" style="color:var(--accent-sage);font-weight:600;">AI</span>
-              <span v-else>{{ msg.nickname || msg.username || '用户' }}</span>
-              <span style="margin-left:8px;">{{ formatTime(msg.created_at) }}</span>
+        </header>
+
+        <div ref="msgContainer" class="message-list">
+          <div v-if="showMentionHint" class="mention-hint">
+            <div class="mention-copy">
+              <strong>@ 数字员工</strong>
+              <span>可在群聊中一键召唤，绑定工作流的员工会直接执行对应流程。</span>
             </div>
-            <div style="display:inline-block;padding:10px 16px;font-size:14px;line-height:1.7;max-width:75%;font-family:var(--font-sans);white-space:pre-wrap;"
-              :style="{
-                background: msg.is_agent || msg.user_id === 0 ? 'var(--bg-primary)' : msg.user_id === currentUserId ? 'var(--bg-tertiary)' : 'var(--bg-secondary)',
-                border: msg.is_agent || msg.user_id === 0 ? '1px solid var(--accent-sage)' : 'none',
-                borderLeft: msg.is_agent || msg.user_id === 0 ? '3px solid var(--accent-sage)' : 'none',
-              }">
+            <div class="mention-chips">
+              <button v-for="agent in mentionAgents" :key="agent.id" type="button"
+                class="mention-chip"
+                :class="{ workflow: isWorkflowAgent(agent) }"
+                @click="insertMention(agent.name)">
+                @{{ agent.name }}
+                <small v-if="isWorkflowAgent(agent)">工作流</small>
+              </button>
+            </div>
+            <button class="mention-close" type="button" title="关闭提示" @click="closeMentionHint">×</button>
+          </div>
+
+          <div v-for="msg in messages" :key="msg.id"
+            class="message-row"
+            :class="{ mine: msg.user_id === currentUserId && !msg.is_agent && msg.user_id !== 0 }">
+            <div class="message-author">
+              <span v-if="msg.user_id === 0" class="system-author">AI</span>
+              <span v-else>{{ msg.nickname || msg.username || '用户' }}</span>
+              <span>{{ formatTime(msg.created_at) }}</span>
+            </div>
+            <div class="message-bubble" :class="{ agent: msg.is_agent || msg.user_id === 0, mine: msg.user_id === currentUserId }">
               {{ msg.content }}
             </div>
           </div>
-          <div v-if="messages.length === 0" style="text-align:center;color:var(--text-tertiary);padding:80px 0;font-size:14px;">
-            暂无消息，发送第一条消息吧
-          </div>
+          <div v-if="messages.length === 0" class="empty-chat">暂无消息，发送第一条消息吧</div>
         </div>
-        
-        <div style="padding:12px 24px;border-top:1px solid var(--border-light);display:flex;gap:8px;align-items:center;">
-          <input v-model="newMessage" class="form-input" placeholder="输入消息..." 
-            @keyup.enter="sendMessage" style="flex:1;" />
+
+        <footer class="composer">
+          <input ref="inputRef" v-model="newMessage" class="form-input" placeholder="输入消息..." @keyup.enter="sendMessage" />
           <button class="btn btn-primary" @click="sendMessage" :disabled="!wsConnected">
             {{ wsConnected ? '发送' : '连接中...' }}
           </button>
-        </div>
+        </footer>
       </template>
       <template v-else>
-        <div style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);font-size:15px;letter-spacing:0.05em;">
-          选择一个讨论群组<br>或点击左侧「推荐」快速加入
-        </div>
+        <div class="empty-room">选择一个讨论群组<br />或从左侧推荐快速加入</div>
       </template>
-    </div>
+    </main>
 
-    <!-- 创建房间对话框 -->
     <div v-if="showCreateRoom" class="dialog-overlay" @click.self="showCreateRoom = false">
-      <div class="card" style="width:400px;margin:auto;position:relative;top:50%;transform:translateY(-50%);">
+      <div class="card dialog-card">
         <div class="card-header">
           <span class="card-title">创建讨论群</span>
           <button class="btn btn-text" @click="showCreateRoom = false">关闭</button>
@@ -128,7 +114,7 @@
         <form @submit.prevent="createRoom">
           <div class="form-group">
             <label class="form-label">群组名称</label>
-            <input v-model="roomForm.name" class="form-input" required placeholder="如：成都前端求职群" />
+            <input v-model="roomForm.name" class="form-input" required placeholder="例如：成都前端求职群" />
           </div>
           <div class="form-group">
             <label class="form-label">描述</label>
@@ -136,9 +122,9 @@
           </div>
           <div class="form-group">
             <label class="form-label">标签（逗号分隔）</label>
-            <input v-model="roomForm.tagsText" class="form-input" placeholder="成都, 前端, 2025届" />
+            <input v-model="roomForm.tagsText" class="form-input" placeholder="成都, 前端, 2026届" />
           </div>
-          <div style="display:flex;gap:12px;justify-content:flex-end;">
+          <div class="dialog-actions">
             <button type="button" class="btn" @click="showCreateRoom = false">取消</button>
             <button type="submit" class="btn btn-primary">创建</button>
           </div>
@@ -146,28 +132,25 @@
       </div>
     </div>
 
-    <!-- 拉人对话框 -->
     <div v-if="showInviteUser" class="dialog-overlay" @click.self="showInviteUser = false">
-      <div class="card" style="width:480px;margin:auto;position:relative;top:50%;transform:translateY(-50%);max-height:80vh;overflow-y:auto;">
+      <div class="card dialog-card wide">
         <div class="card-header">
           <span class="card-title">邀请用户加入群组</span>
           <button class="btn btn-text" @click="showInviteUser = false">关闭</button>
         </div>
-        <div v-if="!currentRoom" style="text-align:center;padding:32px;color:var(--text-tertiary);">请先选择一个群组</div>
+        <div v-if="!currentRoom" class="empty-dialog">请先选择一个群组</div>
         <div v-else>
-          <p style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;">
-            将用户添加到「{{ currentRoom.name }}」
-          </p>
+          <p class="invite-copy">将用户添加到「{{ currentRoom.name }}」</p>
           <table class="data-table">
-            <thead><tr><th>用户名</th><th>昵称</th><th>头像信息</th><th></th></tr></thead>
+            <thead><tr><th>用户名</th><th>昵称</th><th>画像信息</th><th></th></tr></thead>
             <tbody>
               <tr v-for="u in allUsers" :key="u.id">
                 <td>{{ u.username }}</td>
                 <td>{{ u.nickname || '-' }}</td>
-                <td style="font-size:12px;color:var(--text-tertiary);">{{ [u.major, u.target_city].filter(Boolean).join(' · ') || '-' }}</td>
+                <td class="muted">{{ [u.major, u.target_city].filter(Boolean).join(' · ') || '-' }}</td>
                 <td>
                   <button v-if="!isRoomMember(u.id)" class="btn btn-sm" @click="inviteUser(u.id)">邀请</button>
-                  <span v-else style="font-size:12px;color:var(--text-tertiary);">已在群</span>
+                  <span v-else class="muted">已在群内</span>
                 </td>
               </tr>
             </tbody>
@@ -190,26 +173,37 @@ const currentRoom = ref<any>(null)
 const messages = ref<any[]>([])
 const newMessage = ref('')
 const msgContainer = ref<HTMLDivElement>()
+const inputRef = ref<HTMLInputElement>()
 const currentUserId = ref(0)
 const roomMembers = ref<any[]>([])
 const joinedRoomIds = ref<Set<number>>(new Set())
 const allUsers = ref<any[]>([])
 const userProfile = ref<any>(null)
+const agents = ref<any[]>([])
+const mentionHintClosedFor = ref(localStorage.getItem('chatMentionHintClosedFor') || '')
 
 let ws: WebSocket | null = null
+let agentsTimer: number | undefined
 const wsConnected = ref(false)
 
 const showCreateRoom = ref(false)
 const roomForm = ref({ name: '', description: '', tagsText: '' })
 const showInviteUser = ref(false)
-const agents = ref<any[]>([])
 
 const isAdmin = computed(() => authStore.isAdmin)
+const myJoinedRoomIds = computed(() => new Set(rooms.value.filter(r => r.is_member).map(r => r.id)))
+const mentionAgents = computed(() => agents.value.filter(a => a.status !== 'disabled'))
+const mentionSignature = computed(() => mentionAgents.value.map(a => `${a.id}:${a.name}:${a.role_type}:${(a.skills || []).join(',')}`).sort().join('|'))
+const showMentionHint = computed(() => mentionAgents.value.length > 0 && mentionHintClosedFor.value !== mentionSignature.value)
 
-// 当前用户的已加入房间ID集合（从 API 返回的 is_member 构建）
-const myJoinedRoomIds = computed(() => new Set(
-  rooms.value.filter(r => r.is_member).map(r => r.id)
-))
+function isWorkflowAgent(agent: any) {
+  return agent.role_type === 'workflow_runner' || (agent.skills || []).some((skill: string) => skill.startsWith('run_workflow:'))
+}
+
+function closeMentionHint() {
+  mentionHintClosedFor.value = mentionSignature.value
+  localStorage.setItem('chatMentionHintClosedFor', mentionHintClosedFor.value)
+}
 
 function isRoomJoined(roomId: number) {
   return myJoinedRoomIds.value.has(roomId) || joinedRoomIds.value.has(roomId)
@@ -219,27 +213,32 @@ async function fetchAgents() {
   try {
     const res: any = await api.get('/api/v1/agents')
     agents.value = res.data || []
-  } catch { agents.value = [] }
+  } catch {
+    agents.value = []
+  }
 }
 
 function insertMention(name: string) {
   newMessage.value = `@${name} `
-  const input = document.querySelector<HTMLInputElement>('.chat-page input')
-  input?.focus()
+  nextTick(() => inputRef.value?.focus())
 }
 
 async function fetchRooms() {
   try {
     const res: any = await api.get('/api/v1/chat/rooms')
     rooms.value = res.data || []
-  } catch { rooms.value = [] }
+  } catch {
+    rooms.value = []
+  }
 }
 
 async function fetchRecommended() {
   try {
     const res: any = await api.get('/api/v1/chat/recommended')
     recommendedRooms.value = res.data || []
-  } catch { recommendedRooms.value = [] }
+  } catch {
+    recommendedRooms.value = []
+  }
 }
 
 async function fetchUserProfile() {
@@ -254,7 +253,9 @@ async function fetchAllUsers() {
   try {
     const res: any = await api.get('/api/v1/users')
     allUsers.value = res.data?.items || []
-  } catch { allUsers.value = [] }
+  } catch {
+    allUsers.value = []
+  }
 }
 
 function isRoomMember(userId: number) {
@@ -310,10 +311,7 @@ async function joinRoom(room: any) {
   try {
     await api.post(`/api/v1/chat/rooms/${room.id}/join`)
     joinedRoomIds.value.add(room.id)
-    // Refresh room members
-    if (currentRoom.value?.id === room.id) {
-      fetchRoomDetail(room.id)
-    }
+    if (currentRoom.value?.id === room.id) fetchRoomDetail(room.id)
     fetchRooms()
     fetchRecommended()
   } catch {}
@@ -331,27 +329,20 @@ async function selectRoom(room: any) {
   currentRoom.value = room
   messages.value = []
   roomMembers.value = []
-  
-  if (ws) { ws.close(); ws = null }
-  
-  // Fetch room detail (with members)
-  await fetchRoomDetail(room.id)
-  if (!isRoomJoined(room.id)) {
-    return
+  if (ws) {
+    ws.close()
+    ws = null
   }
-  
-  // Fetch message history
+  await fetchRoomDetail(room.id)
+  if (!isRoomJoined(room.id)) return
   try {
     const res: any = await api.get(`/api/v1/chat/rooms/${room.id}/messages`, { params: { page: 1, page_size: 50 } })
     messages.value = res.data?.items || []
     sortMessages()
   } catch {}
-  
-  // Connect WebSocket
   connectWS(room.id)
-  
   await nextTick()
-  if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+  scrollToBottom()
 }
 
 async function fetchRoomDetail(roomId: number) {
@@ -359,9 +350,7 @@ async function fetchRoomDetail(roomId: number) {
     const res: any = await api.get(`/api/v1/chat/rooms/${roomId}`)
     if (res.data) {
       roomMembers.value = res.data.members || []
-      if (res.data.is_member !== false) {
-        joinedRoomIds.value.add(roomId)
-      }
+      if (res.data.is_member !== false) joinedRoomIds.value.add(roomId)
     }
   } catch {}
 }
@@ -369,21 +358,18 @@ async function fetchRoomDetail(roomId: number) {
 function connectWS(roomId: number) {
   const token = localStorage.getItem('access_token')
   if (!token) return
-
   const userId = authStore.user?.id || userProfile.value?.id || currentUserId.value
   currentUserId.value = userId
-  
-  if (ws) { ws.close(); ws = null }
-  
+  if (ws) {
+    ws.close()
+    ws = null
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const host = window.location.host
-  ws = new WebSocket(`${protocol}//${host}/ws/chat/${roomId}?token=${encodeURIComponent(token)}`)
-  
+  ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat/${roomId}?token=${encodeURIComponent(token)}`)
   ws.onopen = () => {
     wsConnected.value = true
     ws?.send(JSON.stringify({ type: 'auth', token }))
   }
-  
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
@@ -397,11 +383,10 @@ function connectWS(roomId: number) {
         display_order: data.display_order ?? data.id,
       })
     } else if (data.type === 'agent_reply') {
-      // AI机器人回复
       upsertMessage({
         id: data.id || Date.now(),
         room_id: roomId,
-        user_id: -data.agent_id, // 负ID表示机器人
+        user_id: -data.agent_id,
         username: data.agent_name,
         content: data.content,
         created_at: data.timestamp,
@@ -429,12 +414,10 @@ function connectWS(roomId: number) {
       })
     }
   }
-  
   ws.onclose = () => {
     wsConnected.value = false
     ws = null
   }
-  
   ws.onerror = () => {
     wsConnected.value = false
   }
@@ -443,24 +426,23 @@ function connectWS(roomId: number) {
 function sendMessage() {
   if (!newMessage.value.trim() || !ws || !wsConnected.value) return
   const content = newMessage.value
-  // 乐观渲染：立即显示用户消息，不必等WS广播回来
   messages.value.push({
     id: Date.now(),
     user_id: currentUserId.value,
     username: authStore.user?.username || '我',
-    content: content,
+    content,
     created_at: new Date().toISOString(),
     display_order: Date.now(),
     _optimistic: true,
   })
   ws.send(JSON.stringify({ type: 'message', content }))
   newMessage.value = ''
-  nextTick(() => { if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight })
+  scrollToBottom()
 }
 
 async function createRoom() {
   try {
-    const tags = roomForm.value.tagsText ? roomForm.value.tagsText.split(',').map((s: string) => s.trim()) : []
+    const tags = roomForm.value.tagsText ? roomForm.value.tagsText.split(',').map((s: string) => s.trim()).filter(Boolean) : []
     await api.post('/api/v1/chat/rooms', {
       name: roomForm.value.name,
       description: roomForm.value.description,
@@ -491,19 +473,272 @@ onMounted(() => {
   fetchUserProfile()
   fetchAllUsers()
   fetchAgents()
+  agentsTimer = window.setInterval(fetchAgents, 30000)
   if (authStore.user?.id) currentUserId.value = authStore.user.id
 })
 
-onUnmounted(() => { if (ws) ws.close() })
+onUnmounted(() => {
+  if (ws) ws.close()
+  if (agentsTimer) window.clearInterval(agentsTimer)
+})
 </script>
 
 <style scoped>
+.chat-page {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  border: 1px solid var(--border-color);
+  min-height: 600px;
+}
+.room-sidebar {
+  border-right: 1px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  min-height: 600px;
+}
+.profile-block {
+  padding: 16px;
+  border-bottom: 1px solid var(--border-light);
+}
+.profile-block h3, .chat-header h3 {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+}
+.profile-block p, .chat-header p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.profile-lines {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  font-family: var(--font-sans);
+}
+.room-list {
+  flex: 1;
+  overflow-y: auto;
+}
 .room-item {
   padding: 12px 16px;
   cursor: pointer;
   border-bottom: 1px solid var(--border-light);
   transition: background 0.15s;
 }
-.room-item:hover { background: var(--bg-secondary); }
-.room-item.active { background: var(--bg-secondary); border-left: 2px solid var(--accent-vermilion); }
+.room-item:hover, .room-item.active { background: var(--bg-secondary); }
+.room-item.active { border-left: 2px solid var(--accent-vermilion); }
+.room-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.room-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.room-meta, .recommend-reason {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+.recommend-block {
+  border-top: 1px solid var(--border-light);
+  padding: 12px 16px;
+  background: var(--bg-secondary);
+}
+.section-label {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  letter-spacing: 0.05em;
+  margin-bottom: 8px;
+}
+.recommend-room {
+  padding: 8px 4px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-light);
+}
+.recommend-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.join-btn {
+  font-size: 11px;
+  padding: 2px 10px;
+}
+.sidebar-actions {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-light);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.chat-main {
+  display: flex;
+  flex-direction: column;
+  height: 600px;
+}
+.chat-header {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--border-light);
+}
+.member-row {
+  margin-top: 8px;
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.member-tag {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+.message-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 24px;
+}
+.mention-hint {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(160px, 260px) 1fr auto;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+}
+.mention-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.mention-copy strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.mention-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mention-chip {
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mention-chip.workflow {
+  border-color: var(--accent-sage);
+}
+.mention-chip small {
+  color: var(--accent-sage);
+  font-size: 10px;
+}
+.mention-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+.message-row {
+  margin-bottom: 16px;
+  text-align: left;
+}
+.message-row.mine { text-align: right; }
+.message-author {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-bottom: 4px;
+  font-family: var(--font-sans);
+  display: flex;
+  gap: 8px;
+}
+.message-row.mine .message-author { justify-content: flex-end; }
+.system-author {
+  color: var(--accent-sage);
+  font-weight: 600;
+}
+.message-bubble {
+  display: inline-block;
+  padding: 10px 16px;
+  font-size: 14px;
+  line-height: 1.7;
+  max-width: 75%;
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  background: var(--bg-secondary);
+}
+.message-bubble.mine {
+  background: var(--bg-tertiary);
+}
+.message-bubble.agent {
+  background: var(--bg-primary);
+  border: 1px solid var(--accent-sage);
+  border-left: 3px solid var(--accent-sage);
+}
+.empty-chat, .empty-room, .empty-dialog {
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 14px;
+}
+.empty-chat { padding: 80px 0; }
+.empty-room {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.8;
+}
+.composer {
+  padding: 12px 24px;
+  border-top: 1px solid var(--border-light);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.composer .form-input { flex: 1; }
+.dialog-card {
+  width: min(420px, calc(100vw - 32px));
+  margin: auto;
+  position: relative;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.dialog-card.wide {
+  width: min(620px, calc(100vw - 32px));
+  max-height: 80vh;
+  overflow-y: auto;
+}
+.dialog-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+}
+.invite-copy {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+.muted {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+@media (max-width: 900px) {
+  .chat-page { grid-template-columns: 1fr; }
+  .room-sidebar { min-height: auto; border-right: 0; border-bottom: 1px solid var(--border-light); }
+  .mention-hint { grid-template-columns: 1fr auto; }
+  .mention-chips { grid-column: 1 / -1; }
+}
 </style>
