@@ -188,8 +188,23 @@ const workers = computed(() => status.value.workers || {})
 const selectedNodes = computed(() => selectedWorkflow.value?.definition?.nodes || [])
 
 async function fetchStatus() {
-  const res: any = await api.get('/api/v1/admin/workflows/status')
-  status.value = res.data || {}
+  try {
+    const res: any = await api.get('/api/v1/admin/workflows/status')
+    status.value = res.data || {}
+  } catch {
+    const stats: any = await api.get('/api/v1/knowledge/stats')
+    status.value = {
+      ...status.value,
+      knowledge: {
+        ...(status.value.knowledge || {}),
+        ...(stats.data || {}),
+      },
+      persona: status.value.persona || {},
+      vector_db: status.value.vector_db || {},
+      workers: status.value.workers || {},
+    }
+    throw new Error('workflow status fallback used')
+  }
 }
 
 async function fetchWorkflows() {
@@ -204,11 +219,9 @@ async function fetchRuns() {
 }
 
 async function refreshAll() {
-  try {
-    await Promise.all([fetchStatus(), fetchWorkflows(), fetchRuns()])
-  } catch {
-    message.value = '数据加载失败'
-  }
+  message.value = ''
+  const results = await Promise.allSettled([fetchStatus(), fetchWorkflows(), fetchRuns()])
+  if (results.some(item => item.status === 'rejected')) message.value = '部分数据加载失败'
 }
 
 function selectWorkflow(item: any) {

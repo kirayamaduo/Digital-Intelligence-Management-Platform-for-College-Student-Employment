@@ -76,6 +76,7 @@
               <option value="safety_auditor">安全审核员</option>
               <option value="persona_analyst">画像分析员</option>
               <option value="knowledge_rag_specialist">知识库检索员</option>
+              <option value="workflow_policy_job_recommender">政策岗位匹配员</option>
             </select>
           </div>
           <div class="form-group">
@@ -142,6 +143,7 @@ const roleLabels: Record<string, string> = {
   safety_auditor: '安全审核',
   persona_analyst: '画像分析',
   knowledge_rag_specialist: '知识库检索',
+  workflow_policy_job_recommender: '集成工作流',
 }
 
 const availableSkills = ref<any[]>([])
