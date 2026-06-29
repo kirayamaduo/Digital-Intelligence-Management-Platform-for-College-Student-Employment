@@ -3,7 +3,7 @@
     <div class="toolbar">
       <div>
         <h2>工作流管理</h2>
-        <p>面向大量工作流的库视图。卡片只展示摘要，详情、编辑和创建都在弹窗里完成。</p>
+        <p>面向大量工作流的库视图。普通创建用于登记定义和图例；工作流生成会先产出可编辑草稿，真正自动执行仍需接入执行器。</p>
       </div>
       <div class="toolbar-actions">
         <button class="btn" @click="refreshAll">刷新</button>
@@ -23,10 +23,7 @@
       <input v-model="keyword" class="form-input" placeholder="搜索工作流名称、描述、code" />
       <select v-model="typeFilter" class="form-input">
         <option value="">全部类型</option>
-        <option value="integration">集成工作流</option>
-        <option value="persona">画像工作流</option>
-        <option value="rag">RAG 工作流</option>
-        <option value="system">系统工作流</option>
+        <option v-for="item in workflowTypeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
       </select>
       <select v-model="statusFilter" class="form-input">
         <option value="">全部状态</option>
@@ -158,6 +155,9 @@
 
         <div v-else class="modal-body">
           <div v-if="modalMode === 'ai'" class="ai-builder">
+            <p>
+              工作流生成会根据业务目标生成 code、类型、触发方式、Definition JSON 和 Mermaid 图例。生成结果是草稿，管理员保存后进入工作流库；需要自动运行的工作流还要绑定后端执行器。
+            </p>
             <textarea v-model="builderPrompt" class="form-input" rows="4" placeholder="描述你想要的业务闭环，例如：当学生频繁搜索考公政策时，自动检索政策、生成备考计划，并沉淀到画像。" />
             <button class="btn btn-primary" :disabled="drafting || !builderPrompt.trim()" @click="generateDraft">
               {{ drafting ? '生成中...' : '生成工作流草稿' }}
@@ -175,12 +175,10 @@
             </label>
             <label>
               <span>类型</span>
-              <select v-model="form.workflow_type" class="form-input">
-                <option value="integration">集成工作流</option>
-                <option value="persona">画像工作流</option>
-                <option value="rag">RAG 工作流</option>
-                <option value="system">系统工作流</option>
-              </select>
+              <input v-model="form.workflow_type" class="form-input" list="workflow-type-options" placeholder="可选择，也可输入自定义类型，如 scholarship" />
+              <datalist id="workflow-type-options">
+                <option v-for="item in workflowTypeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+              </datalist>
             </label>
             <label>
               <span>状态</span>
@@ -224,6 +222,7 @@
           <label class="field-block">
             <span>Definition JSON</span>
             <textarea v-model="definitionText" class="form-input code-area" rows="8" />
+            <small>Definition 会保存工作流结构、节点、输入输出等配置；只有接入后端执行器的工作流才能自动执行。</small>
           </label>
 
           <div class="modal-actions">
@@ -299,6 +298,20 @@ const knowledge = computed(() => status.value.knowledge || {})
 const vectorDb = computed(() => status.value.vector_db || {})
 const workers = computed(() => status.value.workers || {})
 const activeNodes = computed(() => activeWorkflow.value?.definition?.nodes || [])
+const baseWorkflowTypes = [
+  { value: 'integration', label: '集成工作流' },
+  { value: 'persona', label: '画像工作流' },
+  { value: 'rag', label: 'RAG 工作流' },
+  { value: 'system', label: '系统工作流' },
+]
+const workflowTypeOptions = computed(() => {
+  const map = new Map(baseWorkflowTypes.map(item => [item.value, item.label]))
+  workflowList.value.forEach(item => {
+    if (item.workflow_type && !map.has(item.workflow_type)) map.set(item.workflow_type, item.workflow_type)
+  })
+  if (form.value.workflow_type && !map.has(form.value.workflow_type)) map.set(form.value.workflow_type, form.value.workflow_type)
+  return Array.from(map.entries()).map(([value, label]) => ({ value, label }))
+})
 const filteredWorkflows = computed(() => workflowList.value.filter(item => {
   const text = `${item.name} ${item.code} ${item.description}`.toLowerCase()
   return (!keyword.value || text.includes(keyword.value.toLowerCase()))
@@ -513,8 +526,7 @@ async function runWorkflow() {
 }
 
 function typeText(type: string) {
-  const map: Record<string, string> = { integration: '集成工作流', persona: '画像工作流', rag: 'RAG 工作流', system: '系统工作流' }
-  return map[type] || type || '-'
+  return workflowTypeOptions.value.find(item => item.value === type)?.label || type || '-'
 }
 
 function statusText(status: string) {
@@ -842,6 +854,18 @@ onMounted(refreshAll)
   padding: 14px;
   background: var(--bg-secondary);
   margin-bottom: 16px;
+}
+
+.ai-builder p,
+.field-block small {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.field-block small {
+  margin: 0;
 }
 
 .run-card textarea {
