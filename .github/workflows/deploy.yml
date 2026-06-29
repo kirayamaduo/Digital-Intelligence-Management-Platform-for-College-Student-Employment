@@ -8,17 +8,32 @@ jobs:
   deploy:
     name: Rsync to server
     runs-on: ubuntu-latest
-    if: ${{ secrets.DEPLOY_HOST != '' && secrets.DEPLOY_PASSWORD != '' }}
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check deploy secrets
+        run: |
+          if [ -z "${DEPLOY_HOST}" ] || [ -z "${DEPLOY_PASSWORD}" ]; then
+            echo "未配置 DEPLOY_HOST / DEPLOY_PASSWORD，跳过部署。"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+        id: guard
+
+      - name: Checkout
+        if: ${{ steps.guard.outputs.skip == 'false' }}
+        uses: actions/checkout@v4
 
       - name: Install sshpass
+        if: ${{ steps.guard.outputs.skip == 'false' }}
         run: sudo apt-get update && sudo apt-get install -y sshpass rsync
 
       - name: Push to server
+        if: ${{ steps.guard.outputs.skip == 'false' }}
         env:
           SSHPASS: ${{ secrets.DEPLOY_PASSWORD }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
         run: |
           export SSHPASS
