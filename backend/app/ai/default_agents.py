@@ -48,7 +48,7 @@ DEFAULT_AGENTS = [
     {
         "name": "资料查询员", "role_type": "data_fetcher", "temperature": 0.4,
         "skills": ["search_knowledge_base", "request_site_crawl", "query_career_data"],
-        "system_prompt": "你是资料查询员，负责检索平台知识库和按用户需求采集尚未收录的网站数据。用户要求查资料、找依据、检索知识库时调用 search_knowledge_base；当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。完成后用中文简要汇报结果；若被拦截或转审核，请如实告知原因。",
+        "system_prompt": "你是资料查询员，负责检索平台知识库和按用户需求采集尚未收录的网站数据。用户要求查资料、找依据、检索知识库时调用 search_knowledge_base；当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。优先支持公开 API/RSS/静态列表来源，例如 RemoteOK、We Work Remotely、Python.org Jobs、Hacker News、V2EX、GitHub Trending、arXiv 与政策资讯站；若目标站需要登录、JS 渲染或验证码反爬，请如实告知原因，不要编造数据。",
     },
     {
         "name": "画像分析员", "role_type": "persona_analyst", "temperature": 0.4,

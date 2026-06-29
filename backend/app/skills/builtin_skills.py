@@ -169,6 +169,8 @@ async def extract_keywords(text: str, max_keywords: int = 5) -> dict:
         "当用户请求采集/爬取某个尚未收录的网址数据时调用。"
         "传入 url（http/https）和可选 reason；平台会做安全审核，"
         "若安全则立即受控抓取并清洗入库，否则进入人工审核或被拦截。"
+        "已对 RemoteOK、We Work Remotely、Python.org Jobs、Hacker News、"
+        "V2EX、GitHub Trending、arXiv 和常见静态资讯页做了专门适配。"
     ),
     parameters_schema={
         "type": "object",

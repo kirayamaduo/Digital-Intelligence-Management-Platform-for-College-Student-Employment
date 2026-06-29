@@ -199,13 +199,14 @@ CareerPlan/
 │   │   │   ├── query.py             # 智能问数（受控只读 SQL）+ 我的问数历史
 │   │   │   ├── portal.py            # 🆕 用户门户：资讯/概览/单聊/相似同学推荐
 │   │   │   └── admin.py             # 系统设置
-│   │   ├── collectors/scraper.py    # 爬虫引擎 (5种数据源)
+│   │   ├── collectors/scraper.py    # 多源爬虫引擎 (API/RSS/静态页/通用岗位页)
 │   │   ├── services/
 │   │   │   ├── cleaner.py           # 数据清洗函数（旧版）
 │   │   │   ├── rules_engine.py      # 规则引擎（新版，DB驱动）
 │   │   │   └── ws_manager.py        # WebSocket 连接管理器
 │   │   ├── models/models.py         # 11 张 ORM 表
 │   │   └── main.py                  # 应用入口 + WS端点
+│   ├── tests/                       # 自检/集成/演示脚本
 │   ├── seed.py                      # 生产环境初始化脚本
 │   └── requirements.txt
 │
@@ -240,7 +241,11 @@ CareerPlan/
 │           ├── profile/             # 个人画像（专业/城市/岗位/阶段/技能）
 │           └── auth/                # 登录/注册
 │
-├── user_prototype/                  # 用户端静态 HTML 原型（设计评审用）
+├── docs/
+│   ├── *.md                         # 需求、评审与说明文档
+│   └── prototypes/user/             # 用户端静态 HTML 原型（设计评审用）
+├── start.bat / start.sh             # 一键启动脚本
+├── setup_api_key.bat / setup_api_key.sh # API Key 配置脚本
 └── README.md
 ```
 
@@ -253,7 +258,8 @@ CareerPlan/
 │                      数据采集层                               │
 │  [政府网站]──┐                                               │
 │  [招聘平台]──┼──→ httpx + BeautifulSoup → OddsCollectedRecord│
-│  [技术社区]──┘                        (ODS原始数据)           │
+│  [RSS/API]───┤                        (ODS原始数据)           │
+│  [技术社区]──┘                                               │
 └─────────────────────────────────────────────────────────────┘
                      │ 自动清洗钩子
                      ▼
@@ -266,7 +272,7 @@ CareerPlan/
 │  └─ remove:  公司后缀清理                                     │
 │                     │                                          │
 │                     ▼                                          │
-│              DwdJobPost (DWD明细数据)                          │
+│              DwdJobPost / DwdCareerArticles (DWD明细数据)       │
 └─────────────────────────────────────────────────────────────┘
                      │
                      ▼
@@ -333,8 +339,8 @@ CareerPlan/
 
 爬虫不写死选择器，按站点能力分层处理：
 
-- **真实可抓的实时来源**：RemoteOK（公共 JSON API，实时远程岗位）、V2EX 酷工作、GitHub Trending。
-- **国内真实源（实测可用）**：中国政府网最新政策、教育部新闻、国家大学生就业服务平台、研招网考研资讯、四川省教育厅（资讯类）；成都人才网、清华大学就业网（岗位类，LLM 抽取）。
+- **真实可抓的实时来源**：RemoteOK（公共 JSON API，实时远程岗位）、We Work Remotely（官方 RSS）、Python.org Jobs（静态列表）、Hacker News（Algolia API 招聘线索）、V2EX 酷工作、GitHub Trending、arXiv（官方 Atom API，AI/CS 资讯）。
+- **国内真实源（实测可用）**：中国政府网、教育部、科技部、国家统计局 RSS、中国教育考试网、学信网、国家大学生就业服务平台、研招网、四川省教育厅、四川省人社厅、北京市人社局、广东省教育厅、重庆市人社局、清华/川大/华科等高校就业网；默认国内源可运行 `python tests/check_crawl_cn.py` 验证。
 - **任意静态招聘页**：抓取正文后用 **LLM 智能抽取**结构化岗位（title/company/city/salary…），无 key 时退化为正则兜底。
 - **Boss直聘 / 拉勾 等**：需要登录 + JS 渲染 + 风控验证码，服务器端直接 GET 只能拿到空壳/验证页。系统会**识别为反爬并如实反馈**（状态 failed），**绝不编造数据**。要硬抓这类站点需无头浏览器 + 验证码方案，且违反其 ToS，本项目不做。
 
@@ -344,7 +350,7 @@ CareerPlan/
 
 1. **规则安全闸**：拦截非 http(s)、内网/保留 IP、localhost、异常端口（防 SSRF）。
 2. **自动判级**：安全审核员 LLM 判 normal/low → 立即受控抓取（保证聊天即时性）；medium/high → 进人工复核队列（管理员 approve/reject）。
-3. **受控执行**：复用现有爬虫引擎 → ODS → 清洗 → DWD → 向量索引，全程 `crawl_requests` 表可审计。**不执行 agent 生成的任意代码**。
+3. **受控执行**：复用现有爬虫引擎 → ODS → 岗位清洗入 `DwdJobPost` / 资讯入 `DwdCareerArticles` → 向量索引，全程 `crawl_requests` 表可审计。**不执行 agent 生成的任意代码**。
 
 ### 多 Agent 协作（编排者–工人模式）
 
@@ -380,8 +386,8 @@ CareerPlan/
 | 数据 | 数量 | 说明 |
 |------|------|------|
 | 用户 | 6 | admin + 5 个带画像的普通用户 |
-| 数字员工 | 3 | 政策解读/数据分析/安全审核 |
-| 数据源 | 9 | 政府网站 + V2EX + GitHub + 招聘平台 |
+| 数字员工 | 8 | 政策解读/数据分析/资料查询/职业规划等 |
+| 数据源 | 28 | 政府网站 + 国内高校就业网 + 招聘平台 + RSS/API + 技术社区 |
 | 频道 | 8 | 前端/后端/考研/产品/实习/AI/公考/远程 |
 | 频道消息 | 18 | 含@机器人的示例对话 |
 | 清洗规则 | 18 | 城市/学历/公司/标题标准化规则 |
@@ -401,7 +407,7 @@ CareerPlan/
 智能问数 → 自然语言→受控只读SQL→图表/表格+中文解释(+我的问数历史)
 数字员工 → 选择Agent对话(function calling 查库作答)
 讨论交流 → 群聊(加入/@机器人) + 单聊(1:1 私信, WS)
-智能推荐 → 相似同学(画像打分)→发起单聊 / 推荐讨论组→加入
+智能推荐 → 相似同学(规则+轻量向量混合)→发起单聊 / 推荐讨论组→加入
 ↓
 画像更新 → 推荐与匹配重新计算
 ```

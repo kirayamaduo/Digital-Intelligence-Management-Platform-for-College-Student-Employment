@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models.models import (
     CrawlRequest,
     DataSource,
+    DwdCareerArticles,
     DwdJobPost,
     OddsCollectedRecord,
 )
@@ -115,6 +116,7 @@ async def execute_crawl(db: AsyncSession, req: CrawlRequest) -> str:
     from ..ai import vector_store
 
     prev_max_job = await db.scalar(select(func.max(DwdJobPost.id))) or 0
+    prev_max_article = await db.scalar(select(func.max(DwdCareerArticles.id))) or 0
     host = urlparse(req.url).hostname or "site"
     src = DataSource(
         name=f"用户申请-{host}",
@@ -141,6 +143,43 @@ async def execute_crawl(db: AsyncSession, req: CrawlRequest) -> str:
         req.reviewed_at = _now()
         await db.commit()
         return note
+
+    if scrape_res.get("type") == "article":
+        ods = (
+            await db.execute(
+                select(OddsCollectedRecord).where(
+                    OddsCollectedRecord.source_id == src.id,
+                    OddsCollectedRecord.processed == False,  # noqa: E712
+                )
+            )
+        ).scalars().all()
+        for it in ods:
+            it.processed = True
+
+        indexed = 0
+        new_articles = (
+            await db.execute(select(DwdCareerArticles).where(DwdCareerArticles.id > prev_max_article))
+        ).scalars().all()
+        for article in new_articles:
+            await vector_store.upsert(
+                db,
+                "article",
+                article.id,
+                f"{article.title} {article.summary} {article.source}",
+                commit=False,
+            )
+            indexed += 1
+        summary = (
+            f"抓取并入库 {scrape_res.get('inserted', scrape_res.get('found', 0))} 条文章/资讯，"
+            f"向量索引 {indexed} 条。"
+        )
+        if new_articles:
+            summary += " 示例：" + "、".join(a.title for a in new_articles[:3])
+        req.status = "done"
+        req.result_summary = summary[:500]
+        req.reviewed_at = _now()
+        await db.commit()
+        return summary
 
     # 清洗本次抓取产生的 ODS
     ods = (
