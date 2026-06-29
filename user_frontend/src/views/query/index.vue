@@ -1,16 +1,46 @@
 <template>
   <div>
+    <section class="experience-hero">
+      <div>
+        <div class="hero-kicker">DATA COPILOT</div>
+        <h2 class="hero-title">直接用中文问就业数据</h2>
+        <p class="hero-copy">
+          系统会把你的问题转换成只读查询，自动限制结果量，并给出 SQL、图表和解释。适合快速判断城市、岗位、薪资、政策资讯和采集趋势。
+        </p>
+        <div class="prompt-strip">
+          <button v-for="s in samples" :key="s" class="prompt-chip" @click="question = s">⌁ {{ s }}</button>
+        </div>
+      </div>
+      <div class="hero-panel">
+        <div class="hero-panel-title">安全边界</div>
+        <div class="check-list">
+          <div class="check-row done"><span class="check-dot">✓</span><span>只读查询，不修改数据库</span></div>
+          <div class="check-row done"><span class="check-dot">✓</span><span>自动 LIMIT，避免拖垮服务</span></div>
+          <div class="check-row done"><span class="check-dot">✓</span><span>结果可回看，便于复盘</span></div>
+        </div>
+      </div>
+    </section>
+
     <!-- 提问区 -->
     <div class="card">
-      <div class="card-header"><span class="card-title">用自然语言查询就业数据</span></div>
+      <div class="card-header">
+        <span class="card-title">用自然语言查询就业数据</span>
+        <span class="tag tag-info">Text-to-SQL</span>
+      </div>
       <div class="row" style="flex-wrap:nowrap;">
         <input v-model="question" class="form-input" style="flex:1;" placeholder="例如：成都地区岗位的地域分布如何？" @keyup.enter="ask" />
         <button class="btn btn-primary" @click="ask" :disabled="loading">{{ loading ? '查询中…' : '提问' }}</button>
       </div>
       <div class="row" style="margin-top:14px;gap:8px;">
         <span class="toolbar-hint">试试：</span>
-        <span v-for="s in samples" :key="s" class="tag" style="cursor:pointer;" @click="question = s">{{ s }}</span>
+        <button v-for="s in samples" :key="s" class="prompt-chip" @click="question = s">{{ s }}</button>
       </div>
+    </div>
+
+    <div v-if="loading" class="card loading-stack">
+      <div class="skeleton-line" style="width:45%;"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-line"></div>
     </div>
 
     <!-- 结果区 -->
@@ -25,7 +55,7 @@
       </div>
 
       <div class="sql-block">{{ result.generated_sql }}</div>
-      <p style="color:var(--text-primary);">{{ result.explanation }}</p>
+      <div class="ai-markdown" style="color:var(--text-primary);margin-bottom:12px;" v-html="renderAi(result.explanation || '')"></div>
 
       <div class="feed-tabs" style="margin-top:8px;">
         <button class="feed-tab" :class="{ active: view === 'chart' }" @click="setView('chart')" v-if="canChart">图表</button>
@@ -43,11 +73,15 @@
             </tr>
           </tbody>
         </table>
-        <div v-else class="empty-state">本次查询无结果</div>
+        <div v-else class="state-panel">
+          <div class="state-icon">0</div>
+          <div class="state-title">本次查询没有结果</div>
+          <div class="state-copy">可以去掉城市、薪资或时间限制后再问一次，或换成“分布 / 趋势 / Top N”这类问题。</div>
+        </div>
       </div>
     </div>
 
-    <div v-if="error" class="card"><div class="empty-state" style="color:var(--danger);">{{ error }}</div></div>
+    <div v-if="error" class="notice danger">{{ error }}</div>
 
     <p class="muted" style="font-size:13px;margin-top:8px;">
       需要采集新网站？请前往 <router-link to="/profile">个人画像 → 帮助与反馈</router-link> 提交申请。
@@ -66,7 +100,11 @@
           </tr>
         </tbody>
       </table>
-      <div v-else class="empty-state">暂无问数记录</div>
+      <div v-else class="state-panel compact">
+        <div class="state-icon">史</div>
+        <div class="state-title">还没有问数记录</div>
+        <div class="state-copy">问过的问题会保存在这里，点击历史记录可回看当时 SQL 和结果预览。</div>
+      </div>
     </div>
   </div>
 </template>
@@ -76,11 +114,14 @@ import { ref, nextTick, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
 import { chartBaseOption, chartColors } from '../../utils/chartTheme'
+import { renderAiMarkdown } from '../../utils/markdown'
 
 const samples = [
   '岗位的地域分布如何？',
   '最近一周的采集趋势怎样？',
   '薪资最高的岗位有哪些？',
+  '成都软件开发岗位平均薪资是多少？',
+  '政策资讯里和应届生补贴相关的内容有哪些？',
 ]
 
 const question = ref('')
@@ -93,6 +134,7 @@ const chartRef = ref<HTMLDivElement>()
 let chart: echarts.ECharts | null = null
 
 const canChart = ref(false)
+function renderAi(text: string) { return renderAiMarkdown(text) }
 
 async function ask() {
   if (!question.value.trim()) return

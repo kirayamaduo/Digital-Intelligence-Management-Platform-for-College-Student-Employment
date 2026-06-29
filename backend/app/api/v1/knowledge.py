@@ -4,15 +4,17 @@
 - 管理端：知识库统计、切片列表、重建索引，需管理员
 """
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import get_current_user, require_admin
-from ...db.database import get_db
+from ...db.database import async_session_factory, get_db
 from ...models.models import KnowledgeChunk
 from ...schemas.schemas import ApiResponse
 from ...ai import rag_service
+from .stream_utils import SSE_HEADERS, sse
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["知识库/RAG"])
 
@@ -31,6 +33,54 @@ async def policy_ask(
     """政策问答：基于知识库检索增强生成答案，并返回引用来源。"""
     result = await rag_service.answer(db, body.question.strip(), top_k=body.top_k)
     return ApiResponse(data=result)
+
+
+@router.post("/ask/stream")
+async def policy_ask_stream(
+    body: AskRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """政策问答：SSE 流式输出答案，并先返回引用来源。"""
+    question = body.question.strip()
+
+    async def event_stream():
+        async with async_session_factory() as db:
+            chunks = await rag_service.retrieve(db, question, top_k=body.top_k)
+            sources = rag_service.sources_from_chunks(chunks)
+            used_rag = bool(chunks)
+            yield sse("sources", {"sources": sources, "used_rag": used_rag})
+
+            if not chunks:
+                message = "知识库中暂未检索到与该问题相关的政策资料。你可以换个说法，或让管理员补充资料后重建索引。"
+                yield sse("delta", {"text": message})
+                yield sse("done", {"answer": message, "sources": [], "used_rag": False})
+                return
+
+            prompt = rag_service.build_answer_prompt(question, chunks)
+            from ...ai.llm_service import llm_service
+
+            full_answer: list[str] = []
+            try:
+                async for chunk in llm_service.stream_chat(
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3,
+                    source="rag",
+                ):
+                    if not chunk:
+                        continue
+                    full_answer.append(chunk)
+                    yield sse("delta", {"text": chunk})
+            except Exception as exc:  # noqa: BLE001
+                yield sse("error", {"message": f"政策问答响应异常：{str(exc)[:120]}"})
+                return
+
+            yield sse("done", {
+                "answer": "".join(full_answer),
+                "sources": sources,
+                "used_rag": True,
+            })
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @router.get("/stats", response_model=ApiResponse)

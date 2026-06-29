@@ -44,7 +44,7 @@ bash deploy/push.sh
 - **CI**（`.github/workflows/ci.yml`）：push / PR 到 `main` 时自动跑后端联调脚本 + 双端前端构建。
 - **Deploy**（`.github/workflows/deploy.yml`）：在 Actions 页手动触发，需配置 Secrets：
   - `DEPLOY_HOST`：如 `43.138.240.228`
-  - `DEPLOY_USER`：如 `root`（可省略，默认 root）
+  - `DEPLOY_USER`：如 `ubuntu`（可省略，默认 ubuntu；如果服务器使用 root 登录则填 root）
   - `DEPLOY_PASSWORD`：SSH 密码
 
 本地仍可用 `bash deploy/push.sh` 直推，与 CI 部署互不冲突。

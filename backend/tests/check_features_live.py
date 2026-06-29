@@ -36,8 +36,7 @@ async def seed():
 
 
 with TestClient(app) as tc:
-    loop = asyncio.get_event_loop()
-    loop.run_until_complete(seed())
+    asyncio.run(seed())
     r = tc.post("/api/v1/auth/register", json={"username": "liveu", "email": "l@t.com", "password": "secret123", "nickname": "测试"}).json()
     uid = r["data"]["user_id"]
 
@@ -51,10 +50,10 @@ with TestClient(app) as tc:
                 if a.name not in seen:
                     seen.add(a.name); picks.append(a)
             return picks[:2]
-    ags = loop.run_until_complete(agents())
+    ags = asyncio.run(agents())
 
     # 多 agent 协作 + 综合
-    res = loop.run_until_complete(multi_agent.collaborate(ags, uid, "成都前端岗位多吗？给点求职建议", room_id=None, origin="agent"))
+    res = asyncio.run(multi_agent.collaborate(ags, uid, "成都前端岗位多吗？给点求职建议", room_id=None, origin="agent"))
     ck("多agent: 两条回复", len(res["replies"]) == 2, f"{[n for n,_ in res['replies']]}")
     syn = res.get("synthesis") or ""
     print("\n--- 协调员综合 ---\n", syn[:400], "\n---")
@@ -64,7 +63,7 @@ with TestClient(app) as tc:
     async def crawl():
         async with async_session_factory() as s:
             return await crawl_service.create_crawl_request(s, uid, "https://example.com/", "联调测试", origin="api", auto_execute=True)
-    cr = loop.run_until_complete(crawl())
+    cr = asyncio.run(crawl())
     ck("受控爬取: 执行完成(done)", cr.get("status") == "done", str(cr))
 
 p = sum(1 for _, ok in results if ok)

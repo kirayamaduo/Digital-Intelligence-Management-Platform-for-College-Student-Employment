@@ -72,7 +72,10 @@
               <span v-else>{{ m.nickname || m.username || '用户' }}</span>
               <span style="margin-left:8px;">{{ formatTime(m.created_at) }}</span>
             </div>
-            <div class="msg-bubble" :class="m.user_id === 0 ? 'agent' : (isMe(m) ? 'me' : 'them')">{{ m.content }}</div>
+            <div class="msg-bubble" :class="m.user_id === 0 ? 'agent' : (isMe(m) ? 'me' : 'them')">
+              <div v-if="m.user_id === 0" class="ai-markdown" v-html="renderAi(m.content)"></div>
+              <template v-else>{{ m.content }}</template>
+            </div>
           </div>
         </div>
 
@@ -109,6 +112,7 @@ import { ref, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
+import { renderAiMarkdown } from '../../utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
@@ -206,6 +210,35 @@ function connectWS(roomId: number) {
       upsert({ id: data.id, user_id: data.user_id, username: data.username, content: data.content, created_at: data.timestamp, display_order: data.display_order })
     } else if (data.type === 'agent_reply') {
       upsert({ id: data.id, user_id: 0, username: data.agent_name, content: data.content, created_at: data.timestamp, display_order: data.display_order })
+    } else if (data.type === 'agent_reply_start') {
+      upsert({
+        id: data.client_id,
+        client_id: data.client_id,
+        user_id: 0,
+        username: data.agent_name,
+        content: data.content || `[${data.agent_name}] `,
+        created_at: data.timestamp,
+        display_order: data.display_order,
+        streaming: true,
+      })
+    } else if (data.type === 'agent_reply_delta') {
+      const idx = messages.value.findIndex(m => m.client_id === data.client_id)
+      if (idx >= 0) {
+        messages.value[idx].content += data.delta || ''
+        messages.value = [...messages.value]
+        scrollBottom()
+      }
+    } else if (data.type === 'agent_reply_done') {
+      upsert({
+        id: data.id,
+        client_id: data.client_id,
+        user_id: 0,
+        username: data.agent_name,
+        content: data.content,
+        created_at: data.timestamp,
+        display_order: data.display_order,
+        streaming: false,
+      })
     } else if (data.type === 'system' || data.type === 'error') {
       upsert({ id: Date.now(), user_id: 0, username: '系统', content: data.content || data.message, created_at: new Date().toISOString(), display_order: Date.now() })
     }
@@ -215,10 +248,12 @@ function connectWS(roomId: number) {
 }
 
 function upsert(msg: any) {
-  const idx = msg.id ? messages.value.findIndex(m => m.id === msg.id) : -1
+  const idx = msg.client_id
+    ? messages.value.findIndex(m => m.client_id === msg.client_id)
+    : (msg.id ? messages.value.findIndex(m => m.id === msg.id) : -1)
   if (idx >= 0) messages.value[idx] = { ...messages.value[idx], ...msg }
   else messages.value.push(msg)
-  messages.value.sort((a, b) => (a.display_order || a.id) - (b.display_order || b.id))
+  messages.value.sort((a, b) => Number(a.display_order ?? a.id ?? 0) - Number(b.display_order ?? b.id ?? 0))
   if (current.value?.isSingle && msg.content) {
     const row = directs.value.find(d => d.id === current.value.id)
     if (row) {
@@ -237,6 +272,7 @@ function send() {
 }
 
 function mention(name: string) { newMessage.value = `@${name} ` }
+function renderAi(text: string) { return renderAiMarkdown(text) }
 
 async function createRoom() {
   try {

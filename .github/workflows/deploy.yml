@@ -22,6 +22,6 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
         run: |
           export SSHPASS
-          export DEPLOY_HOST
-          export DEPLOY_USER="${DEPLOY_USER:-root}"
+          export SERVER_IP="${DEPLOY_HOST}"
+          export SERVER_USER="${DEPLOY_USER:-ubuntu}"
           bash deploy/push.sh

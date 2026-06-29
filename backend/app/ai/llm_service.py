@@ -1,5 +1,5 @@
 """AI大模型服务 - LLM分发层"""
-from typing import Optional
+from typing import AsyncIterator, Optional
 import asyncio
 import httpx
 import json
@@ -39,7 +39,7 @@ class LLMService:
         "ollama": (settings.OLLAMA_MODEL, ("qwen", "deepseek", "llama", "mistral", "gemma", "nomic", "phi")),
     }
 
-    def _active_provider(self, provider: Optional[str]) -> str:
+    def _active_provider(self, provider: Optional[str] = None) -> str:
         if provider:
             return provider
         try:
@@ -111,6 +111,29 @@ class LLMService:
         except Exception:
             return []
 
+    def _demo_response(self, messages: list[dict]) -> str:
+        user_msg = messages[-1]["content"] if messages else ""
+        demo_responses = {
+            "政策": "根据最新政策，2025届高校毕业生就业形势总体稳定。国家出台了一系列促就业措施，包括：\n1. 扩大基层就业空间\n2. 支持灵活就业\n3. 鼓励创新创业\n4. 开展就业见习计划\n建议您关注本地人社部门发布的最新通知。",
+            "前端": "前端开发岗位在成都地区需求旺盛，平均薪资约10-15K/月。\n技能要求：\n• Vue.js/React 框架熟练\n• 移动端适配经验\n• 良好的工程化思维\n建议关注本地招聘会和技术社区活动。",
+            "考研": "2025年全国硕士研究生报名人数约438万。\n备考建议：\n1. 制定合理的学习计划\n2. 注重真题训练\n3. 关注目标院校的招生简章\n4. 合理规划各科目时间分配",
+        }
+        for keyword, response in demo_responses.items():
+            if keyword in user_msg:
+                return response
+        return (
+            f"你好！我是AI助手。关于「{user_msg[:30]}」的问题，"
+            "建议您可以：\n1. 在我的知识库中搜索相关信息\n"
+            "2. 查看平台采集的最新政策文章\n"
+            "3. 加入相关讨论群与其他同学交流\n\n"
+            "提示：配置 API Key 或启动 Ollama 本地模型后可获得更精准的回答"
+        )
+
+    async def _yield_text(self, text: str, chunk_size: int = 12) -> AsyncIterator[str]:
+        for idx in range(0, len(text or ""), chunk_size):
+            await asyncio.sleep(0.015)
+            yield text[idx: idx + chunk_size]
+
     async def chat(
         self,
         messages: list[dict],
@@ -129,22 +152,7 @@ class LLMService:
         is_local = config.get("local", False)
 
         if not is_local and not self._cloud_key_valid(config["api_key"]):
-            user_msg = messages[-1]["content"] if messages else ""
-            demo_responses = {
-                "政策": "根据最新政策，2025届高校毕业生就业形势总体稳定。国家出台了一系列促就业措施，包括：\n1. 扩大基层就业空间\n2. 支持灵活就业\n3. 鼓励创新创业\n4. 开展就业见习计划\n建议您关注本地人社部门发布的最新通知。",
-                "前端": "前端开发岗位在成都地区需求旺盛，平均薪资约10-15K/月。\n技能要求：\n• Vue.js/React 框架熟练\n• 移动端适配经验\n• 良好的工程化思维\n建议关注本地招聘会和技术社区活动。",
-                "考研": "2025年全国硕士研究生报名人数约438万。\n备考建议：\n1. 制定合理的学习计划\n2. 注重真题训练\n3. 关注目标院校的招生简章\n4. 合理规划各科目时间分配",
-            }
-            for keyword, response in demo_responses.items():
-                if keyword in user_msg:
-                    return response
-            return (
-                f"你好！我是AI助手。关于「{user_msg[:30]}」的问题，"
-                "建议您可以：\n1. 在我的知识库中搜索相关信息\n"
-                "2. 查看平台采集的最新政策文章\n"
-                "3. 加入相关讨论群与其他同学交流\n\n"
-                "提示：配置 API Key 或启动 Ollama 本地模型后可获得更精准的回答"
-            )
+            return self._demo_response(messages)
 
         request_body = {
             "model": use_model,
@@ -206,6 +214,196 @@ class LLMService:
                 f" 详情: {last_err}"
             )
         return f"AI服务({provider}/{use_model})返回异常: {last_err}"
+
+    async def stream_chat(
+        self,
+        messages: list[dict],
+        provider: Optional[str] = None,
+        temperature: float = 0.7,
+        tools: Optional[list[dict]] = None,
+        model: Optional[str] = None,
+        source: Optional[str] = None,
+    ) -> AsyncIterator[str]:
+        """OpenAI-compatible streaming chat.
+
+        Supports one tool-call round for cloud providers, then streams the final
+        answer. Demo mode and unsupported providers still yield chunked text so
+        the frontend behavior remains consistent.
+        """
+        provider = self._active_provider(provider)
+        config = self.providers.get(provider)
+        if not config:
+            async for chunk in self._yield_text(f"暂不支持该模型: {provider}"):
+                yield chunk
+            return
+
+        use_model = self._resolve_model(provider, model)
+        is_local = config.get("local", False)
+        if not is_local and not self._cloud_key_valid(config["api_key"]):
+            async for chunk in self._yield_text(self._demo_response(messages)):
+                yield chunk
+            return
+
+        request_body = {
+            "model": use_model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if tools and not is_local:
+            request_body["tools"] = tools
+            request_body["tool_choice"] = "auto"
+
+        headers = {"Content-Type": "application/json"}
+        if not is_local:
+            headers["Authorization"] = f"Bearer {config['api_key']}"
+
+        async for chunk in self._stream_openai_chat(
+            config=config,
+            provider=provider,
+            model=use_model,
+            request_body=request_body,
+            headers=headers,
+            temperature=temperature,
+            source=source,
+            allow_tool_round=bool(tools and not is_local),
+        ):
+            yield chunk
+
+    async def _stream_openai_chat(
+        self,
+        *,
+        config: dict,
+        provider: str,
+        model: str,
+        request_body: dict,
+        headers: dict,
+        temperature: float,
+        source: Optional[str],
+        allow_tool_round: bool = False,
+    ) -> AsyncIterator[str]:
+        timeout = 90 if config.get("local") else 45
+        tool_calls: dict[int, dict] = {}
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    f"{config['base_url']}/chat/completions",
+                    headers=headers,
+                    json=request_body,
+                ) as resp:
+                    if resp.status_code != 200:
+                        detail = (await resp.aread()).decode("utf-8", errors="ignore")[:240]
+                        async for chunk in self._yield_text(f"AI服务({provider}/{model})返回异常: {detail}"):
+                            yield chunk
+                        return
+
+                    async for line in resp.aiter_lines():
+                        line = line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(payload)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = data.get("choices") or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        delta = choice.get("delta") or {}
+                        content = delta.get("content")
+                        if content:
+                            yield content
+
+                        if allow_tool_round:
+                            for call in delta.get("tool_calls") or []:
+                                idx = int(call.get("index") or 0)
+                                rec = tool_calls.setdefault(idx, {
+                                    "id": "",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                })
+                                if call.get("id"):
+                                    rec["id"] += call["id"]
+                                if call.get("type"):
+                                    rec["type"] = call["type"]
+                                fn = call.get("function") or {}
+                                if fn.get("name"):
+                                    rec["function"]["name"] += fn["name"]
+                                if fn.get("arguments"):
+                                    rec["function"]["arguments"] += fn["arguments"]
+        except httpx.TimeoutException:
+            async for chunk in self._yield_text("AI服务请求超时，请稍后再试。"):
+                yield chunk
+            return
+        except Exception as exc:  # noqa: BLE001
+            if config.get("local"):
+                message = f"Ollama 本地服务不可用（{config['base_url']}）。错误: {exc}"
+            else:
+                message = f"AI服务调用失败: {str(exc)}"
+            async for chunk in self._yield_text(message):
+                yield chunk
+            return
+
+        if not allow_tool_round or not tool_calls:
+            return
+
+        tool_messages = await self._execute_stream_tool_calls(tool_calls)
+        messages = list(request_body.get("messages") or [])
+        calls = [
+            {
+                "id": call.get("id") or f"call_{idx}",
+                "type": call.get("type") or "function",
+                "function": call.get("function") or {"name": "", "arguments": "{}"},
+            }
+            for idx, call in sorted(tool_calls.items())
+        ]
+        messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+        messages.extend(tool_messages)
+        final_body = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        async for chunk in self._stream_openai_chat(
+            config=config,
+            provider=provider,
+            model=model,
+            request_body=final_body,
+            headers=headers,
+            temperature=temperature,
+            source=source,
+            allow_tool_round=False,
+        ):
+            yield chunk
+
+    async def _execute_stream_tool_calls(self, tool_calls: dict[int, dict]) -> list[dict]:
+        from ..skills.registry import registry as skill_registry
+
+        out: list[dict] = []
+        for idx, tc in sorted(tool_calls.items()):
+            fn = tc.get("function") or {}
+            fn_name = fn.get("name", "")
+            try:
+                fn_args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                fn_args = {}
+            try:
+                result = await skill_registry.execute(fn_name, **fn_args)
+            except Exception as exc:  # noqa: BLE001
+                result = {"error": str(exc)[:300]}
+            out.append({
+                "role": "tool",
+                "tool_call_id": tc.get("id") or f"call_{idx}",
+                "name": fn_name,
+                "content": json.dumps(result, ensure_ascii=False),
+            })
+        return out
 
     async def _track_usage(
         self,

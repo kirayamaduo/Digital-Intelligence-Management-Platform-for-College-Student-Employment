@@ -32,6 +32,7 @@
 
       <div class="row" style="margin-top:24px;gap:12px;flex-wrap:wrap;">
         <button class="btn btn-primary" @click="goOptimize">用此岗位优化我的简历</button>
+        <button class="btn" @click="goInterview">用此岗位模拟面试</button>
         <button v-if="!tracked" class="btn btn-primary" @click="addTrack" :disabled="tracking">{{ tracking ? '添加中…' : '加入投递追踪' }}</button>
         <router-link v-else to="/applications" class="btn btn-sm tag-success" style="text-decoration:none;">已在投递列表 · 查看进度</router-link>
         <a v-if="job.source_url" :href="job.source_url" target="_blank" class="btn btn-sm">查看原始来源 ↗</a>
@@ -133,6 +134,16 @@ async function fetchJob() {
 function goOptimize() {
   // 带上目标岗位 id，简历页可据此预选
   router.push({ path: '/resume', query: { job: String(route.params.id) } })
+}
+
+function goInterview() {
+  router.push({
+    path: '/interview',
+    query: {
+      job: String(route.params.id),
+      position: job.value?.title || '',
+    },
+  })
 }
 
 async function fetchResumes() {

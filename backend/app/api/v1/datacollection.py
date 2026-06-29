@@ -269,7 +269,7 @@ async def get_cleaning_stats(
 
 
 @router.post("/cleaning/run")
-async def run_cleaning(
+async def run_legacy_cleaning(
     body: CleanReq = None,
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),

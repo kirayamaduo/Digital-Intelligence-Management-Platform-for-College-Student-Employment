@@ -21,7 +21,7 @@ from .models.models import (
 )
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
-from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment, search, career
 from sqlalchemy import select
 import re
 from datetime import datetime, timezone
@@ -238,6 +238,8 @@ app.include_router(applications.router)
 app.include_router(favorites.router)
 app.include_router(llm_usage.router)
 app.include_router(assessment.router)
+app.include_router(search.router)
+app.include_router(career.router)
 
 
 # ---------- WebSocket 端点 ----------
@@ -337,7 +339,8 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                         from .ai.request_context import set_request_context
 
                         # @团队 / @全体 → 自动组队：由协调员从面向用户的在岗员工里挑选（排除后台审核员）
-                        if is_team_trigger(mentions):
+                        team_mode = is_team_trigger(mentions)
+                        if team_mode:
                             candidates = [a for a in rows if a.role_type != "safety_auditor"]
                         else:
                             candidates = [a for a in rows if f"@{a.name}" in content]
@@ -351,9 +354,70 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                         question = re.sub(r"@\S+", "", question).strip() or "你好"
 
                         set_request_context(user_id, room_id, "chat")
-                        result = await collaborate(candidates, user_id, question, room_id, origin="chat")
-
                         name_to_id = {a.name: a.id for a in rows}
+
+                        if len(candidates) == 1 and not team_mode:
+                            agent = candidates[0]
+                            client_id = f"agent-{message_id}-{agent.id}"
+                            display_order = message_id * 10 + 1
+                            await manager.broadcast(room_id, {
+                                "type": "agent_reply_start",
+                                "client_id": client_id,
+                                "agent_name": agent.name,
+                                "agent_id": agent.id,
+                                "content": "",
+                                "reply_to": content,
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "display_order": display_order,
+                            })
+
+                            from .ai.agent_memory_service import agent_memory_service
+                            reply_parts: list[str] = []
+                            async with async_session_factory() as session:
+                                async for chunk in agent_memory_service.stream_with_agent(
+                                    db=session,
+                                    agent=agent,
+                                    user_id=user_id,
+                                    message=question,
+                                    room_id=room_id,
+                                    provider=None,
+                                ):
+                                    if not chunk:
+                                        continue
+                                    reply_parts.append(chunk)
+                                    await manager.broadcast(room_id, {
+                                        "type": "agent_reply_delta",
+                                        "client_id": client_id,
+                                        "agent_name": agent.name,
+                                        "agent_id": agent.id,
+                                        "delta": chunk,
+                                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                                        "display_order": display_order,
+                                    })
+
+                            reply = "".join(reply_parts).strip() or "（无回复）"
+                            persisted = f"[{agent.name}] {reply}"
+                            rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                            await manager.broadcast(room_id, {
+                                "type": "agent_reply_done",
+                                "client_id": client_id,
+                                "id": rid,
+                                "agent_name": agent.name,
+                                "agent_id": agent.id,
+                                "content": persisted,
+                                "reply_to": content,
+                                "timestamp": ts.isoformat(),
+                                "display_order": display_order,
+                            })
+
+                            await manager.broadcast(room_id, {
+                                "type": "system",
+                                "content": f"{username} @了 {agent.name}",
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                            })
+                            continue
+
+                        result = await collaborate(candidates, user_id, question, room_id, origin="chat")
 
                         # 多人协作：先广播协调员的分工计划
                         if result.get("subtasks"):
@@ -379,7 +443,8 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                         if result.get("synthesis"):
                             await _broadcast_agent("协调员", 0, result["synthesis"])
 
-                        await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {('、'.join(a.name for a in matched))}", "timestamp": datetime.now(timezone.utc).isoformat()})
+                        mentioned_names = "、".join(a.name for a in candidates)
+                        await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {mentioned_names}", "timestamp": datetime.now(timezone.utc).isoformat()})
                         continue
                     except Exception as e:
                         print(f"@mention error: {e}")

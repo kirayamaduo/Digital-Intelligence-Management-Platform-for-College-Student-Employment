@@ -58,7 +58,7 @@ async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
     return await batch_clean_and_save(db, input_records)
 
 
-async def _maybe_alert(db: AsyncSession, source: DataSource, scrape: dict, clean: Optional[dict]) -> Optional[str]:
+async def _maybe_alert(db: AsyncSession, source_name: str, scrape: dict, clean: Optional[dict]) -> Optional[str]:
     """根据采集/清洗结果评估数据质量，必要时通知管理员。返回告警文案（无则 None）。"""
     from .notification_service import notify_admins
 
@@ -86,8 +86,8 @@ async def _maybe_alert(db: AsyncSession, source: DataSource, scrape: dict, clean
 
     await notify_admins(
         db,
-        title=f"数据质量告警 · {source.name}",
-        content=f"数据源「{source.name}」采集质量异常：{reason}",
+        title=f"数据质量告警 · {source_name}",
+        content=f"数据源「{source_name}」采集质量异常：{reason}",
         ntype="crawl",
         link="/datacollection",
     )
@@ -98,41 +98,54 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     """执行一次数据源采集，落任务记录、自动清洗、质量告警；返回结果摘要。"""
     from ..collectors.scraper import run_scraper
 
-    task = CollectionTask(source_id=source.id, status="running", started_at=_now())
+    source_id = source.id
+    source_name = source.name
+    source_scraper_type = source.scraper_type
+    task = CollectionTask(source_id=source_id, status="running", started_at=_now())
     db.add(task)
     await db.commit()
     await db.refresh(task)
+    task_id = task.id
 
     clean_stats: Optional[dict] = None
     alert: Optional[str] = None
+    status = "running"
+    records_found = 0
+    records_inserted = 0
     try:
         scrape = await run_scraper(source, db)
-        task.records_found = scrape.get("found", 0)
-        task.records_inserted = scrape.get("inserted", 0)
+        records_found = scrape.get("found", 0)
+        records_inserted = scrape.get("inserted", 0)
+        task.records_found = records_found
+        task.records_inserted = records_inserted
 
-        is_job = scrape.get("type") == "job" or source.scraper_type in _JOB_TYPES
+        is_job = scrape.get("type") == "job" or source_scraper_type in _JOB_TYPES
         if is_job:
-            clean_stats = await _auto_clean(db, source.id)
+            clean_stats = await _auto_clean(db, source_id)
 
-        task.status = "failed" if (scrape.get("blocked") or (scrape.get("error") and not scrape.get("inserted"))) else "success"
+        status = "failed" if (scrape.get("blocked") or (scrape.get("error") and not scrape.get("inserted"))) else "success"
+        task.status = status
         task.error_message = (scrape.get("error") or "")[:500]
         task.finished_at = _now()
         source.last_run_at = _now()
         await db.commit()
 
-        alert = await _maybe_alert(db, source, scrape, clean_stats)
+        alert = await _maybe_alert(db, source_name, scrape, clean_stats)
     except Exception as exc:  # noqa: BLE001
         await db.rollback()
-        task.status = "failed"
-        task.error_message = str(exc)[:500]
-        task.finished_at = _now()
+        status = "failed"
+        failed_task = await db.get(CollectionTask, task_id)
+        if failed_task is not None:
+            failed_task.status = status
+            failed_task.error_message = str(exc)[:500]
+            failed_task.finished_at = _now()
         await db.commit()
 
     return {
-        "task_id": task.id,
-        "status": task.status,
-        "records_found": task.records_found,
-        "records_inserted": task.records_inserted,
+        "task_id": task_id,
+        "status": status,
+        "records_found": records_found,
+        "records_inserted": records_inserted,
         "auto_clean": {
             "total": clean_stats.get("total", 0),
             "cleaned": clean_stats.get("cleaned", 0),

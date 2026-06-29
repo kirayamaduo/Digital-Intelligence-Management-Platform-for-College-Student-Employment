@@ -30,6 +30,16 @@
         </div>
       </nav>
       <div class="sidebar-footer">
+        <router-link to="/profile" class="profile-progress-card">
+          <div class="profile-progress-head">
+            <span>画像完整度</span>
+            <strong>{{ profileCompletion }}%</strong>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" :style="{ width: profileCompletion + '%' }"></div>
+          </div>
+          <div class="profile-progress-tip">{{ profileTip }}</div>
+        </router-link>
         <div class="user-info">
           <span class="user-name">{{ authStore.user?.nickname || authStore.user?.username || '同学' }}</span>
           <span class="user-role">普通用户</span>
@@ -53,6 +63,16 @@
           <div class="page-subtitle">{{ pageSubtitle }}</div>
         </div>
         <div class="header-meta">
+          <button class="header-search" @click="openGlobalSearch" aria-label="全站智能搜索">
+            <span class="search-icon">⌕</span>
+            <span class="search-placeholder">搜索岗位、政策、简历、讨论</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <div class="header-actions">
+            <router-link v-for="a in headerActions" :key="a.path" :to="a.path" class="header-action">
+              <span>{{ a.icon }}</span>{{ a.label }}
+            </router-link>
+          </div>
           <div class="notif-wrap">
             <button class="notif-bell" @click="toggleNotif" aria-label="消息通知">
               <span v-html="bellIcon"></span>
@@ -89,16 +109,85 @@
       </div>
     </main>
 
+    <div v-if="searchOpen" class="search-overlay" @click.self="closeGlobalSearch">
+      <section class="search-panel" role="dialog" aria-modal="true" aria-label="全站智能搜索">
+        <div class="search-head">
+          <div class="search-input-wrap">
+            <span>⌕</span>
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              class="search-input"
+              placeholder="搜索岗位、就业政策、知识库、讨论组、我的简历..."
+              @keyup.enter="askSearchAssistant"
+            />
+          </div>
+          <button class="btn btn-text btn-sm" @click="closeGlobalSearch">关闭</button>
+        </div>
+
+        <div v-if="!searchQuery.trim()" class="search-empty-guide">
+          <p>输入一个目标、城市、政策名或技能关键词，平台会同时查岗位、政策、知识库、讨论组和你的个人内容。</p>
+          <div class="search-samples">
+            <button v-for="sample in searchSamples" :key="sample" @click="chooseSearchSample(sample)">{{ sample }}</button>
+          </div>
+        </div>
+
+        <div v-else class="search-body">
+          <div class="search-toolbar">
+            <span>{{ searchLoading ? '检索中...' : `找到 ${searchResults.length} 条相关内容` }}</span>
+            <button
+              class="btn btn-primary btn-sm"
+              :disabled="searchAiLoading || !searchQuery.trim()"
+              @click="askSearchAssistant"
+            >
+              {{ searchAiLoading ? 'AI 正在总结...' : 'AI 总结搜索结果' }}
+            </button>
+          </div>
+
+          <div v-if="searchError" class="search-state">{{ searchError }}</div>
+          <div v-else-if="searchLoading" class="search-loading">
+            <span></span><span></span><span></span>
+          </div>
+          <div v-else-if="!searchResults.length" class="search-state">
+            没有匹配结果。换成城市、岗位、政策名称或技能关键词再试。
+          </div>
+          <div v-else class="search-results">
+            <button
+              v-for="item in searchResults"
+              :key="`${item.type}-${item.id}`"
+              class="search-result"
+              @click="openSearchItem(item)"
+            >
+              <div class="search-result-main">
+                <span class="search-type">{{ item.type_label }}</span>
+                <strong>{{ item.title }}</strong>
+              </div>
+              <div v-if="item.subtitle" class="search-subtitle">{{ item.subtitle }}</div>
+              <p v-if="item.summary">{{ item.summary }}</p>
+            </button>
+          </div>
+
+          <div v-if="searchAnswer || searchAiLoading" class="search-ai-card">
+            <div class="search-ai-title">搜索助手</div>
+            <div v-if="searchAnswer" class="ai-markdown" v-html="renderSearchAnswer(searchAnswer)"></div>
+            <div v-else class="search-ai-wait">正在基于站内结果生成回答...</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
     <OnboardingWizard v-if="showOnboarding" @done="finishOnboarding" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
 import OnboardingWizard from '../components/OnboardingWizard.vue'
+import { renderAiMarkdown } from '../utils/markdown'
+import { streamSse } from '../utils/stream'
 
 const route = useRoute()
 const router = useRouter()
@@ -108,8 +197,112 @@ const currentDate = ref('')
 const showOnboarding = ref(false)
 const sidebarOpen = ref(false)
 
+type SearchItem = {
+  type: string
+  type_label: string
+  id: number
+  title: string
+  summary?: string
+  subtitle?: string
+  url?: string
+  external_url?: string
+}
+
+const searchOpen = ref(false)
+const searchQuery = ref('')
+const searchLoading = ref(false)
+const searchAiLoading = ref(false)
+const searchError = ref('')
+const searchAnswer = ref('')
+const searchResults = ref<SearchItem[]>([])
+const searchInputRef = ref<HTMLInputElement | null>(null)
+const searchSamples = ['成都 Java 实习', '应届生就业补贴', '简历项目经历怎么写', '求职诈骗防范']
+let searchTimer: number | undefined
+let searchRunSeq = 0
+
 // 移动端：切换路由后自动收起抽屉
 watch(() => route.path, () => { sidebarOpen.value = false })
+
+function openGlobalSearch() {
+  searchOpen.value = true
+  searchError.value = ''
+  nextTick(() => searchInputRef.value?.focus())
+  if (searchQuery.value.trim()) runGlobalSearch()
+}
+
+function closeGlobalSearch() {
+  searchOpen.value = false
+}
+
+function chooseSearchSample(sample: string) {
+  searchQuery.value = sample
+  nextTick(() => searchInputRef.value?.focus())
+}
+
+watch(searchQuery, (q) => {
+  searchAnswer.value = ''
+  searchError.value = ''
+  if (searchTimer) window.clearTimeout(searchTimer)
+  if (!q.trim()) {
+    searchResults.value = []
+    searchLoading.value = false
+    return
+  }
+  searchTimer = window.setTimeout(runGlobalSearch, 260)
+})
+
+async function runGlobalSearch() {
+  const q = searchQuery.value.trim()
+  if (!q) return
+  const seq = ++searchRunSeq
+  searchLoading.value = true
+  searchError.value = ''
+  try {
+    const res: any = await api.get('/api/v1/search', { params: { q, limit: 24 } })
+    if (seq !== searchRunSeq) return
+    searchResults.value = res.data?.items || []
+  } catch (err: any) {
+    if (seq !== searchRunSeq) return
+    searchResults.value = []
+    searchError.value = err?.message || '搜索失败，请稍后再试'
+  } finally {
+    if (seq === searchRunSeq) searchLoading.value = false
+  }
+}
+
+function openSearchItem(item: SearchItem) {
+  closeGlobalSearch()
+  if (item.external_url) {
+    window.open(item.external_url, '_blank', 'noopener,noreferrer')
+    return
+  }
+  if (item.url) router.push(item.url)
+}
+
+async function askSearchAssistant() {
+  const question = searchQuery.value.trim()
+  if (!question || searchAiLoading.value) return
+  searchAiLoading.value = true
+  searchAnswer.value = ''
+  searchError.value = ''
+  try {
+    await streamSse('/api/v1/search/answer/stream', { question, limit: 12 }, {
+      onSources: (data) => {
+        if (Array.isArray(data?.items) && data.items.length) searchResults.value = data.items
+      },
+      onDelta: (text) => { searchAnswer.value += text },
+      onError: (message) => { searchError.value = message },
+    })
+  } catch (err: any) {
+    searchError.value = err?.message || 'AI 总结失败，请稍后再试'
+  } finally {
+    searchAiLoading.value = false
+  }
+}
+
+function renderSearchAnswer(text: string) {
+  return renderAiMarkdown(text)
+}
 
 function onboardingKey(uid: number) {
   return `onboarding_done_${uid}`
@@ -191,6 +384,27 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
 ]
 
 const currentPath = computed(() => route.path)
+
+const headerActions = [
+  { path: '/query', label: '问数据', icon: '⌁' },
+  { path: '/resume', label: '改简历', icon: '✎' },
+  { path: '/interview', label: '练面试', icon: '◈' },
+]
+
+const profileCompletion = computed(() => {
+  const u: any = authStore.user || {}
+  const hasSkills = Array.isArray(u.skills) ? u.skills.length > 0 : !!u.skills
+  const fields = [u.nickname || u.username, u.major, u.target_city, u.current_stage, u.target_position, hasSkills]
+  return Math.round((fields.filter(Boolean).length / fields.length) * 100)
+})
+
+const profileTip = computed(() => {
+  const u: any = authStore.user || {}
+  if (!u.target_position) return '补目标岗位，推荐会更准'
+  if (!u.target_city) return '补意向城市，岗位筛选更准'
+  if (!u.skills?.length) return '补技能关键词，AI 更懂你'
+  return '画像已可支撑推荐与问答'
+})
 
 const titleMap: Record<string, [string, string]> = {
   '/home': ['就业资讯', '政策 · 岗位 · 资讯'],
@@ -279,15 +493,31 @@ function onDocClick(e: MouseEvent) {
   if (!el) notifOpen.value = false
 }
 
+function onGlobalKeydown(e: KeyboardEvent) {
+  const key = e.key.toLowerCase()
+  if ((e.metaKey || e.ctrlKey) && key === 'k') {
+    e.preventDefault()
+    openGlobalSearch()
+    return
+  }
+  if (key === 'escape' && searchOpen.value) {
+    e.preventDefault()
+    closeGlobalSearch()
+  }
+}
+
 onMounted(() => {
   updateDate()
   fetchUnread()
   pollTimer = window.setInterval(fetchUnread, 30000)
   document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onGlobalKeydown)
 })
 onUnmounted(() => {
   if (pollTimer) window.clearInterval(pollTimer)
+  if (searchTimer) window.clearTimeout(searchTimer)
   document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onGlobalKeydown)
 })
 </script>
 
@@ -332,6 +562,28 @@ onUnmounted(() => {
 }
 .nav-icon { width: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .sidebar-footer { padding: 20px 24px; border-top: 1px solid var(--border-light); }
+.profile-progress-card {
+  display: block;
+  padding: 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  transition: all .18s ease;
+}
+.profile-progress-card:hover {
+  border-color: rgba(194, 59, 34, .36);
+  background: var(--bg-tertiary);
+}
+.profile-progress-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12px; color: var(--text-secondary); letter-spacing: .04em;
+}
+.profile-progress-head strong {
+  font-family: var(--font-serif); color: var(--accent-vermilion); font-size: 16px; line-height: 1;
+}
+.profile-progress-card .progress-track { margin: 8px 0; height: 6px; }
+.profile-progress-tip { font-size: 11px; color: var(--text-tertiary); line-height: 1.6; }
 .user-info { margin-bottom: 8px; }
 .user-name { display: block; font-size: 14px; font-weight: 600; }
 .user-role { font-size: 12px; color: var(--text-tertiary); }
@@ -349,6 +601,54 @@ onUnmounted(() => {
 
 /* 消息通知 */
 .header-meta { display: flex; align-items: center; gap: 18px; }
+.header-actions { display: flex; align-items: center; gap: 8px; }
+.header-search {
+  min-width: 280px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border-light);
+  background: linear-gradient(135deg, var(--bg-card), var(--bg-secondary));
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: all .18s ease;
+  text-align: left;
+}
+.header-search:hover {
+  border-color: rgba(194, 59, 34, .36);
+  color: var(--text-primary);
+  box-shadow: 0 10px 24px rgba(35, 31, 28, .08);
+}
+.header-search .search-icon { color: var(--accent-vermilion); font-size: 16px; }
+.header-search .search-placeholder { flex: 1; font-size: 12px; letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.header-search kbd {
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  color: var(--text-tertiary);
+  padding: 2px 6px;
+  font-size: 11px;
+  font-family: inherit;
+}
+.header-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  letter-spacing: .04em;
+  transition: all .18s ease;
+}
+.header-action:hover {
+  color: var(--accent-vermilion);
+  border-color: rgba(194, 59, 34, .34);
+  background: var(--bg-primary);
+}
 .notif-wrap { position: relative; }
 .notif-bell {
   position: relative; background: none; border: none; cursor: pointer;
@@ -384,6 +684,163 @@ onUnmounted(() => {
 .notif-item-body { font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.5; }
 .notif-item-time { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; }
 
+/* 全站搜索 */
+.search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 72px 20px 24px;
+  background: rgba(22, 20, 18, .42);
+  backdrop-filter: blur(8px);
+}
+.search-panel {
+  width: min(900px, 100%);
+  max-height: calc(100vh - 104px);
+  overflow: auto;
+  background: var(--bg-card);
+  border: 1px solid rgba(194, 59, 34, .18);
+  box-shadow: 0 28px 80px rgba(35, 31, 28, .24);
+}
+.search-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 16px;
+  border-bottom: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, .92);
+  backdrop-filter: blur(10px);
+}
+.search-input-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  height: 46px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  color: var(--accent-vermilion);
+}
+.search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 15px;
+}
+.search-empty-guide { padding: 22px 20px 24px; color: var(--text-secondary); line-height: 1.8; }
+.search-empty-guide p { margin: 0 0 16px; }
+.search-samples { display: flex; flex-wrap: wrap; gap: 10px; }
+.search-samples button {
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  padding: 8px 12px;
+  cursor: pointer;
+  transition: all .18s ease;
+}
+.search-samples button:hover {
+  color: var(--accent-vermilion);
+  border-color: rgba(194, 59, 34, .34);
+  background: var(--bg-primary);
+}
+.search-body { padding: 16px 20px 22px; }
+.search-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+.search-results { display: grid; gap: 10px; }
+.search-result {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  padding: 14px 16px;
+  cursor: pointer;
+  transition: all .18s ease;
+}
+.search-result:hover {
+  transform: translateY(-1px);
+  border-color: rgba(194, 59, 34, .34);
+  box-shadow: 0 12px 28px rgba(35, 31, 28, .08);
+}
+.search-result-main { display: flex; align-items: center; gap: 10px; }
+.search-result-main strong { color: var(--text-primary); font-size: 15px; font-weight: 600; }
+.search-type {
+  flex-shrink: 0;
+  color: var(--accent-vermilion);
+  background: rgba(194, 59, 34, .08);
+  border: 1px solid rgba(194, 59, 34, .16);
+  padding: 2px 7px;
+  font-size: 12px;
+}
+.search-subtitle { margin-top: 7px; color: var(--text-tertiary); font-size: 12px; }
+.search-result p {
+  margin: 7px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.search-ai-card {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid rgba(184, 151, 90, .26);
+  background: linear-gradient(135deg, rgba(184,151,90,.08), rgba(194,59,34,.05));
+}
+.search-ai-title {
+  margin-bottom: 10px;
+  color: var(--text-primary);
+  font-weight: 600;
+  letter-spacing: .06em;
+}
+.search-ai-wait,
+.search-state {
+  color: var(--text-tertiary);
+  font-size: 13px;
+  line-height: 1.8;
+}
+.search-state {
+  padding: 28px;
+  text-align: center;
+  border: 1px dashed var(--border-light);
+  background: var(--bg-secondary);
+}
+.search-loading {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  padding: 34px;
+}
+.search-loading span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-vermilion);
+  animation: searchPulse 1s infinite ease-in-out;
+}
+.search-loading span:nth-child(2) { animation-delay: .12s; }
+.search-loading span:nth-child(3) { animation-delay: .24s; }
+@keyframes searchPulse {
+  0%, 80%, 100% { transform: scale(.7); opacity: .35; }
+  40% { transform: scale(1); opacity: 1; }
+}
+
 /* 移动端顶栏 / 抽屉（桌面默认隐藏） */
 .mobile-topbar { display: none; }
 .sidebar-overlay { display: none; }
@@ -414,6 +871,13 @@ onUnmounted(() => {
   .content-header { padding: 18px 20px 12px; flex-wrap: wrap; gap: 10px; }
   .page-title { font-size: 20px; }
   .content-body { padding: 20px; }
+  .header-actions { display: none; }
+  .header-search { min-width: 0; width: 100%; order: 3; }
+  .header-search .search-placeholder { max-width: none; }
   .notif-panel { width: calc(100vw - 32px); right: -8px; }
+  .search-overlay { padding: 54px 12px 16px; }
+  .search-panel { max-height: calc(100vh - 70px); }
+  .search-head { align-items: stretch; }
+  .search-toolbar { align-items: flex-start; flex-direction: column; }
 }
 </style>

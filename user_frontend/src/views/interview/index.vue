@@ -1,40 +1,68 @@
 <template>
   <div>
     <!-- 开场设置 -->
-    <div v-if="phase === 'setup'" class="card">
-      <div class="card-header">
-        <span class="card-title">AI 模拟面试</span>
-        <span class="tag tag-info">多面试官协作 · HR / 专业 / 业务总监</span>
-      </div>
-      <p class="muted" style="margin-bottom:14px;font-size:13px;">
-        三位面试官将围绕求职动机、专业能力、业务理解等维度依次提问，共 {{ totalGuess }} 道题。结束后给出多维度评分与改进建议。
-      </p>
-      <div class="row" style="flex-wrap:nowrap;align-items:flex-end;gap:12px;">
-        <div style="flex:1;">
-          <label class="form-label">目标岗位</label>
-          <input v-model="position" class="form-input" placeholder="例如：前端开发工程师 / 数据分析师" @keyup.enter="start" />
+    <div v-if="phase === 'setup'">
+      <section class="experience-hero">
+        <div>
+          <div class="hero-kicker">INTERVIEW ARENA</div>
+          <h2 class="hero-title">先练出能打的面试表达</h2>
+          <p class="hero-copy">
+            三位面试官会围绕求职动机、专业能力、业务理解依次追问。不要只背答案，重点训练结构、证据和临场追问能力。
+          </p>
+          <div class="prompt-strip">
+            <button v-for="p in presets" :key="p" class="prompt-chip" @click="position = p">{{ p }}</button>
+          </div>
         </div>
-        <button class="btn btn-primary" @click="start" :disabled="loading">{{ loading ? '准备中…' : '开始面试' }}</button>
-      </div>
-      <div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap;">
-        <span class="toolbar-hint">快速选择：</span>
-        <span v-for="p in presets" :key="p" class="tag" style="cursor:pointer;" @click="position = p">{{ p }}</span>
-      </div>
+        <div class="hero-panel">
+          <div class="hero-panel-title">训练建议</div>
+          <div class="check-list">
+            <div class="check-row done"><span class="check-dot">✓</span><span>回答尽量用 STAR 或“结论-证据-反思”</span></div>
+            <div class="check-row done"><span class="check-dot">✓</span><span>项目经历要给出数据、技术难点和你的贡献</span></div>
+            <div class="check-row done"><span class="check-dot">✓</span><span>结束后按报告补简历与面试素材</span></div>
+          </div>
+        </div>
+      </section>
 
-      <div v-if="history.length" style="margin-top:22px;">
-        <div class="sources-title">历史面试</div>
-        <table class="data-table">
-          <thead><tr><th>岗位</th><th>状态</th><th>总分</th><th>时间</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="h in history" :key="h.id">
-              <td>{{ h.target_position }}</td>
-              <td><span class="tag" :class="h.status === 'finished' ? 'tag-success' : 'tag-warning'">{{ h.status === 'finished' ? '已完成' : '进行中' }}</span></td>
-              <td>{{ h.overall_score ?? '—' }}</td>
-              <td class="muted">{{ formatTime(h.created_at) }}</td>
-              <td><a href="javascript:void(0)" @click="openHistory(h.id)">查看</a></td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">AI 模拟面试</span>
+          <span class="tag tag-info">多面试官协作 · HR / 专业 / 业务总监</span>
+        </div>
+        <p class="muted" style="margin-bottom:14px;font-size:13px;">
+          三位面试官将围绕求职动机、专业能力、业务理解等维度依次提问，共 {{ totalGuess }} 道题。结束后给出多维度评分与改进建议。
+        </p>
+        <div class="row" style="flex-wrap:nowrap;align-items:flex-end;gap:12px;">
+          <div style="flex:1;">
+            <label class="form-label">目标岗位</label>
+            <input v-model="position" class="form-input" placeholder="例如：前端开发工程师 / 数据分析师" @keyup.enter="start" />
+          </div>
+          <button class="btn btn-primary" @click="start" :disabled="loading">{{ loading ? '准备中…' : '开始面试' }}</button>
+        </div>
+        <div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap;">
+          <span class="toolbar-hint">快速选择：</span>
+          <button v-for="p in presets" :key="p" class="prompt-chip" @click="position = p">{{ p }}</button>
+        </div>
+
+        <div v-if="history.length" style="margin-top:22px;">
+          <div class="sources-title">历史面试</div>
+          <table class="data-table">
+            <thead><tr><th>岗位</th><th>状态</th><th>总分</th><th>时间</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="h in history" :key="h.id">
+                <td>{{ h.target_position }}</td>
+                <td><span class="tag" :class="h.status === 'finished' ? 'tag-success' : 'tag-warning'">{{ h.status === 'finished' ? '已完成' : '进行中' }}</span></td>
+                <td>{{ h.overall_score ?? '—' }}</td>
+                <td class="muted">{{ formatTime(h.created_at) }}</td>
+                <td><a href="javascript:void(0)" @click="openHistory(h.id)">查看</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="state-panel compact" style="margin-top:22px;">
+          <div class="state-icon">面</div>
+          <div class="state-title">还没有历史面试</div>
+          <div class="state-copy">开始第一场后，这里会沉淀你的面试记录和评分报告。</div>
+        </div>
       </div>
     </div>
 
@@ -160,12 +188,16 @@ const history = ref<any[]>([])
 const barWidth = computed(() => `${Math.round(((progress.value.current - 1) / progress.value.total) * 100)}%`)
 const ringStyle = computed(() => {
   const s = report.value.overall_score || 0
-  const color = s >= 80 ? 'var(--success)' : s >= 60 ? 'var(--gold, #d99a00)' : 'var(--danger)'
+  const color = s >= 80 ? 'var(--success)' : s >= 60 ? 'var(--accent-gold)' : 'var(--danger)'
   return { background: `conic-gradient(${color} ${s * 3.6}deg, var(--border-light, #eee) 0deg)` }
 })
 
 async function start() {
   if (loading.value) return
+  if (!position.value.trim()) {
+    error.value = '请先填写目标岗位。'
+    return
+  }
   loading.value = true
   error.value = ''
   try {
@@ -255,18 +287,18 @@ onMounted(() => {
 
 <style scoped>
 .progress-bar { height: 6px; background: var(--border-light, #eee); border-radius: 4px; margin-top: 10px; overflow: hidden; }
-.progress-fill { height: 100%; background: var(--primary, #4f46e5); border-radius: 4px; transition: width .3s; }
+.progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent-sage), var(--accent-vermilion)); border-radius: 4px; transition: width .3s; }
 .chat-stream { display: flex; flex-direction: column; gap: 14px; }
 .bubble-row { display: flex; }
 .bubble-row.candidate { justify-content: flex-end; }
 .bubble { max-width: 78%; padding: 12px 14px; border-radius: 12px; line-height: 1.6; }
 .bubble-row.interviewer .bubble { background: var(--bg-tertiary, #f4f5f7); border-top-left-radius: 2px; }
-.bubble-row.candidate .bubble { background: var(--primary, #4f46e5); color: #fff; border-top-right-radius: 2px; }
+.bubble-row.candidate .bubble { background: var(--accent-vermilion); color: var(--bg-primary); border-top-right-radius: 2px; }
 .bubble-name { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
 .bubble-text { white-space: pre-wrap; }
 .report-head { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .score-ring { position: relative; flex: 0 0 96px; width: 96px; height: 96px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.score-ring::before { content: ''; position: absolute; width: 72px; height: 72px; border-radius: 50%; background: var(--bg-card, #fff); }
+.score-ring::before { content: ''; position: absolute; width: 72px; height: 72px; border-radius: 50%; background: var(--bg-primary); }
 .score-num { font-size: 26px; font-weight: 700; z-index: 1; }
 .score-cap { font-size: 11px; color: var(--text-tertiary); z-index: 1; }
 .dim-row { margin-bottom: 16px; }

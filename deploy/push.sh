@@ -5,9 +5,9 @@
 set -euo pipefail
 
 # ===== 配置（按需修改）=====
-SERVER_IP="${SERVER_IP:-43.138.240.228}"
-SERVER_USER="${SERVER_USER:-ubuntu}"
-REMOTE_DIR="${REMOTE_DIR:-~/career-platform}"
+SERVER_IP="${SERVER_IP:-${DEPLOY_HOST:-43.138.240.228}}"
+SERVER_USER="${SERVER_USER:-${DEPLOY_USER:-ubuntu}}"
+REMOTE_DIR="${REMOTE_DIR:-${DEPLOY_DIR:-~/career-platform}}"
 # 密码登录可设置环境变量： export SSHPASS='你的密码'，脚本会自动用 sshpass
 # 推荐改用免密：ssh-copy-id ubuntu@IP
 

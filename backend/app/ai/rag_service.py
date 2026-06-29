@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from typing import AsyncIterator
 
 from sqlalchemy import select, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,27 +124,52 @@ async def answer(db: AsyncSession, question: str, top_k: int = 4) -> dict:
             "used_rag": False,
         }
 
-    context = "\n\n".join(
-        f"[资料{i+1}] {c['doc_title']}（来源：{c['source'] or '未知'}）\n{c['content']}"
-        for i, c in enumerate(chunks)
-    )
-    prompt = (
-        "你是就业政策解读专员。请严格依据下面提供的【参考资料】回答用户问题，"
-        "用中文、条理清晰；如资料不足以回答，请明确说明并给出一般性建议，不要编造政策细节。"
-        "回答末尾不要罗列资料编号。\n\n"
-        f"【参考资料】\n{context}\n\n"
-        f"【用户问题】\n{question}"
-    )
+    prompt = build_answer_prompt(question, chunks)
     reply = await llm_service.chat(
         messages=[{"role": "user", "content": prompt}],
         temperature=0.3,
         source="rag",
     )
-    sources = [
+    return {"answer": reply, "sources": sources_from_chunks(chunks), "used_rag": True}
+
+
+def build_answer_prompt(question: str, chunks: list[dict]) -> str:
+    context = "\n\n".join(
+        f"[资料{i+1}] {c['doc_title']}（来源：{c['source'] or '未知'}）\n{c['content']}"
+        for i, c in enumerate(chunks)
+    )
+    return (
+        "你是就业政策解读专员。请严格依据下面提供的【参考资料】回答用户问题，"
+        "用中文、条理清晰；如资料不足以回答，请明确说明并给出一般性建议，不要编造政策细节。"
+        "不要使用 Markdown 粗体星号或装饰性符号，回答末尾不要罗列资料编号。\n\n"
+        f"【参考资料】\n{context}\n\n"
+        f"【用户问题】\n{question}"
+    )
+
+
+def sources_from_chunks(chunks: list[dict]) -> list[dict]:
+    return [
         {"doc_title": c["doc_title"], "source": c["source"], "source_url": c["source_url"], "score": c["score"]}
         for c in chunks
     ]
-    return {"answer": reply, "sources": sources, "used_rag": True}
+
+
+async def answer_stream(db: AsyncSession, question: str, top_k: int = 4) -> AsyncIterator[str]:
+    """Yield only answer text chunks. Call retrieve() separately when sources are needed."""
+    from .llm_service import llm_service
+
+    chunks = await retrieve(db, question, top_k=top_k)
+    if not chunks:
+        yield "知识库中暂未检索到与该问题相关的政策资料。你可以换个说法，或让管理员补充资料后重建索引。"
+        return
+
+    prompt = build_answer_prompt(question, chunks)
+    async for chunk in llm_service.stream_chat(
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3,
+        source="rag",
+    ):
+        yield chunk
 
 
 async def stats(db: AsyncSession) -> dict:

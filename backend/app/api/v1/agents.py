@@ -1,14 +1,16 @@
 """Agent management routes."""
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...ai.agent_memory_service import agent_memory_service
 from ...core.security import get_current_user, require_admin
-from ...db.database import get_db
+from ...db.database import async_session_factory, get_db
 from ...models.models import Agent as AgentModel
 from ...schemas.schemas import AgentCreate, AgentUpdate, ApiResponse
+from .stream_utils import SSE_HEADERS, sse
 
 router = APIRouter(prefix="/api/v1/agents", tags=["数字员工管理"])
 
@@ -144,3 +146,58 @@ async def talk_to_agent(
     )
 
     return ApiResponse(data={"reply": reply})
+
+
+@router.post("/{agent_id}/talk/stream")
+async def talk_to_agent_stream(
+    agent_id: int,
+    body: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Talk to an agent and stream the reply as Server-Sent Events."""
+    message = (body.get("message") or "").strip()
+    room_id = body.get("room_id")
+    try:
+        room_id = int(room_id) if room_id is not None else None
+    except (TypeError, ValueError):
+        room_id = None
+
+    async def event_stream():
+        if not message:
+            yield sse("error", {"message": "消息不能为空"})
+            return
+
+        async with async_session_factory() as db:
+            result = await db.execute(select(AgentModel).where(AgentModel.id == agent_id))
+            agent = result.scalar_one_or_none()
+            if not agent:
+                yield sse("error", {"message": "Agent不存在"})
+                return
+            if agent.status != "active":
+                yield sse("error", {"message": "该Agent当前不可用"})
+                return
+
+            from ...ai.request_context import set_request_context
+            set_request_context(int(current_user["sub"]), room_id, "agent")
+
+            full_reply: list[str] = []
+            try:
+                async for chunk in agent_memory_service.stream_with_agent(
+                    db=db,
+                    agent=agent,
+                    user_id=int(current_user["sub"]),
+                    message=message,
+                    room_id=room_id,
+                    provider="deepseek",
+                ):
+                    if not chunk:
+                        continue
+                    full_reply.append(chunk)
+                    yield sse("delta", {"text": chunk})
+            except Exception as exc:  # noqa: BLE001
+                yield sse("error", {"message": f"AI助手响应异常：{str(exc)[:120]}"})
+                return
+
+            yield sse("done", {"reply": "".join(full_reply)})
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)

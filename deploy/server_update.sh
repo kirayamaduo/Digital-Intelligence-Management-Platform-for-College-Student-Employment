@@ -90,10 +90,9 @@ EOF
   sudo systemctl enable ${SERVICE}
 fi
 
-# ---------- 4. nginx（仅首次）----------
-if [ ! -f /etc/nginx/sites-available/career-platform ]; then
-  echo "==> 创建 nginx 站点 (端口 ${PUBLIC_PORT})"
-  sudo tee /etc/nginx/sites-available/career-platform >/dev/null <<EOF
+# ---------- 4. nginx（每次写入，确保配置随代码更新）----------
+echo "==> 写入 nginx 站点 (端口 ${PUBLIC_PORT})"
+sudo tee /etc/nginx/sites-available/career-platform >/dev/null <<EOF
 server {
     listen ${PUBLIC_PORT};
     server_name _;
@@ -117,6 +116,14 @@ server {
         proxy_read_timeout 120s;
     }
 
+    location = /health {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT}/health;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
     location /ws/ {
         proxy_pass http://127.0.0.1:${BACKEND_PORT};
         proxy_http_version 1.1;
@@ -130,9 +137,8 @@ server {
     location /openapi.json { proxy_pass http://127.0.0.1:${BACKEND_PORT}/openapi.json; }
 }
 EOF
-  sudo ln -sf /etc/nginx/sites-available/career-platform /etc/nginx/sites-enabled/career-platform
-  chmod o+x "$HOME"
-fi
+sudo ln -sf /etc/nginx/sites-available/career-platform /etc/nginx/sites-enabled/career-platform
+chmod o+x "$HOME"
 
 # ---------- 5. 重启 ----------
 echo "==> 重启后端 + reload nginx"

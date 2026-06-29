@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -160,6 +160,7 @@ class AgentMemoryService:
             base_prompt,
             f"你的角色类型是 {agent.role_type}。请基于你的专业领域回答用户问题。",
             "请用中文、专业且友好的语气回答。",
+            "默认输出干净文本，不要使用 Markdown 粗体星号、装饰性分隔线或无意义符号。",
             "你可以结合用户画像、短期记忆、群聊上下文和工具结果，但不要编造不存在的数据。",
         ]
         if profile_context:
@@ -241,6 +242,59 @@ class AgentMemoryService:
         )
         self._save_turn(memory_key, message, reply)
         return reply
+
+    async def stream_with_agent(
+        self,
+        *,
+        db: AsyncSession,
+        agent: Agent,
+        user_id: int,
+        message: str,
+        room_id: Optional[int] = None,
+        provider: Optional[str] = None,
+    ) -> AsyncIterator[str]:
+        memory_key = self._memory_key(
+            agent_id=agent.id,
+            user_id=user_id,
+            room_id=room_id,
+        )
+        context = await self.build_context(
+            db=db,
+            agent=agent,
+            user_id=user_id,
+            room_id=room_id,
+        )
+
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", "{system_prompt}"),
+                MessagesPlaceholder("history"),
+                ("human", "{question}"),
+            ]
+        )
+        prompt_value = prompt.invoke(
+            {
+                "system_prompt": context.system_prompt,
+                "history": context.memory_messages,
+                "question": message,
+            }
+        )
+
+        chunks: list[str] = []
+        async for chunk in llm_service.stream_chat(
+            messages=self._to_openai_messages(prompt_value.to_messages()),
+            provider=provider,
+            temperature=agent.temperature or 0.7,
+            tools=context.tools or None,
+            model=agent.model or None,
+            source="agent",
+        ):
+            chunks.append(chunk)
+            yield chunk
+
+        reply = "".join(chunks).strip()
+        if reply:
+            self._save_turn(memory_key, message, reply)
 
 
 agent_memory_service = AgentMemoryService()

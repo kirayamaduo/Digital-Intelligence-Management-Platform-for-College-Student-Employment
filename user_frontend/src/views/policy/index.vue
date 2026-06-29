@@ -1,5 +1,26 @@
 <template>
   <div>
+    <section class="experience-hero">
+      <div>
+        <div class="hero-kicker">POLICY RAG</div>
+        <h2 class="hero-title">问政策时，必须看到依据</h2>
+        <p class="hero-copy">
+          政策问答基于平台已收录资料检索后生成回答，并展示引用来源。适合查就业补贴、落户、基层项目、社保支持和求职风险。
+        </p>
+        <div class="prompt-strip">
+          <button v-for="s in samples" :key="s" class="prompt-chip" @click="question = s; ask()">{{ s }}</button>
+        </div>
+      </div>
+      <div class="hero-panel">
+        <div class="hero-panel-title">提问建议</div>
+        <div class="check-list">
+          <div class="check-row done"><span class="check-dot">✓</span><span>补充城市、身份和毕业年份</span></div>
+          <div class="check-row done"><span class="check-dot">✓</span><span>要求列出申请条件和材料</span></div>
+          <div class="check-row done"><span class="check-dot">✓</span><span>查看引用来源再做决策</span></div>
+        </div>
+      </div>
+    </section>
+
     <div class="card">
       <div class="card-header">
         <span class="card-title">政策问答</span>
@@ -14,18 +35,24 @@
       </div>
       <div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap;">
         <span class="toolbar-hint">试试：</span>
-        <span v-for="s in samples" :key="s" class="tag" style="cursor:pointer;" @click="question = s; ask()">{{ s }}</span>
+        <button v-for="s in samples" :key="s" class="prompt-chip" @click="question = s; ask()">{{ s }}</button>
       </div>
     </div>
 
-    <div v-if="error" class="card"><div class="empty-state" style="color:var(--danger);">{{ error }}</div></div>
+    <div v-if="loading" class="card loading-stack">
+      <div class="skeleton-line" style="width:42%;"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-line"></div>
+    </div>
+
+    <div v-if="error" class="notice danger">{{ error }}</div>
 
     <div v-if="answer" class="card">
       <div class="card-header">
         <span class="card-title">回答</span>
         <span class="tag" :class="usedRag ? 'tag-success' : 'tag-warning'">{{ usedRag ? '已检索知识库' : '未命中知识库' }}</span>
       </div>
-      <div class="answer-body">{{ answer }}</div>
+      <div class="answer-body ai-markdown" v-html="renderAi(answer)"></div>
 
       <div v-if="sources.length" class="sources">
         <div class="sources-title">引用来源（{{ sources.length }}）</div>
@@ -41,12 +68,18 @@
         </div>
       </div>
     </div>
+    <div v-else-if="!loading && !error" class="state-panel">
+      <div class="state-icon">策</div>
+      <div class="state-title">输入一个政策问题</div>
+      <div class="state-copy">例如“成都应届生有哪些就业补贴，申请条件是什么？”系统会尽量返回可追溯来源。</div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import api from '../../api'
+import { renderAiMarkdown } from '../../utils/markdown'
+import { streamSse } from '../../utils/stream'
 
 const samples = [
   '应届生落户有哪些政策？',
@@ -62,16 +95,31 @@ const answer = ref('')
 const sources = ref<any[]>([])
 const usedRag = ref(false)
 
+function renderAi(text: string) {
+  return renderAiMarkdown(text)
+}
+
 async function ask() {
   if (!question.value.trim() || loading.value) return
   loading.value = true
   error.value = ''
+  answer.value = ''
+  sources.value = []
+  usedRag.value = false
   try {
-    const res: any = await api.post('/api/v1/knowledge/ask', { question: question.value.trim() })
-    if (res.code !== 200) throw new Error(res.message || '问答失败')
-    answer.value = res.data.answer || ''
-    sources.value = res.data.sources || []
-    usedRag.value = !!res.data.used_rag
+    await streamSse('/api/v1/knowledge/ask/stream', { question: question.value.trim(), top_k: 4 }, {
+      onSources: (data) => {
+        sources.value = data?.sources || []
+        usedRag.value = !!data?.used_rag
+      },
+      onDelta: (text) => {
+        answer.value += text
+      },
+      onError: (message) => {
+        error.value = message || '问答执行失败'
+      },
+    })
+    if (!answer.value.trim() && !error.value) answer.value = '（无回复）'
   } catch (e: any) {
     answer.value = ''
     sources.value = []
@@ -91,7 +139,7 @@ async function ask() {
 .sources {
   margin-top: 18px;
   padding-top: 14px;
-  border-top: 1px dashed var(--border);
+  border-top: 1px dashed var(--border-light);
 }
 .sources-title {
   font-size: 13px;

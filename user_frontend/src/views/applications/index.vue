@@ -54,6 +54,7 @@
               </div>
               <button class="btn btn-primary btn-sm" @click="updateStatus(a)">保存状态</button>
               <router-link :to="`/jobs/${a.job_id}`" class="btn btn-sm">查看岗位</router-link>
+              <router-link :to="interviewLink(a)" class="btn btn-sm">岗位面试训练</router-link>
               <button class="btn btn-sm" @click="remove(a.id)">删除</button>
             </div>
             <textarea v-model="editNotes[a.id]" class="form-input" rows="2" style="margin-top:10px;" placeholder="个人备注…" @blur="saveNotes(a)"></textarea>
@@ -130,6 +131,16 @@ function formatTime(t: string) {
 
 function setFilter(v: string) {
   filter.value = v
+}
+
+function interviewLink(a: any) {
+  return {
+    path: '/interview',
+    query: {
+      job: a.job_id,
+      position: a.job?.title || '',
+    },
+  }
 }
 
 function toggleExpand(id: number) {

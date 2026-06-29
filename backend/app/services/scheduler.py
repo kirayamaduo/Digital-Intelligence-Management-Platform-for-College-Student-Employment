@@ -81,13 +81,16 @@ async def tick() -> dict:
             await db.execute(select(DataSource).where(DataSource.status == "active"))
         ).scalars().all()
         now = _now()
-        due = [s for s in sources if is_due(s, now)]
-        for source in due:
+        due_ids = [s.id for s in sources if is_due(s, now)]
+        for source_id in due_ids:
             try:
+                source = await db.get(DataSource, source_id)
+                if source is None:
+                    continue
                 await run_source_collection(db, source, trigger="schedule")
                 ran += 1
             except Exception as exc:  # noqa: BLE001
-                print(f"[scheduler] source {source.id} run error: {exc}")
+                print(f"[scheduler] source {source_id} run error: {exc}")
     if ran:
         print(f"[scheduler] tick 完成，自动采集 {ran} 个到期数据源")
     return {"ran": ran}

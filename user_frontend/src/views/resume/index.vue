@@ -6,8 +6,13 @@
         <h3 class="section-title" style="margin:0;">我的简历</h3>
         <button class="btn btn-sm btn-primary" @click="createResume" :disabled="creating">新建</button>
       </div>
-      <div v-if="loadingList" class="empty-state">加载中…</div>
-      <div v-else-if="!resumes.length" class="empty-state">还没有简历<br>点「新建」开始</div>
+      <div v-if="loadingList" class="loading-stack"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
+      <div v-else-if="!resumes.length" class="state-panel compact">
+        <div class="state-icon">历</div>
+        <div class="state-title">还没有简历</div>
+        <div class="state-copy">先创建一份基础简历，再让 AI 顾问按岗位优化。</div>
+        <button class="btn btn-primary btn-sm" @click="createResume" :disabled="creating">创建第一份简历</button>
+      </div>
       <div
         v-for="r in resumes"
         :key="r.id"
@@ -33,6 +38,20 @@
         </div>
       </div>
 
+      <div class="resume-readiness">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+          <span class="card-title">简历完成度</span>
+          <span class="tag" :class="resumeCompletion >= 70 ? 'tag-success' : 'tag-warning'">{{ resumeCompletion }}%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" :style="{ width: resumeCompletion + '%' }"></div></div>
+        <div class="check-list resume-checks">
+          <div v-for="item in resumeChecklist" :key="item.label" class="check-row" :class="{ done: item.done }">
+            <span class="check-dot">{{ item.done ? '✓' : '·' }}</span>
+            <span>{{ item.label }}</span>
+          </div>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="form-group"><label class="form-label">姓名</label><input v-model="current.real_name" class="form-input" /></div>
         <div class="form-group"><label class="form-label">电话</label><input v-model="current.phone" class="form-input" /></div>
@@ -47,7 +66,12 @@
       <div class="form-group"><label class="form-label">技能</label><textarea v-model="current.skill_text" class="form-input" rows="2" placeholder="如：Vue、TypeScript、Python、SQL…"></textarea></div>
       <div class="form-group"><label class="form-label">自我评价</label><textarea v-model="current.self_evaluation" class="form-input" rows="2"></textarea></div>
     </section>
-    <section v-else class="resume-editor empty-state" style="align-self:center;">从左侧选择或新建一份简历</section>
+    <section v-else class="resume-editor state-panel" style="align-self:center;">
+      <div class="state-icon">历</div>
+      <div class="state-title">先选择或新建一份简历</div>
+      <div class="state-copy">完整填写求职意向、项目经历和技能后，AI 顾问才能给出更像真实招聘场景的建议。</div>
+      <button class="btn btn-primary" @click="createResume" :disabled="creating">新建简历</button>
+    </section>
 
     <!-- 右：简历顾问 -->
     <aside v-if="current" class="resume-advisor">
@@ -64,6 +88,12 @@
       <button class="btn btn-primary" style="width:100%;justify-content:center;" @click="optimize" :disabled="optimizing">
         {{ optimizing ? '顾问分析中…' : '让简历顾问优化' }}
       </button>
+
+      <div v-if="!advice" class="state-panel compact advisor-empty">
+        <div class="state-icon">AI</div>
+        <div class="state-title">建议先补齐核心信息</div>
+        <div class="state-copy">至少填写目标岗位、教育经历、项目经历和技能。信息越具体，评分和改写越可执行。</div>
+      </div>
 
       <div v-if="advice" class="advice-box">
         <div v-if="advice.score != null" class="advice-score-row">
@@ -93,7 +123,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../../api'
 
@@ -109,6 +139,22 @@ const jobs = ref<any[]>([])
 const targetJobId = ref<number | null>(null)
 const optimizing = ref(false)
 const advice = ref<any>(null)
+
+const resumeChecklist = computed(() => {
+  const r: any = current.value || {}
+  return [
+    { label: '基本联系方式', done: !!(r.real_name && r.phone && r.email) },
+    { label: '目标岗位 / 城市', done: !!(r.intended_position && r.intended_city) },
+    { label: '教育经历', done: !!r.education },
+    { label: '实习或工作经历', done: !!r.experience },
+    { label: '项目经历', done: !!r.projects },
+    { label: '技能关键词', done: !!r.skill_text },
+  ]
+})
+const resumeCompletion = computed(() => {
+  if (!current.value) return 0
+  return Math.round((resumeChecklist.value.filter(i => i.done).length / resumeChecklist.value.length) * 100)
+})
 
 async function fetchList() {
   loadingList.value = true
@@ -200,8 +246,21 @@ onMounted(async () => {
 }
 .resume-score { font-size: 18px; }
 .title-input { font-size: 18px; font-weight: 600; max-width: 60%; }
+.resume-readiness {
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  padding: 14px;
+  margin: 16px 0 20px;
+}
+.resume-readiness .progress-track { margin-bottom: 12px; }
+.resume-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 textarea.form-input { resize: vertical; font-family: inherit; line-height: 1.6; }
+.advisor-empty { margin-top: 16px; }
 .advice-box { margin-top: 16px; border-top: 1px solid var(--border-light); padding-top: 12px; }
 .advice-score-row { display: flex; align-items: center; gap: 12px; }
 .advice-score { font-size: 36px; line-height: 1; }
@@ -211,5 +270,6 @@ textarea.form-input { resize: vertical; font-family: inherit; line-height: 1.6; 
 @media (max-width: 1100px) {
   .resume-wrap { grid-template-columns: 1fr; }
   .resume-list, .resume-advisor { position: static; }
+  .resume-checks { grid-template-columns: 1fr; }
 }
 </style>

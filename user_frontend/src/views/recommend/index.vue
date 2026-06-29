@@ -1,18 +1,42 @@
 <template>
   <div>
-    <div class="card" style="background:var(--bg-secondary);">
-      <p style="margin:0;" v-if="profileText">
-        基于你的画像「<strong>{{ profileText }}</strong>」，系统按专业、意向城市、目标岗位计算相似度，为你推荐讨论组。
-      </p>
-      <p style="margin:0;" v-else>
-        完善<router-link to="/profile">个人画像</router-link>后，这里会基于专业、意向城市、目标岗位为你推荐匹配的讨论组。
-      </p>
-    </div>
+    <section class="experience-hero">
+      <div>
+        <div class="hero-kicker">MATCHING HUB</div>
+        <h2 class="hero-title">找到方向相近的人和群</h2>
+        <p class="hero-copy" v-if="profileText">
+          当前基于你的画像「{{ profileText }}」计算相似度。推荐结果不是简单列表，而是为了帮你进入更相关的求职信息流。
+        </p>
+        <p class="hero-copy" v-else>
+          先完善专业、意向城市和目标岗位，系统才能判断你更适合哪些同学和讨论组。
+        </p>
+        <div class="hero-actions">
+          <router-link to="/profile" class="btn" :class="{ 'btn-primary': !profileText }">完善画像</router-link>
+          <router-link to="/chat" class="btn btn-primary">进入讨论区</router-link>
+        </div>
+      </div>
+      <div class="hero-panel">
+        <div class="hero-panel-title">推荐依据</div>
+        <div class="check-list">
+          <div class="check-row" :class="{ done: !!authStore.user?.major }"><span class="check-dot">{{ authStore.user?.major ? '✓' : '·' }}</span><span>专业方向</span></div>
+          <div class="check-row" :class="{ done: !!authStore.user?.target_city }"><span class="check-dot">{{ authStore.user?.target_city ? '✓' : '·' }}</span><span>意向城市</span></div>
+          <div class="check-row" :class="{ done: !!authStore.user?.target_position }"><span class="check-dot">{{ authStore.user?.target_position ? '✓' : '·' }}</span><span>目标岗位</span></div>
+        </div>
+      </div>
+    </section>
 
     <!-- 推荐同学 -->
     <h3 class="section-title">相似画像 · 推荐同学</h3>
-    <div v-if="loadingUsers" class="empty-state">加载中…</div>
-    <div v-else-if="!users.length" class="empty-state">暂无推荐同学<br>完善画像后更易匹配到相似的同学</div>
+    <div v-if="loadingUsers" class="loading-stack"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
+    <div v-else-if="!users.length" class="state-panel">
+      <div class="state-icon">友</div>
+      <div class="state-title">暂无推荐同学</div>
+      <div class="state-copy">完善画像后更容易匹配到方向相近的同学；也可以先去讨论区加入公开群。</div>
+      <div class="hero-actions" style="justify-content:center;">
+        <router-link to="/profile" class="btn btn-sm">完善画像</router-link>
+        <router-link to="/chat" class="btn btn-primary btn-sm">去讨论区</router-link>
+      </div>
+    </div>
     <div v-else class="agent-grid" style="margin-bottom:32px;">
       <div v-for="u in users" :key="u.id" class="match-card">
         <div class="row" style="justify-content:space-between;align-items:flex-start;">
@@ -52,8 +76,16 @@
     </div>
 
     <h3 class="section-title">推荐讨论组</h3>
-    <div v-if="loading" class="empty-state">加载中…</div>
-    <div v-else-if="!rooms.length" class="empty-state">暂无推荐<br>完善画像或等待更多讨论群创建后再来看看</div>
+    <div v-if="loading" class="loading-stack"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
+    <div v-else-if="!rooms.length" class="state-panel">
+      <div class="state-icon">群</div>
+      <div class="state-title">暂无推荐讨论组</div>
+      <div class="state-copy">画像维度越完整，推荐越容易命中。你也可以直接进入讨论交流查看现有群组。</div>
+      <div class="hero-actions" style="justify-content:center;">
+        <router-link to="/profile" class="btn btn-sm">补充画像</router-link>
+        <router-link to="/chat" class="btn btn-primary btn-sm">查看群聊</router-link>
+      </div>
+    </div>
     <div v-else class="agent-grid">
       <div v-for="r in rooms" :key="r.id" class="match-card">
         <div class="row" style="justify-content:space-between;align-items:flex-start;">

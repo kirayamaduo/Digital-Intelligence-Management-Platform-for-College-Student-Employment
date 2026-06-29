@@ -48,7 +48,7 @@ def main():
         print("FAIL: 进程内未读到 DEEPSEEK_API_KEY"); return 1
 
     with TestClient(app) as c:
-        asyncio.get_event_loop().run_until_complete(seed())
+        asyncio.run(seed())
         reg = c.post("/api/v1/auth/register", json={"username": "tester", "email": "t@t.com", "password": "secret123", "nickname": "测试"}).json()
         h = {"Authorization": f"Bearer {reg['data']['access_token']}"}
         aid = c.get("/api/v1/agents", headers=h).json()["data"][0]["id"]

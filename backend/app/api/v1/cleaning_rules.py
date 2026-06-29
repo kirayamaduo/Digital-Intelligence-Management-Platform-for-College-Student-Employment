@@ -261,7 +261,7 @@ class CleanReq(BaseModel):
 
 
 @router.post("/run")
-async def run_cleaning(
+async def run_rule_cleaning(
     body: CleanReq = None,
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),

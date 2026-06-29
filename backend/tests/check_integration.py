@@ -47,7 +47,7 @@ async def seed():
 def main():
     with TestClient(app) as c:
         # 0. 播种数据（应用 lifespan 已建表）
-        asyncio.get_event_loop().run_until_complete(seed())
+        asyncio.run(seed())
 
         # 1. 注册 A
         ra = c.post("/api/v1/auth/register", json={"username": "geoff", "email": "geoff@test.com", "password": "secret123", "nickname": "林晓"}).json()
@@ -123,7 +123,6 @@ def main():
         try:
             with c.websocket_connect(f"/ws/chat/{drid}?token={tokA}") as ws:
                 ws.send_json({"type": "auth", "token": tokA})
-                ws.receive_json()
                 ws.send_json({"type": "message", "content": "你好，想请教内推"})
                 got = None
                 for _ in range(4):

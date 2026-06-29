@@ -72,11 +72,26 @@ async def ensure_default_agents(session_factory) -> int:
             ))
             added += 1
 
-        # 自愈：为已存在的「政策解读专员」补齐 RAG 检索技能（旧库升级）
+        # 自愈：默认员工按名称应唯一；旧库若重复，保留角色匹配的第一条，停用其它重复项
         patched = False
+        for spec in DEFAULT_AGENTS:
+            rows = (await session.execute(
+                select(Agent).where(Agent.name == spec["name"]).order_by(Agent.id)
+            )).scalars().all()
+            if len(rows) <= 1:
+                continue
+            keep = next((row for row in rows if row.role_type == spec["role_type"]), rows[0])
+            for row in rows:
+                if row.id != keep.id and row.status != "disabled":
+                    row.status = "disabled"
+                    patched = True
+
+        # 自愈：为已存在的「政策解读专员」补齐 RAG 检索技能（旧库升级）
         analyst = (await session.execute(
-            select(Agent).where(Agent.name == "政策解读专员")
-        )).scalar_one_or_none()
+            select(Agent)
+            .where(Agent.name == "政策解读专员", Agent.role_type == "policy_analyst")
+            .order_by(Agent.id)
+        )).scalars().first()
         if analyst is not None:
             skills = list(analyst.skills or [])
             if "search_knowledge_base" not in skills:
