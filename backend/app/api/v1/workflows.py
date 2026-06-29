@@ -5,20 +5,20 @@ import json
 import re
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import APIRouter, Depends
 
 from ...core.security import get_current_user, require_admin
 from ...db.database import get_db
-from ...models.models import WorkflowDefinition
+from ...models.models import WorkflowDefinition, WorkflowRun
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
 from ...services.workflow_service import (
-    POLICY_JOB_WORKFLOW_CODE,
     get_workflow_by_code,
     list_workflows,
     recent_workflow_runs,
-    run_policy_job_workflow,
+    run_workflow_by_code,
 )
 
 router = APIRouter(prefix="/api/v1/workflows", tags=["工作流管理"])
@@ -105,11 +105,15 @@ def _fallback_workflow_draft(prompt: str, workflow_type: str, trigger_modes: lis
     code = _slugify_code(compact)
     name = compact if len(compact) <= 28 else f"{compact[:28]}..."
     nodes = [
-        {"id": "input", "name": "输入与触发", "type": "trigger"},
-        {"id": "context", "name": "读取上下文", "type": "service"},
-        {"id": "reasoning", "name": "AI 分析", "type": "llm"},
-        {"id": "action", "name": "执行动作", "type": "service"},
-        {"id": "observe", "name": "记录与观测", "type": "workflow"},
+        {"id": "input", "name": "输入与触发", "type": "trigger", "action": "trigger"},
+        {"id": "persona", "name": "读取用户画像", "type": "service", "action": "load_persona"},
+        {"id": "rag", "name": "检索知识库", "type": "service", "action": "rag_search", "top_k": 5},
+        {"id": "jobs", "name": "匹配岗位", "type": "service", "action": "match_jobs"},
+        {"id": "reasoning", "name": "AI 分析与建议", "type": "llm", "action": "llm"},
+        {"id": "event", "name": "事件沉淀", "type": "service", "action": "record_event"},
+        {"id": "persona_update", "name": "画像更新", "type": "workflow", "action": "process_persona"},
+        {"id": "notify", "name": "通知用户", "type": "service", "action": "notify_user"},
+        {"id": "output", "name": "输出结果", "type": "output", "action": "output"},
     ]
     return {
         "code": code,
@@ -122,16 +126,29 @@ def _fallback_workflow_draft(prompt: str, workflow_type: str, trigger_modes: lis
         "definition": {
             "generated_from": prompt.strip(),
             "nodes": nodes,
-            "edges": [["input", "context"], ["context", "reasoning"], ["reasoning", "action"], ["action", "observe"]],
+            "edges": [
+                ["input", "persona"],
+                ["persona", "rag"],
+                ["rag", "jobs"],
+                ["jobs", "reasoning"],
+                ["reasoning", "event"],
+                ["event", "persona_update"],
+                ["persona_update", "notify"],
+                ["notify", "output"],
+            ],
             "input_schema": {"user_id": "int?", "payload": "object"},
             "output_schema": {"result": "object", "admin_summary": "object"},
         },
         "mermaid": (
             "flowchart LR\n"
-            "  A[\"输入与触发\"] --> B[\"读取上下文\"]\n"
-            "  B --> C[\"AI 分析\"]\n"
-            "  C --> D[\"执行动作\"]\n"
-            "  D --> E[\"记录与观测\"]\n"
+            "  A[\"输入与触发\"] --> B[\"读取用户画像\"]\n"
+            "  B --> C[\"检索知识库\"]\n"
+            "  C --> D[\"匹配岗位\"]\n"
+            "  D --> E[\"AI 分析与建议\"]\n"
+            "  E --> F[\"事件沉淀\"]\n"
+            "  F --> G[\"画像更新\"]\n"
+            "  G --> H[\"通知用户\"]\n"
+            "  H --> I[\"输出结果\"]\n"
         ),
         "status": "draft",
     }
@@ -211,6 +228,11 @@ async def workflows_delete(
         return ApiResponse(code=404, message="工作流不存在")
     if workflow.source in {"builtin", "coze"} and workflow.status == "active":
         return ApiResponse(code=400, message="内置/已上线工作流不能直接删除，可先停用或另建版本")
+    run_exists = await db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == workflow.id).limit(1))
+    if run_exists:
+        workflow.status = "disabled"
+        await db.commit()
+        return ApiResponse(code=400, message="该工作流已有运行记录，已自动停用；为保留审计链路暂不删除")
     await db.delete(workflow)
     await db.commit()
     return ApiResponse(message="工作流已删除")
@@ -232,7 +254,10 @@ async def workflows_draft(
                 "content": (
                     "你是工作流生成器。请根据管理员需求输出一个 JSON 对象，字段必须包含："
                     "code,name,workflow_type,source,version,description,trigger_modes,definition,mermaid,status。"
-                    "definition.nodes 使用 {id,name,type}，definition.edges 使用二维数组。"
+                    "definition.nodes 使用 {id,name,type,action}，definition.edges 使用二维数组。"
+                    "action 只能使用这些安全动作：trigger,load_persona,rag_search,match_jobs,llm,"
+                    "record_event,process_persona,notify_user,output,noop。"
+                    "需要真正自动执行时，尽量用这些 action 串起完整业务闭环。"
                     "mermaid 只使用 Mermaid flowchart LR。不要输出 Markdown。"
                     f"\n管理员需求：{prompt}\n工作流类型：{body.workflow_type}\n触发方式：{body.trigger_modes}"
                 ),
@@ -262,16 +287,18 @@ async def workflows_run(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    if code != POLICY_JOB_WORKFLOW_CODE:
-        return ApiResponse(code=404, message="该工作流暂未接入执行器")
     query = body.query.strip()
     if not query:
         return ApiResponse(code=400, message="问题不能为空")
-    result = await run_policy_job_workflow(
-        db,
-        user_id=int(current_user["sub"]),
-        query=query,
-        trigger_mode=body.trigger_mode,
-        room_id=body.room_id,
-    )
-    return ApiResponse(data=result)
+    try:
+        result = await run_workflow_by_code(
+            db,
+            code=code,
+            user_id=int(current_user["sub"]),
+            query=query,
+            trigger_mode=body.trigger_mode,
+            room_id=body.room_id,
+        )
+        return ApiResponse(data=result)
+    except ValueError as exc:
+        return ApiResponse(code=400, message=str(exc))

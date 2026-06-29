@@ -3,7 +3,7 @@
     <div class="toolbar">
       <div>
         <h2>工作流管理</h2>
-        <p>面向大量工作流的库视图。普通创建用于登记定义和图例；工作流生成会先产出可编辑草稿，真正自动执行仍需接入执行器。</p>
+        <p>面向大量工作流的库视图。普通创建用于手动定义节点；工作流生成会先产出可编辑草稿，启用后由内置执行器按安全节点自动运行。</p>
       </div>
       <div class="toolbar-actions">
         <button class="btn" @click="refreshAll">刷新</button>
@@ -149,6 +149,13 @@
             <div v-if="runResult" class="run-result">
               <strong>结果摘要</strong>
               <p>{{ runResult.natural_language_advice }}</p>
+              <div v-if="runResult.steps?.length" class="step-list">
+                <div v-for="step in runResult.steps" :key="step.id" :class="step.status">
+                  <span>{{ step.name }}</span>
+                  <b>{{ step.action }}</b>
+                  <small>{{ step.status }} · {{ step.duration_ms || 0 }}ms</small>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -156,7 +163,7 @@
         <div v-else class="modal-body">
           <div v-if="modalMode === 'ai'" class="ai-builder">
             <p>
-              工作流生成会根据业务目标生成 code、类型、触发方式、Definition JSON 和 Mermaid 图例。生成结果是草稿，管理员保存后进入工作流库；需要自动运行的工作流还要绑定后端执行器。
+              工作流生成会根据业务目标生成 code、类型、触发方式、Definition JSON 和 Mermaid 图例。生成结果是草稿，管理员保存并启用后，可由内置执行器按安全 action 自动运行。
             </p>
             <textarea v-model="builderPrompt" class="form-input" rows="4" placeholder="描述你想要的业务闭环，例如：当学生频繁搜索考公政策时，自动检索政策、生成备考计划，并沉淀到画像。" />
             <button class="btn btn-primary" :disabled="drafting || !builderPrompt.trim()" @click="generateDraft">
@@ -222,7 +229,7 @@
           <label class="field-block">
             <span>Definition JSON</span>
             <textarea v-model="definitionText" class="form-input code-area" rows="8" />
-            <small>Definition 会保存工作流结构、节点、输入输出等配置；只有接入后端执行器的工作流才能自动执行。</small>
+            <small>Definition 会保存工作流结构、节点和 action。支持的 action 包括 trigger、load_persona、rag_search、match_jobs、llm、record_event、process_persona、notify_user、output。</small>
           </label>
 
           <div class="modal-actions">
@@ -504,7 +511,7 @@ async function saveWorkflow() {
 }
 
 function canRun(item: any) {
-  return item?.code === 'policy_job_recommend_coze_v1'
+  return item?.status === 'active'
 }
 
 async function runWorkflow() {
@@ -883,6 +890,42 @@ onMounted(refreshAll)
   color: var(--text-secondary);
   line-height: 1.8;
   white-space: pre-wrap;
+}
+
+.step-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.step-list div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.step-list div.failed {
+  border-color: rgba(170, 70, 70, .4);
+}
+
+.step-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-list b {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.step-list small {
+  color: var(--text-tertiary);
 }
 
 .form-grid {
