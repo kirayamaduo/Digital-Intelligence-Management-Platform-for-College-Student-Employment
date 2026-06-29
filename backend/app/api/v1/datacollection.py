@@ -262,6 +262,7 @@ async def get_cleaning_stats(
     return {"code": 200, "data": {
         "total_raw": total_raw,
         "processed": processed,
+        "pending_raw": max(total_raw - processed, 0),
         "total_cleaned": total_cleaned,
         "cities": cities,
         "categories": categories,
