@@ -27,6 +27,33 @@
 
     <div class="card">
       <div class="card-header">
+        <span class="card-title">RAG 检索探针</span>
+        <span class="muted">验证知识库是否能命中真实切片</span>
+      </div>
+      <div class="probe-row">
+        <input v-model="probeQuery" class="form-input" placeholder="输入一个政策、岗位或用户行为问题" @keyup.enter="runProbe" />
+        <button class="btn btn-primary" :disabled="probeLoading || !probeQuery.trim()" @click="runProbe">
+          {{ probeLoading ? '检索中...' : '检索' }}
+        </button>
+      </div>
+      <table class="data-table" v-if="probeHits.length">
+        <thead><tr><th style="width:84px;">分数</th><th style="width:160px;">类型</th><th>命中内容</th></tr></thead>
+        <tbody>
+          <tr v-for="hit in probeHits" :key="hit.chunk_id">
+            <td>{{ hit.score }}</td>
+            <td>{{ hit.source_type }} #{{ hit.source_id }}</td>
+            <td>
+              <strong>{{ hit.title }}</strong>
+              <div class="muted hit-content">{{ hit.content }}</div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-else-if="probeSearched" class="empty-state">没有命中结果</div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
         <span class="card-title">知识切片预览</span>
         <span class="tag tag-info">{{ chunks.length }} 条</span>
       </div>
@@ -54,6 +81,10 @@ const chunks = ref<any[]>([])
 const rebuilding = ref(false)
 const rebuildMsg = ref('')
 const rebuildOk = ref(false)
+const probeQuery = ref('成都 数据分析 就业见习 补贴')
+const probeHits = ref<any[]>([])
+const probeLoading = ref(false)
+const probeSearched = ref(false)
 
 async function fetchStats() {
   try {
@@ -87,5 +118,42 @@ async function rebuild() {
   }
 }
 
-onMounted(() => { fetchStats(); fetchChunks() })
+async function runProbe() {
+  if (!probeQuery.value.trim()) return
+  probeLoading.value = true
+  probeSearched.value = true
+  try {
+    const res: any = await api.post('/api/v1/admin/knowledge/search', {
+      query: probeQuery.value,
+      top_k: 6,
+    })
+    probeHits.value = res.data || []
+  } catch {
+    probeHits.value = []
+  } finally {
+    probeLoading.value = false
+  }
+}
+
+onMounted(() => { fetchStats(); fetchChunks(); runProbe() })
 </script>
+
+<style scoped>
+.probe-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.probe-row .form-input {
+  flex: 1;
+}
+
+.hit-content {
+  margin-top: 4px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+</style>

@@ -255,6 +255,7 @@ async def _llm_extract(data_type: str, raw_content: str, route_branch: str) -> d
             {"role": "user", "content": user_prompt},
         ],
         temperature=(cfg.get("config") or {}).get("temperature", 0.2),
+        source="persona_matrix",
     )
     return _parse_json_object(response)
 

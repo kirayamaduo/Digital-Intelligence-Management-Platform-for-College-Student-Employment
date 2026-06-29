@@ -498,23 +498,6 @@ class UserFeedback(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
-class KnowledgeChunk(Base):
-    """RAG 知识库切片（来源于政策资讯等文档，切片后向量化检索）"""
-    __tablename__ = "knowledge_chunks"
-    __table_args__ = (
-        Index("idx_kb_source", "source_type", "source_id"),
-    )
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    source_type = Column(String(30), default="article")   # article / manual
-    source_id = Column(Integer, nullable=True)             # 关联 dwd_career_articles.id
-    doc_title = Column(String(300), default="")
-    source = Column(String(100), default="")
-    source_url = Column(String(500), default="")
-    chunk_index = Column(Integer, default=0)
-    content = Column(Text, default="")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-
 
 class DataQueryLog(Base):
     """智能问数日志"""

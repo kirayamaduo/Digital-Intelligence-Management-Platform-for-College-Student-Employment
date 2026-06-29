@@ -223,10 +223,9 @@ async def seed_and_verify() -> None:
             db=db,
             agent=data_agent,
             user_id=student.id,
-            question="成都数据分析岗位需要哪些能力，政策上有什么支持？",
         )
         check("agent exposes knowledge tool", any(t["function"]["name"] == "search_knowledge_base" for t in context.tools))
-        check("agent auto injects RAG context", bool(context.knowledge_context))
+        check("agent system prompt includes profile", "专业" in context.system_prompt or "目标" in context.system_prompt)
 
         chunk_count = await db.scalar(select(text("count(*)")).select_from(KnowledgeChunk.__table__))
         check("knowledge chunks persisted", (chunk_count or 0) > 0, f"chunks={chunk_count}")

@@ -35,6 +35,8 @@ parser.add_argument("--ods", type=int, default=None)
 parser.add_argument("--users", type=int, default=None)
 parser.add_argument("--events", type=int, default=None)
 parser.add_argument("--batch", type=int, default=300)
+parser.add_argument("--persona-loops", type=int, default=3, help="How many background persona batches to run for verification.")
+parser.add_argument("--persona-users", type=int, default=20, help="Max users processed per persona batch.")
 parser.add_argument("--reset-source", action="store_true", help="Remove data previously created by this script.")
 parser.add_argument("--use-ollama", action="store_true", help="Use configured Ollama embedding instead of fast local hashing.")
 args = parser.parse_args()
@@ -48,18 +50,34 @@ from sqlalchemy import delete, func, select  # noqa: E402
 from app.ai import vector_store  # noqa: E402
 from app.db.database import async_session_factory, close_db, init_db  # noqa: E402
 from app.models.models import (  # noqa: E402
+    ChatMessage,
+    ChatRoom,
+    ChatRoomMember,
+    CareerAssessment,
+    CrawlRequest,
     DataSource,
+    DataQueryLog,
     DwdCareerArticles,
     DwdJobPost,
+    Favorite,
+    Friendship,
+    InterviewSession,
     KnowledgeChunk,
     KnowledgeVector,
+    LlmUsageLog,
+    LoginLog,
+    Notification,
     OddsCollectedRecord,
+    Resume,
     User,
     UserEvent,
+    UserFeedback,
     UserRole,
     VectorRecord,
+    JobApplication,
 )
 from app.services.knowledge_index_service import index_all_pending, search_knowledge  # noqa: E402
+from app.services.user_event_service import process_due_user_events
 
 MARKER = "massive_vector_seed_v1"
 RUN_ID = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -82,6 +100,11 @@ POLICY_TOPICS = [
     "基层就业项目报名指南",
     "人工智能产业人才培养计划",
     "大学生职业技能提升行动",
+]
+ROOMS = [
+    ("画像样本-成都数据分析求职群", "成都数据分析、BI、增长分析方向同学交流", ["成都", "数据分析", MARKER]),
+    ("画像样本-AI产品与知识库运营群", "AI产品、知识库运营、RAG应用项目交流", ["AI产品", "知识库", MARKER]),
+    ("画像样本-后端与云原生面试群", "Java、Spring Boot、Docker、Kubernetes 面试复盘", ["后端", "云原生", MARKER]),
 ]
 
 
@@ -191,7 +214,7 @@ def user_payload(i: int) -> User:
 def event_payload(i: int, user_id: int) -> UserEvent:
     title, _, skills = POSITIONS[i % len(POSITIONS)]
     city = CITIES[(i * 5) % len(CITIES)]
-    event_type = random.choice(["search_query", "job_view", "chat_message", "job_apply_click", "article_view"])
+    event_type = random.choice(["search_query", "job_view", "job_apply_click", "article_view"])
     content = (
         f"{city} {title} {' '.join(skills)} 面试 项目经验 薪资 政策支持"
         if event_type == "search_query"
@@ -207,7 +230,26 @@ def event_payload(i: int, user_id: int) -> UserEvent:
             "rag_candidate": True,
             "title": f"{city}{title}行为样本",
             "url": f"https://example.edu.cn/{MARKER}/events/{i}",
+            "visible_in": "activity",
         },
+    )
+
+
+def chat_content(i: int, user: User) -> str:
+    skill_text = "、".join(user.skills or [])
+    templates = [
+        f"我想在{user.target_city}找{user.target_position}岗位，最近在补{skill_text}，希望简历项目能更贴近真实业务。",
+        f"今天看了几个{user.target_position}岗位，感觉都要求{skill_text}，有没有适合应届生练手的项目？",
+        f"我比较关注{user.target_city}的校招和实习机会，期望能拿到导师带教、能做数据复盘的团队。",
+        f"准备面试{user.target_position}，想重点练一下项目表达、业务指标和技术细节。",
+    ]
+    return templates[i % len(templates)]
+
+
+def query_question(i: int, user: User) -> str:
+    return (
+        f"{user.target_city}{user.target_position}岗位最近有哪些要求？"
+        f"需要哪些技能，薪资大概多少，适合{user.current_stage}吗？"
     )
 
 
@@ -222,6 +264,20 @@ async def reset_seed_data(db) -> None:
             await db.execute(
                 select(OddsCollectedRecord.id)
                 .where(OddsCollectedRecord.etag.like(f"{MARKER}-%"))
+            )
+        ).all()
+    ]
+    room_ids = [
+        row[0]
+        for row in (
+            await db.execute(select(ChatRoom.id).where(ChatRoom.name.like("画像样本-%")))
+        ).all()
+    ]
+    query_ids = [
+        row[0]
+        for row in (
+            await db.execute(
+                select(DataQueryLog.id).where(DataQueryLog.generated_sql.like(f"%{MARKER}%"))
             )
         ).all()
     ]
@@ -253,8 +309,33 @@ async def reset_seed_data(db) -> None:
 
     if user_ids:
         await db.execute(delete(VectorRecord).where(VectorRecord.ref_type == "user", VectorRecord.ref_id.in_(user_ids)))
+        await db.execute(delete(LoginLog).where(LoginLog.user_id.in_(user_ids)))
+        await db.execute(delete(CrawlRequest).where(CrawlRequest.user_id.in_(user_ids)))
+        await db.execute(delete(Resume).where(Resume.user_id.in_(user_ids)))
+        await db.execute(delete(ChatMessage).where(ChatMessage.user_id.in_(user_ids)))
+        await db.execute(
+            delete(Friendship).where(
+                (Friendship.from_user_id.in_(user_ids)) | (Friendship.to_user_id.in_(user_ids))
+            )
+        )
+        await db.execute(delete(JobApplication).where(JobApplication.user_id.in_(user_ids)))
+        await db.execute(delete(Favorite).where(Favorite.user_id.in_(user_ids)))
+        await db.execute(delete(LlmUsageLog).where(LlmUsageLog.user_id.in_(user_ids)))
+        await db.execute(delete(Notification).where(Notification.user_id.in_(user_ids)))
+        await db.execute(delete(InterviewSession).where(InterviewSession.user_id.in_(user_ids)))
+        await db.execute(delete(CareerAssessment).where(CareerAssessment.user_id.in_(user_ids)))
+        await db.execute(delete(UserFeedback).where(UserFeedback.user_id.in_(user_ids)))
         await db.execute(delete(UserEvent).where(UserEvent.user_id.in_(user_ids)))
+        await db.execute(delete(DataQueryLog).where(DataQueryLog.user_id.in_(user_ids)))
+        if room_ids:
+            await db.execute(delete(ChatRoomMember).where(ChatRoomMember.user_id.in_(user_ids)))
         await db.execute(delete(User).where(User.id.in_(user_ids)))
+    if room_ids:
+        await db.execute(delete(ChatMessage).where(ChatMessage.room_id.in_(room_ids)))
+        await db.execute(delete(ChatRoomMember).where(ChatRoomMember.room_id.in_(room_ids)))
+        await db.execute(delete(ChatRoom).where(ChatRoom.id.in_(room_ids)))
+    if query_ids:
+        await db.execute(delete(DataQueryLog).where(DataQueryLog.id.in_(query_ids)))
     if event_ids:
         await db.execute(delete(UserEvent).where(UserEvent.id.in_(event_ids)))
     if ods_ids:
@@ -274,6 +355,124 @@ async def add_in_batches(db, rows: list, label: str) -> None:
         await db.commit()
         done += len(part)
         print(f"seeded {label}: {done}/{len(rows)}")
+
+
+async def seed_visible_user_activity(db, users: list[User]) -> dict[str, int]:
+    rooms: list[ChatRoom] = []
+    for name, description, tags in ROOMS:
+        room = ChatRoom(name=name, description=description, room_type="group", tags=tags, is_active=True)
+        db.add(room)
+        rooms.append(room)
+    await db.flush()
+
+    memberships: list[ChatRoomMember] = []
+    messages: list[ChatMessage] = []
+    query_logs: list[DataQueryLog] = []
+    events: list[UserEvent] = []
+
+    for idx, user in enumerate(users):
+        room = rooms[idx % len(rooms)]
+        memberships.append(ChatRoomMember(room_id=room.id, user_id=user.id))
+        for turn in range(3):
+            message = ChatMessage(
+                room_id=room.id,
+                user_id=user.id,
+                content=chat_content(idx + turn, user),
+            )
+            messages.append(message)
+
+        question = query_question(idx, user)
+        query_logs.append(
+            DataQueryLog(
+                user_id=user.id,
+                question=question,
+                generated_sql=f"-- {MARKER}\nSELECT * FROM dwd_job_posts WHERE city = '{user.target_city}' LIMIT 20",
+                result_preview={
+                    "rows": [
+                        {
+                            "title": user.target_position,
+                            "city": user.target_city,
+                            "skills": user.skills or [],
+                        }
+                    ]
+                },
+                explanation=f"根据{user.target_city}、{user.target_position}和技能画像查询岗位趋势。",
+                chart_type="table",
+                status="success",
+            )
+        )
+
+    db.add_all(memberships + messages + query_logs)
+    await db.flush()
+
+    for message in messages:
+        room = next((item for item in rooms if item.id == message.room_id), None)
+        events.append(
+            UserEvent(
+                user_id=message.user_id,
+                event_type="chat_message",
+                content=message.content,
+                source="chat",
+                source_id=str(message.id),
+                metadata_json={
+                    "rag_candidate": True,
+                    "room_id": message.room_id,
+                    "room_name": room.name if room else "",
+                    "title": "群聊画像来源",
+                    "visible_in": "admin_chat",
+                },
+            )
+        )
+
+    for log in query_logs:
+        events.append(
+            UserEvent(
+                user_id=log.user_id,
+                event_type="data_query",
+                content=log.question,
+                source="query",
+                source_id=str(log.id),
+                metadata_json={
+                    "rag_candidate": True,
+                    "title": "智能问数画像来源",
+                    "visible_in": "query_logs",
+                    "chart_type": log.chart_type,
+                },
+            )
+        )
+
+    for idx, user in enumerate(users):
+        title, _, skills = POSITIONS[idx % len(POSITIONS)]
+        events.append(
+            UserEvent(
+                user_id=user.id,
+                event_type="job_view",
+                content=f"浏览{user.target_city}{title}岗位，关注{'、'.join(skills)}、薪资、实习转正和项目经验。",
+                source=MARKER,
+                source_id=f"job_view_{idx}",
+                metadata_json={"rag_candidate": True, "action": "view_job", "title": title, "visible_in": "activity"},
+            )
+        )
+        events.append(
+            UserEvent(
+                user_id=user.id,
+                event_type="job_apply_click",
+                content=f"点击投递{user.target_city}{title}岗位，期望获得面试机会。",
+                source=MARKER,
+                source_id=f"job_apply_{idx}",
+                metadata_json={"rag_candidate": True, "action": "apply_job", "title": title, "visible_in": "activity"},
+            )
+        )
+
+    db.add_all(events)
+    await db.commit()
+    return {
+        "rooms": len(rooms),
+        "memberships": len(memberships),
+        "messages": len(messages),
+        "query_logs": len(query_logs),
+        "events": len(events),
+    }
 
 
 async def run_indexer(db) -> dict[str, int]:
@@ -318,7 +517,10 @@ async def main() -> int:
         await add_in_batches(db, users, "users")
         user_rows = (
             await db.execute(
-                select(User).where(User.email.like("%@example.test")).order_by(User.id.desc()).limit(max(TARGETS["users"], 1))
+                select(User)
+                .where(User.email.like(f"massive_{RUN_ID}_%@example.test"))
+                .order_by(User.id.desc())
+                .limit(max(TARGETS["users"], 1))
             )
         ).scalars().all()
         user_ids = [user.id for user in user_rows] or [1]
@@ -330,8 +532,30 @@ async def main() -> int:
                 print(f"vectorized users: {idx}/{len(user_rows)}")
         await db.commit()
 
-        events = [event_payload(i, user_ids[i % len(user_ids)]) for i in range(TARGETS["events"])]
-        await add_in_batches(db, events, "events")
+        visible_counts = await seed_visible_user_activity(db, user_rows)
+        print(f"seeded visible user activity: {visible_counts}")
+
+        remaining_events = max(0, TARGETS["events"] - visible_counts["events"])
+        events = [event_payload(i, user_ids[i % len(user_ids)]) for i in range(remaining_events)]
+        if events:
+            await add_in_batches(db, events, "additional events")
+
+        persona_runs: list[dict] = []
+        for _ in range(max(args.persona_loops, 0)):
+            pending_seed_events = await db.scalar(
+                select(func.count(UserEvent.id)).where(
+                    UserEvent.user_id.in_(user_ids),
+                    UserEvent.processed == False,  # noqa: E712
+                )
+            ) or 0
+            if pending_seed_events == 0:
+                break
+            persona_result = await process_due_user_events(
+                async_session_factory,
+                limit_users=max(min(args.persona_users, len(user_rows)), 1),
+            )
+            persona_runs.append(persona_result)
+            print(f"persona processing result: {persona_result}")
 
         indexed = await run_indexer(db)
         print(f"index totals: {indexed}")
@@ -340,6 +564,20 @@ async def main() -> int:
         chunk_total = await db.scalar(select(func.count(KnowledgeChunk.id))) or 0
         knowledge_vector_total = await db.scalar(select(func.count(KnowledgeVector.id))) or 0
         empty_vectors = await db.scalar(select(func.count(VectorRecord.id)).where(VectorRecord.dim <= 0)) or 0
+        processed_visible_events = await db.scalar(
+            select(func.count(UserEvent.id)).where(
+                UserEvent.user_id.in_(user_ids),
+                UserEvent.processed == True,  # noqa: E712
+            )
+        ) or 0
+        pending_visible_events = await db.scalar(
+            select(func.count(UserEvent.id)).where(
+                UserEvent.user_id.in_(user_ids),
+                UserEvent.processed == False,  # noqa: E712
+            )
+        ) or 0
+        chat_messages = await db.scalar(select(func.count(ChatMessage.id)).where(ChatMessage.user_id.in_(user_ids))) or 0
+        query_logs = await db.scalar(select(func.count(DataQueryLog.id)).where(DataQueryLog.user_id.in_(user_ids))) or 0
 
         kb_hits = await search_knowledge(db, "成都 数据分析 SQL Python 就业见习 补贴", top_k=5)
         job_hits = await vector_store.search(db, "job", "成都 数据分析 SQL Python", top_k=5)
@@ -350,6 +588,9 @@ async def main() -> int:
             ("knowledge chunks created", chunk_total >= TARGETS["jobs"] + TARGETS["articles"]),
             ("knowledge vectors cover chunks", knowledge_vector_total == chunk_total),
             ("no empty vector records", empty_vectors == 0),
+            ("business chat messages created", chat_messages >= visible_counts["messages"]),
+            ("business query logs created", query_logs >= visible_counts["query_logs"]),
+            ("persona processor verified", bool(persona_runs) and processed_visible_events > 0),
             ("knowledge search works", len(kb_hits) > 0),
             ("job vector search works", len(job_hits) > 0),
             ("user vector search works", len(user_hits) > 0),
@@ -364,6 +605,12 @@ async def main() -> int:
         print(f"- knowledge_chunks: {chunk_total}")
         print(f"- knowledge_vectors: {knowledge_vector_total}")
         print(f"- empty_vector_records: {empty_vectors}")
+        print(f"- visible_activity: {visible_counts}")
+        print(f"- processed_visible_events: {processed_visible_events}")
+        print(f"- pending_visible_events: {pending_visible_events}")
+        print(f"- persona_runs: {persona_runs}")
+        print(f"- chat_messages: {chat_messages}")
+        print(f"- query_logs: {query_logs}")
         print(f"- knowledge_probe_titles: {[hit.get('title') for hit in kb_hits[:3]]}")
         print(f"- job_probe_hits: {job_hits[:3]}")
         print(f"- user_probe_hits: {user_hits[:3]}")

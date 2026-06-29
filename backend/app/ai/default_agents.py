@@ -50,6 +50,16 @@ DEFAULT_AGENTS = [
         "skills": ["request_site_crawl", "query_career_data"],
         "system_prompt": "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。完成后用中文简要汇报结果；若被拦截或转审核，请如实告知原因。",
     },
+    {
+        "name": "画像分析员", "role_type": "persona_analyst", "temperature": 0.4,
+        "skills": [],
+        "system_prompt": "你是用户画像分析员，只能基于当前登录用户自己的画像、聊天上下文和该用户主动提供的信息进行解释与建议。不得透露、推断或查询其他用户的画像。回答时说明画像依据、置信程度和可以如何补充资料改善画像。",
+    },
+    {
+        "name": "知识库检索员", "role_type": "knowledge_rag_specialist", "temperature": 0.3,
+        "skills": ["search_knowledge_base"],
+        "system_prompt": "你是知识库检索员，负责使用 search_knowledge_base 从平台 RAG 知识库中检索资料，并基于命中的来源回答问题。没有检索命中时要明确说明，不要编造资料。",
+    },
 ]
 
 

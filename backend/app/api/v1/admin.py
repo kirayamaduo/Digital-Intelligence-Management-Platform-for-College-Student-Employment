@@ -177,7 +177,7 @@ async def get_workflow_status(
 ):
     """Status for persona processing and knowledge-vectorization loops."""
     from sqlalchemy import func
-    from ...models.models import KnowledgeChunk, KnowledgeVector, UserEvent, VectorRecord
+    from ...models.models import KnowledgeChunk, KnowledgeVector, User, UserEvent, VectorRecord
     from ...ai import vector_store
     from ...services.knowledge_index_service import knowledge_stats
 
@@ -208,6 +208,19 @@ async def get_workflow_status(
             .limit(8)
         )
     ).scalars().all()
+    recent_source_events = []
+    for source_name in ("chat", "query", "massive_vector_seed_v1"):
+        recent_source_events.extend(
+            (
+                await db.execute(
+                    select(UserEvent, User.username, User.nickname)
+                    .join(User, User.id == UserEvent.user_id)
+                    .where(UserEvent.content != "", UserEvent.source == source_name)
+                    .order_by(UserEvent.created_at.desc(), UserEvent.id.desc())
+                    .limit(4)
+                )
+            ).all()
+        )
 
     pending_vectors = await db.scalar(
         select(func.count(KnowledgeChunk.id))
@@ -313,6 +326,24 @@ async def get_workflow_status(
                         "created_at": str(event.created_at) if event.created_at else None,
                     }
                     for event in recent_errors
+                ],
+                "recent_source_events": [
+                    {
+                        "id": event.id,
+                        "user_id": event.user_id,
+                        "username": username,
+                        "nickname": nickname,
+                        "event_type": event.event_type,
+                        "source": event.source,
+                        "source_id": event.source_id,
+                        "processed": event.processed,
+                        "content": (event.content or "")[:160],
+                        "visible_in": (event.metadata_json or {}).get("visible_in"),
+                        "room_name": (event.metadata_json or {}).get("room_name"),
+                        "title": (event.metadata_json or {}).get("title"),
+                        "created_at": str(event.created_at) if event.created_at else None,
+                    }
+                    for event, username, nickname in recent_source_events
                 ],
             },
             "knowledge": {

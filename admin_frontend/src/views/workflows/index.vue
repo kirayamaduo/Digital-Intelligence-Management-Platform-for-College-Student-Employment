@@ -190,6 +190,32 @@
 
     <div class="card">
       <div class="card-header">
+        <span class="card-title">画像来源事件</span>
+        <span class="muted">业务可见的聊天、问数和行为记录</span>
+      </div>
+      <table class="data-table source-table">
+        <thead>
+          <tr><th>用户</th><th>类型</th><th>来源</th><th>业务位置</th><th>内容</th><th>状态</th><th>时间</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="event in persona.recent_source_events || []" :key="event.id">
+            <td>{{ event.nickname || event.username || event.user_id }}</td>
+            <td>{{ eventTypeText(event.event_type) }}</td>
+            <td><span class="source-pill">{{ sourceText(event.source) }}</span></td>
+            <td>{{ businessPlace(event) }}</td>
+            <td class="content-cell">{{ event.content }}</td>
+            <td>{{ event.processed ? '已入画像' : '待处理' }}</td>
+            <td>{{ formatDate(event.created_at) }}</td>
+          </tr>
+          <tr v-if="!(persona.recent_source_events || []).length">
+            <td colspan="7" class="empty-cell">暂无画像来源事件</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
         <span class="card-title">画像处理错误</span>
       </div>
       <table class="data-table">
@@ -275,6 +301,34 @@ function probeText(status: string, hits: any[]) {
   if (status === 'skipped_large') return '数据量大，已跳过'
   if (status === 'error') return '探针异常'
   return (hits || []).length ? '可命中' : '暂无命中'
+}
+
+function eventTypeText(type: string) {
+  const map: Record<string, string> = {
+    chat_message: '聊天',
+    data_query: '问数',
+    search_query: '搜索',
+    job_view: '浏览岗位',
+    job_apply_click: '投递意向',
+    article_view: '阅读'
+  }
+  return map[type] || type || '-'
+}
+
+function sourceText(source: string) {
+  const map: Record<string, string> = {
+    chat: '群聊',
+    query: '智能问数',
+    massive_vector_seed_v1: '行为'
+  }
+  return map[source] || source || '-'
+}
+
+function businessPlace(event: any) {
+  if (event.room_name) return event.room_name
+  if (event.visible_in === 'query_logs') return '智能问数日志'
+  if (event.visible_in === 'activity') return '用户行为轨迹'
+  return event.title || '-'
 }
 
 onMounted(fetchStatus)
@@ -421,6 +475,35 @@ onMounted(fetchStatus)
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--danger);
+}
+
+.source-table {
+  table-layout: fixed;
+}
+
+.source-table th:nth-child(1),
+.source-table td:nth-child(1) {
+  width: 150px;
+}
+
+.source-table th:nth-child(5),
+.source-table td:nth-child(5) {
+  width: 34%;
+}
+
+.content-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-color);
+  padding: 2px 8px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 @media (max-width: 1080px) {
