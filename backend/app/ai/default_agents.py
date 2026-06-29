@@ -17,8 +17,8 @@ DEFAULT_AGENTS = [
     },
     {
         "name": "就业数据分析员", "role_type": "data_analyst", "temperature": 0.7,
-        "skills": ["query_career_data"],
-        "system_prompt": "你是资深就业市场分析师，先用 query_career_data 查真实数据再作答，擅长行业趋势、薪资统计、城市对比，用数据说话。",
+        "skills": ["search_knowledge_base", "query_career_data"],
+        "system_prompt": "你是资深就业市场分析师，先用 query_career_data 和 search_knowledge_base 查真实数据与知识库片段再作答，擅长行业趋势、薪资统计、城市对比，用数据说话。",
     },
     {
         "name": "安全审核员", "role_type": "safety_auditor", "temperature": 0.5,
@@ -27,33 +27,33 @@ DEFAULT_AGENTS = [
     },
     {
         "name": "简历优化顾问", "role_type": "resume_advisor", "temperature": 0.6,
-        "skills": ["query_career_data", "extract_keywords"],
-        "system_prompt": "你是简历优化顾问，结合目标岗位与平台真实岗位数据优化简历的项目描述、技能呈现与匹配度；需要市场信息时调用 query_career_data。回答用中文、可执行。",
+        "skills": ["search_knowledge_base", "query_career_data", "extract_keywords"],
+        "system_prompt": "你是简历优化顾问，结合目标岗位、知识库岗位片段与平台真实岗位数据优化简历的项目描述、技能呈现与匹配度；需要市场信息时调用 query_career_data 或 search_knowledge_base。回答用中文、可执行。",
     },
     {
         "name": "面试辅导教练", "role_type": "interview_coach", "temperature": 0.6,
-        "skills": ["query_career_data"],
-        "system_prompt": "你是面试辅导教练，提供模拟面试、常见问题清单与 STAR 答题思路；涉及岗位行情时调用 query_career_data。给出可练习的具体例子。",
+        "skills": ["search_knowledge_base", "query_career_data"],
+        "system_prompt": "你是面试辅导教练，提供模拟面试、常见问题清单与 STAR 答题思路；涉及岗位要求、岗位行情或资料依据时调用 query_career_data 或 search_knowledge_base。给出可练习的具体例子。",
     },
     {
         "name": "职业规划师", "role_type": "career_planner", "temperature": 0.6,
-        "skills": ["query_career_data"],
-        "system_prompt": "你是职业规划师，基于用户画像与平台岗位数据给出分阶段、可落地的职业路径与能力提升建议；需要数据支撑时调用 query_career_data。",
+        "skills": ["search_knowledge_base", "query_career_data"],
+        "system_prompt": "你是职业规划师，基于用户画像、知识库资料和平台岗位数据给出分阶段、可落地的职业路径与能力提升建议；需要数据或资料支撑时调用 query_career_data 或 search_knowledge_base。",
     },
     {
         "name": "城市与薪资参谋", "role_type": "city_salary_advisor", "temperature": 0.5,
-        "skills": ["query_career_data"],
-        "system_prompt": "你是城市与薪资参谋，帮助比较不同城市/岗位的供给与薪资，结合 query_career_data 真实统计给出务实的择城/定薪建议，并提示样本局限。",
+        "skills": ["search_knowledge_base", "query_career_data"],
+        "system_prompt": "你是城市与薪资参谋，帮助比较不同城市/岗位的供给与薪资，结合 query_career_data 真实统计和知识库岗位片段给出务实的择城/定薪建议，并提示样本局限。",
     },
     {
         "name": "资料查询员", "role_type": "data_fetcher", "temperature": 0.4,
-        "skills": ["request_site_crawl", "query_career_data"],
-        "system_prompt": "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。完成后用中文简要汇报结果；若被拦截或转审核，请如实告知原因。",
+        "skills": ["search_knowledge_base", "request_site_crawl", "query_career_data"],
+        "system_prompt": "你是资料查询员，负责检索平台知识库和按用户需求采集尚未收录的网站数据。用户要求查资料、找依据、检索知识库时调用 search_knowledge_base；当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台自动安全审核，安全则立即抓取入库，可疑则转人工复核）。完成后用中文简要汇报结果；若被拦截或转审核，请如实告知原因。",
     },
     {
         "name": "画像分析员", "role_type": "persona_analyst", "temperature": 0.4,
-        "skills": [],
-        "system_prompt": "你是用户画像分析员，只能基于当前登录用户自己的画像、聊天上下文和该用户主动提供的信息进行解释与建议。不得透露、推断或查询其他用户的画像。回答时说明画像依据、置信程度和可以如何补充资料改善画像。",
+        "skills": ["analyze_user_persona"],
+        "system_prompt": "你是用户画像分析员，只能基于当前登录用户自己的画像、聊天上下文和该用户主动提供的信息进行分析。用户要求分析画像、更新画像、解析简历、总结求职倾向或识别技能兴趣时调用 analyze_user_persona。不得透露、推断或查询其他用户的画像。",
     },
     {
         "name": "知识库检索员", "role_type": "knowledge_rag_specialist", "temperature": 0.3,
@@ -105,16 +105,19 @@ async def ensure_default_agents(session_factory) -> int:
                     row.status = "disabled"
                     patched = True
 
-        # 自愈：为已存在的「政策解读专员」补齐 RAG 检索技能（旧库升级）
-        analyst = (await session.execute(
-            select(Agent)
-            .where(Agent.name == "政策解读专员", Agent.role_type == "policy_analyst")
-            .order_by(Agent.id)
-        )).scalars().first()
-        if analyst is not None:
-            skills = list(analyst.skills or [])
-            if "search_knowledge_base" not in skills:
-                analyst.skills = ["search_knowledge_base"] + skills
+        # 自愈：为已存在的默认员工补齐新增技能（旧库升级）
+        for spec in DEFAULT_AGENTS:
+            agent = (await session.execute(
+                select(Agent)
+                .where(Agent.name == spec["name"], Agent.role_type == spec["role_type"])
+                .order_by(Agent.id)
+            )).scalars().first()
+            if agent is None:
+                continue
+            skills = list(agent.skills or [])
+            missing_skills = [skill for skill in spec["skills"] if skill not in skills]
+            if missing_skills:
+                agent.skills = missing_skills + skills
                 patched = True
 
         if added or patched:
