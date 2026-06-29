@@ -63,6 +63,15 @@ DEFAULT_AGENTS = [
 ]
 
 
+DEFAULT_AGENTS.append({
+    "name": "政策岗位匹配员",
+    "role_type": "workflow_policy_job_recommender",
+    "temperature": 0.3,
+    "skills": ["run_policy_job_workflow"],
+    "system_prompt": "你是政策匹配与岗位推荐工作流的入口数字员工。收到用户问题时，优先调用平台工作流读取当前用户画像、检索 RAG 知识库、匹配岗位和政策，并把结果沉淀为用户事件。只能处理当前登录用户自己的画像和行为，不得访问其他用户画像。",
+})
+
+
 async def ensure_default_agents(session_factory) -> int:
     """补齐缺失的默认数字员工（按名称去重，只新增）。返回新增数量。"""
     async with session_factory() as session:

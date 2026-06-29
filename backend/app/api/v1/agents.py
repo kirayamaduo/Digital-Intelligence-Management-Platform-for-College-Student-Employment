@@ -133,6 +133,18 @@ async def talk_to_agent(
     except (TypeError, ValueError):
         room_id = None
 
+    if agent.role_type == "workflow_policy_job_recommender":
+        from ...services.workflow_service import run_policy_job_workflow
+
+        result = await run_policy_job_workflow(
+            db,
+            user_id=int(current_user["sub"]),
+            query=message,
+            trigger_mode="agent_panel",
+            room_id=room_id,
+        )
+        return ApiResponse(data={"reply": result.get("natural_language_advice", ""), "workflow_result": result})
+
     from ...ai.request_context import set_request_context
     set_request_context(int(current_user["sub"]), room_id, "agent")
 
