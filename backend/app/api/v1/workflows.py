@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends
 
 from ...core.security import get_current_user, require_admin
 from ...db.database import get_db
-from ...models.models import WorkflowDefinition, WorkflowRun
+from ...models.models import Agent as AgentModel, WorkflowDefinition, WorkflowRun
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
 from ...services.workflow_service import (
@@ -236,6 +236,51 @@ async def workflows_delete(
     await db.delete(workflow)
     await db.commit()
     return ApiResponse(message="工作流已删除")
+
+
+@router.post("/{code}/agent", response_model=ApiResponse)
+async def workflows_bind_agent(
+    code: str,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin),
+):
+    workflow = await get_workflow_by_code(db, code)
+    if not workflow:
+        return ApiResponse(code=404, message="工作流不存在")
+
+    skill = f"run_workflow:{workflow.code}"
+    candidates = (
+        await db.execute(select(AgentModel).where(AgentModel.role_type == "workflow_runner"))
+    ).scalars().all()
+    existing = next((agent for agent in candidates if skill in (agent.skills or [])), None)
+    trigger_modes = list(workflow.trigger_modes or [])
+    changed = False
+    for mode in ("agent_panel", "chat_mention"):
+        if mode not in trigger_modes:
+            trigger_modes.append(mode)
+            changed = True
+    if changed:
+        workflow.trigger_modes = trigger_modes
+
+    if existing:
+        existing.status = "active"
+        existing.system_prompt = existing.system_prompt or f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。"
+        await db.commit()
+        await db.refresh(existing)
+        return ApiResponse(message="已复用并启用绑定数字员工", data={"agent_id": existing.id, "agent_name": existing.name, "trigger_modes": trigger_modes})
+
+    agent = AgentModel(
+        name=f"{workflow.name}助手"[:80],
+        role_type="workflow_runner",
+        system_prompt=f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。",
+        skills=[skill],
+        model="deepseek-chat",
+        status="active",
+    )
+    db.add(agent)
+    await db.commit()
+    await db.refresh(agent)
+    return ApiResponse(message="已创建绑定数字员工", data={"agent_id": agent.id, "agent_name": agent.name, "trigger_modes": trigger_modes})
 
 
 @router.post("/draft", response_model=ApiResponse)

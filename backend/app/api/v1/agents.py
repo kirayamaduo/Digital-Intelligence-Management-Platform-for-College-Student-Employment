@@ -230,9 +230,22 @@ async def talk_to_agent(
     except (TypeError, ValueError):
         room_id = None
 
-    if agent.role_type == "workflow_policy_job_recommender":
-        from ...services.workflow_service import run_policy_job_workflow
+    from ...services.workflow_service import run_agent_bound_workflow, run_policy_job_workflow
+    try:
+        workflow_result = await run_agent_bound_workflow(
+            db,
+            agent=agent,
+            user_id=int(current_user["sub"]),
+            query=message,
+            trigger_mode="agent_panel",
+            room_id=room_id,
+        )
+    except ValueError as exc:
+        return ApiResponse(code=400, message=str(exc))
+    if workflow_result:
+        return ApiResponse(data={"reply": workflow_result.get("natural_language_advice", ""), "workflow_result": workflow_result})
 
+    if agent.role_type == "workflow_policy_job_recommender":
         result = await run_policy_job_workflow(
             db,
             user_id=int(current_user["sub"]),
@@ -311,6 +324,25 @@ async def talk_to_agent_stream(
                 return
             if agent.status != "active":
                 yield sse("error", {"message": "该Agent当前不可用"})
+                return
+
+            from ...services.workflow_service import run_agent_bound_workflow
+            try:
+                workflow_result = await run_agent_bound_workflow(
+                    db,
+                    agent=agent,
+                    user_id=int(current_user["sub"]),
+                    query=message,
+                    trigger_mode="agent_panel",
+                    room_id=room_id,
+                )
+            except ValueError as exc:
+                yield sse("error", {"message": str(exc)})
+                return
+            if workflow_result:
+                reply = workflow_result.get("natural_language_advice", "")
+                yield sse("delta", {"text": reply})
+                yield sse("done", {"reply": reply, "workflow_result": workflow_result})
                 return
 
             from ...ai.request_context import set_request_context

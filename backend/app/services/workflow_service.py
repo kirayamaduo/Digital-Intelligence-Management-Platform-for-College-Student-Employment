@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..ai.llm_service import llm_service
 from ..models.models import (
+    Agent,
     ChatMessage,
     DwdJobPost,
     SystemSetting,
@@ -152,7 +153,7 @@ DEFAULT_WORKFLOW_SPECS = [
 ]
 
 
-def _workflow_to_dict(workflow: WorkflowDefinition) -> dict[str, Any]:
+def _workflow_to_dict(workflow: WorkflowDefinition, workflow_agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
         "id": workflow.id,
         "code": workflow.code,
@@ -165,6 +166,7 @@ def _workflow_to_dict(workflow: WorkflowDefinition) -> dict[str, Any]:
         "definition": workflow.definition or {},
         "mermaid": workflow.mermaid or "",
         "status": workflow.status,
+        "workflow_agents": workflow_agents or [],
         "created_at": workflow.created_at,
         "updated_at": workflow.updated_at,
     }
@@ -210,7 +212,20 @@ async def list_workflows(db: AsyncSession) -> list[dict[str, Any]]:
     rows = (
         await db.execute(select(WorkflowDefinition).order_by(WorkflowDefinition.created_at.desc()))
     ).scalars().all()
-    return [_workflow_to_dict(row) for row in rows]
+    agents = (
+        await db.execute(select(Agent).where(Agent.role_type == "workflow_runner"))
+    ).scalars().all()
+    agents_by_workflow: dict[str, list[dict[str, Any]]] = {}
+    for agent in agents:
+        code = workflow_code_from_agent(agent)
+        if not code:
+            continue
+        agents_by_workflow.setdefault(code, []).append({
+            "id": agent.id,
+            "name": agent.name,
+            "status": agent.status,
+        })
+    return [_workflow_to_dict(row, agents_by_workflow.get(row.code, [])) for row in rows]
 
 
 async def get_workflow_by_code(db: AsyncSession, code: str) -> WorkflowDefinition | None:
@@ -337,6 +352,43 @@ def _build_advice(query: str, profile: dict[str, Any], policies: list[dict[str, 
         f"2. 岗位：{job_line}。\n"
         f"3. 技能补齐：{gap_line}。\n"
         "可以先确认目标城市和岗位方向，再根据命中政策准备材料并投递匹配度最高的岗位。"
+    )
+
+
+def workflow_code_from_agent(agent: Any) -> str | None:
+    """Return the workflow code bound to a digital employee, if any."""
+    for skill in agent.skills or []:
+        text = str(skill)
+        if text.startswith("run_workflow:"):
+            return text.split(":", 1)[1].strip() or None
+    return None
+
+
+async def run_agent_bound_workflow(
+    db: AsyncSession,
+    *,
+    agent: Any,
+    user_id: int,
+    query: str,
+    trigger_mode: str,
+    room_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Run the workflow bound to a workflow-runner digital employee."""
+    workflow_code = workflow_code_from_agent(agent)
+    if not workflow_code:
+        return None
+    workflow = await get_workflow_by_code(db, workflow_code)
+    if not workflow:
+        raise ValueError("该数字员工绑定的工作流不存在")
+    if trigger_mode not in (workflow.trigger_modes or []):
+        raise ValueError(f"该工作流未开放 {trigger_mode} 触发器")
+    return await run_workflow_by_code(
+        db,
+        code=workflow_code,
+        user_id=user_id,
+        query=query,
+        trigger_mode=trigger_mode,
+        room_id=room_id,
     )
 
 

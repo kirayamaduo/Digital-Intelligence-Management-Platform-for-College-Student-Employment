@@ -112,6 +112,14 @@
             <button class="btn btn-primary" @click="startEdit(activeWorkflow)">编辑</button>
             <button class="btn" :disabled="!canRun(activeWorkflow)" @click="runWorkflow">试运行</button>
             <button class="btn" @click="duplicateWorkflow(activeWorkflow)">复制为新版本</button>
+            <button
+              v-if="needsWorkflowAgent(activeWorkflow)"
+              class="btn"
+              :disabled="bindingAgent"
+              @click="bindWorkflowAgent(activeWorkflow)"
+            >
+              {{ bindingAgent ? '补齐中...' : '补齐数字员工入口' }}
+            </button>
           </div>
           <div class="detail-grid">
             <div>
@@ -130,6 +138,16 @@
               </div>
               <div class="trigger-row">
                 <span v-for="mode in activeWorkflow.trigger_modes || []" :key="mode">{{ triggerText(mode) }}</span>
+              </div>
+              <div class="closure-list">
+                <div v-for="mode in activeWorkflow.trigger_modes || []" :key="mode">
+                  <b>{{ triggerText(mode) }}</b>
+                  <span :class="triggerClosure(mode).status">{{ triggerClosure(mode).text }}</span>
+                </div>
+                <div v-if="activeWorkflow.workflow_agents?.length">
+                  <b>绑定员工</b>
+                  <span class="ready">{{ activeWorkflow.workflow_agents.map((agent: any) => agent.name).join('、') }}</span>
+                </div>
               </div>
               <div class="node-list">
                 <div v-for="node in activeNodes" :key="node.id">
@@ -334,6 +352,7 @@ const customTrigger = ref('')
 const builderPrompt = ref('')
 const saving = ref(false)
 const drafting = ref(false)
+const bindingAgent = ref(false)
 let renderSeq = 0
 
 const persona = computed(() => status.value.persona || {})
@@ -356,13 +375,13 @@ const workflowTypeOptions = computed(() => {
   return Array.from(map.entries()).map(([value, label]) => ({ value, label }))
 })
 const triggerOptions = [
-  { value: 'chat_mention', label: '群聊 @', description: '用户在群聊中 mention 数字员工触发' },
-  { value: 'agent_panel', label: '数字员工', description: '用户在数字员工面板主动调用' },
-  { value: 'admin_manual', label: '管理员', description: '管理员在后台手动试运行' },
-  { value: 'event_sink', label: '事件沉淀', description: '用户行为事件进入画像/自动化链路' },
-  { value: 'batch', label: '批处理', description: '后台任务按批次处理' },
-  { value: 'schedule_daily', label: '每日定时', description: '预留给定时执行器' },
-  { value: 'webhook', label: 'Webhook', description: '预留给外部系统调用' },
+  { value: 'chat_mention', label: '群聊 @', description: '需绑定数字员工' },
+  { value: 'agent_panel', label: '数字员工', description: '需绑定数字员工' },
+  { value: 'admin_manual', label: '管理员', description: '后台可直接试运行' },
+  { value: 'event_sink', label: '事件沉淀', description: '画像事件链路可用' },
+  { value: 'batch', label: '批处理', description: '待接后台批处理器' },
+  { value: 'schedule_daily', label: '每日定时', description: '待接定时器' },
+  { value: 'webhook', label: 'Webhook', description: '待接外部入口' },
 ]
 const triggerModeOptions = computed(() => {
   const map = new Map(triggerOptions.map(item => [item.value, item.label]))
@@ -569,9 +588,56 @@ async function saveWorkflow() {
   }
 }
 
+async function bindWorkflowAgent(item: any) {
+  if (!item?.code) return
+  bindingAgent.value = true
+  try {
+    const res: any = await api.post(`/api/v1/workflows/${item.code}/agent`)
+    if (res.code && res.code !== 200) {
+      message.value = res.message || '数字员工入口补齐失败'
+      return
+    }
+    message.value = `${res.message || '已补齐数字员工入口'}：${res.data?.agent_name || ''}`
+    await fetchWorkflows()
+    activeWorkflow.value = workflowList.value.find(workflow => workflow.code === item.code) || item
+  } catch (error: any) {
+    message.value = error?.response?.data?.message || '数字员工入口补齐失败'
+  } finally {
+    bindingAgent.value = false
+  }
+}
+
 function canRun(item: any) {
   return item?.status === 'active'
 }
+
+function needsWorkflowAgent(item: any) {
+  const modes = item?.trigger_modes || []
+  return item?.status === 'active'
+    && (modes.includes('agent_panel') || modes.includes('chat_mention'))
+    && !(item.workflow_agents || []).some((agent: any) => agent.status === 'active')
+}
+
+function triggerClosure(mode: string) {
+  const ready: Record<string, string> = {
+    admin_manual: '后台试运行已接入',
+    event_sink: '画像事件链路已接入',
+    agent_panel: '需绑定数字员工入口',
+    chat_mention: '需绑定数字员工入口',
+  }
+  const pending: Record<string, string> = {
+    batch: '待接后台批处理器',
+    schedule_daily: '待接定时调度器',
+    webhook: '待接 Webhook 路由',
+  }
+  if (pending[mode]) return { status: 'pending', text: pending[mode] }
+  if ((mode === 'agent_panel' || mode === 'chat_mention') && activeWorkflow.value?.workflow_agents?.some((agent: any) => agent.status === 'active')) {
+    return { status: 'ready', text: '已绑定数字员工入口' }
+  }
+  if (ready[mode]) return { status: mode.includes('agent') || mode.includes('mention') ? 'action' : 'ready', text: ready[mode] }
+  return { status: 'custom', text: '自定义触发器，需确认执行入口' }
+}
+
 
 async function runWorkflow() {
   if (!activeWorkflow.value || !runQuery.value.trim()) return
@@ -917,6 +983,44 @@ onMounted(refreshAll)
   margin: 12px 0;
 }
 
+.closure-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.closure-list div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  padding: 8px 10px;
+}
+
+.closure-list b {
+  font-size: 13px;
+}
+
+.closure-list span {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.closure-list span.ready {
+  color: var(--success);
+}
+
+.closure-list span.action {
+  color: var(--accent-gold);
+}
+
+.closure-list span.pending {
+  color: var(--danger);
+}
+
 .node-list {
   display: grid;
   gap: 8px;
@@ -1048,12 +1152,12 @@ onMounted(refreshAll)
 .trigger-editor {
   border: 1px solid var(--border-light);
   background: var(--bg-secondary);
-  padding: 12px;
+  padding: 14px;
 }
 
 .trigger-options {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1062,13 +1166,15 @@ onMounted(refreshAll)
   background: var(--bg-primary);
   color: var(--text-primary);
   text-align: left;
-  padding: 10px;
+  padding: 9px 10px;
   cursor: pointer;
+  border-radius: 4px;
 }
 
 .trigger-chip.active {
   border-color: var(--primary);
-  background: rgba(62, 92, 128, .08);
+  background: rgba(62, 92, 128, .09);
+  box-shadow: inset 3px 0 0 var(--primary);
 }
 
 .trigger-chip b,
@@ -1077,7 +1183,7 @@ onMounted(refreshAll)
 }
 
 .trigger-chip b {
-  font-size: 13px;
+  font-size: 12px;
   margin-bottom: 4px;
 }
 
@@ -1135,6 +1241,7 @@ onMounted(refreshAll)
 
 @media (max-width: 1280px) {
   .workflow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trigger-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {
