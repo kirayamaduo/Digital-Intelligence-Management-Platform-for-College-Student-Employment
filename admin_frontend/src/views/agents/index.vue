@@ -1,8 +1,11 @@
 <template>
   <div class="agents-page">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;">
-      <p style="color:var(--text-tertiary);font-size:14px;">配置和管理AI数字员工，每个员工可挂载不同技能</p>
-      <button class="btn btn-primary" @click="showAddDialog = true">+ 创建员工</button>
+      <p style="color:var(--text-tertiary);font-size:14px;">配置和管理AI数字员工。创建员工适合手动配置；数字员工生成会根据业务需求先生成一份可编辑草稿。</p>
+      <div style="display:flex;gap:10px;">
+        <button class="btn" @click="showGeneratorDialog = true">数字员工生成</button>
+        <button class="btn btn-primary" @click="openCreateDialog">+ 创建员工</button>
+      </div>
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:20px;">
@@ -56,13 +59,47 @@
       </div>
     </div>
 
+    <!-- 数字员工生成 -->
+    <div v-if="showGeneratorDialog" class="dialog-overlay" @click.self="showGeneratorDialog = false">
+      <div class="card dialog-card">
+        <div class="card-header">
+          <span class="card-title">数字员工生成</span>
+          <button class="btn btn-text" @click="showGeneratorDialog = false">关闭</button>
+        </div>
+        <p class="dialog-help">
+          用自然语言描述职责、数据来源、可调用技能和输出边界。系统会生成名称、分类、技能和系统提示词，生成后仍需管理员确认保存。
+        </p>
+        <div class="form-group">
+          <label class="form-label">业务需求</label>
+          <textarea
+            v-model="generatorPrompt"
+            class="form-input"
+            rows="6"
+            placeholder="描述这个数字员工要服务的用户、要调用的知识/技能、输出格式和边界..."
+          ></textarea>
+        </div>
+        <div v-if="generatorMessage" style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;">
+          {{ generatorMessage }}
+        </div>
+        <div style="display:flex;gap:12px;justify-content:flex-end;">
+          <button type="button" class="btn" @click="showGeneratorDialog = false">取消</button>
+          <button type="button" class="btn btn-primary" :disabled="generating || !generatorPrompt.trim()" @click="generateAgentDraft">
+            {{ generating ? '生成中...' : '生成员工草稿' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 创建对话框 -->
     <div v-if="showAddDialog" class="dialog-overlay" @click.self="showAddDialog = false">
-      <div class="card" style="width:520px;margin:auto;position:relative;top:50%;transform:translateY(-50%);">
+      <div class="card dialog-card compact">
         <div class="card-header">
           <span class="card-title">创建数字员工</span>
           <button class="btn btn-text" @click="showAddDialog = false">关闭</button>
         </div>
+        <p class="dialog-help">
+          这里是手动创建入口：填写员工名称、分类、模型、技能和系统提示词即可上线一个可对话的数字员工。
+        </p>
         <form @submit.prevent="createAgent">
           <div class="form-group">
             <label class="form-label">名称</label>
@@ -70,14 +107,13 @@
           </div>
           <div class="form-group">
             <label class="form-label">角色类型</label>
-            <select v-model="form.role_type" class="form-input">
-              <option value="policy_analyst">政策解读专员</option>
-              <option value="data_analyst">就业数据分析员</option>
-              <option value="safety_auditor">安全审核员</option>
-              <option value="persona_analyst">画像分析员</option>
-              <option value="knowledge_rag_specialist">知识库检索员</option>
-              <option value="workflow_policy_job_recommender">政策岗位匹配员</option>
-            </select>
+            <input v-model="form.role_type" class="form-input" list="agent-role-options" placeholder="可选择，也可输入自定义分类，如 scholarship_advisor" />
+            <datalist id="agent-role-options">
+              <option v-for="item in roleTypeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </datalist>
+            <div style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">
+              当前显示名：{{ roleLabels[form.role_type] || form.role_type || '未填写' }}
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label">模型</label>
@@ -125,6 +161,10 @@ import type { Agent } from '../../types'
 const agents = ref<Agent[]>([])
 const expandedAgent = ref<number | null>(null)
 const showAddDialog = ref(false)
+const showGeneratorDialog = ref(false)
+const generating = ref(false)
+const generatorPrompt = ref('')
+const generatorMessage = ref('')
 const talkingAgent = ref<number | null>(null)
 const agentConversations = ref<Record<number, {role:string;content:string}[]>>({})
 const chatInputs = ref<Record<number, string>>({})
@@ -146,7 +186,21 @@ const roleLabels: Record<string, string> = {
   workflow_policy_job_recommender: '集成工作流',
 }
 
+const roleTypeOptions = Object.entries(roleLabels).map(([value, label]) => ({ value, label }))
 const availableSkills = ref<any[]>([])
+
+function resetForm() {
+  form.name = ''
+  form.role_type = 'policy_analyst'
+  form.model = 'deepseek-chat'
+  form.selectedSkills = []
+  form.system_prompt = ''
+}
+
+function openCreateDialog() {
+  resetForm()
+  showAddDialog.value = true
+}
 
 async function fetchSkills() {
   try { const res: any = await api.get('/api/v1/admin/skills'); availableSkills.value = res.data || [] } catch {}
@@ -172,9 +226,38 @@ async function createAgent() {
       system_prompt: form.system_prompt,
     })
     showAddDialog.value = false
-    form.name = ''; form.selectedSkills = []; form.system_prompt = ''
+    resetForm()
     fetchAgents()
   } catch {}
+}
+
+async function generateAgentDraft() {
+  if (!generatorPrompt.value.trim()) return
+  generating.value = true
+  generatorMessage.value = ''
+  try {
+    const res: any = await api.post('/api/v1/agents/draft', {
+      prompt: generatorPrompt.value,
+      skills: form.selectedSkills,
+    })
+    if (res.code && res.code !== 200) {
+      generatorMessage.value = res.message || '数字员工生成失败'
+      return
+    }
+    const draft = res.data || {}
+    form.name = draft.name || ''
+    form.role_type = draft.role_type || 'policy_analyst'
+    form.model = draft.model || 'deepseek-chat'
+    form.selectedSkills = Array.isArray(draft.skills) ? draft.skills : []
+    form.system_prompt = draft.system_prompt || ''
+    generatorMessage.value = res.message || '已生成数字员工草稿'
+    showGeneratorDialog.value = false
+    showAddDialog.value = true
+  } catch {
+    generatorMessage.value = '数字员工生成失败'
+  } finally {
+    generating.value = false
+  }
 }
 
 async function deleteAgent(id: number) {
@@ -219,3 +302,33 @@ function editAgent(agent: Agent) {
 
 onMounted(() => { fetchAgents(); fetchSkills() })
 </script>
+
+<style scoped>
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(18, 24, 32, .38);
+}
+
+.dialog-card {
+  width: min(560px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.dialog-card.compact {
+  width: min(520px, calc(100vw - 48px));
+}
+
+.dialog-help {
+  margin: 0 0 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+</style>

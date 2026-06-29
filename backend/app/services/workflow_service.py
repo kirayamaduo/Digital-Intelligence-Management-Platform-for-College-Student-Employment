@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..ai.llm_service import llm_service
 from ..models.models import (
+    Agent,
     ChatMessage,
     DwdJobPost,
     SystemSetting,
@@ -17,6 +18,7 @@ from ..models.models import (
     WorkflowRun,
 )
 from .knowledge_index_service import search_knowledge
+from .notification_service import notify
 from .user_event_service import process_user_events, record_user_event
 
 
@@ -151,7 +153,7 @@ DEFAULT_WORKFLOW_SPECS = [
 ]
 
 
-def _workflow_to_dict(workflow: WorkflowDefinition) -> dict[str, Any]:
+def _workflow_to_dict(workflow: WorkflowDefinition, workflow_agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
         "id": workflow.id,
         "code": workflow.code,
@@ -164,6 +166,7 @@ def _workflow_to_dict(workflow: WorkflowDefinition) -> dict[str, Any]:
         "definition": workflow.definition or {},
         "mermaid": workflow.mermaid or "",
         "status": workflow.status,
+        "workflow_agents": workflow_agents or [],
         "created_at": workflow.created_at,
         "updated_at": workflow.updated_at,
     }
@@ -209,7 +212,20 @@ async def list_workflows(db: AsyncSession) -> list[dict[str, Any]]:
     rows = (
         await db.execute(select(WorkflowDefinition).order_by(WorkflowDefinition.created_at.desc()))
     ).scalars().all()
-    return [_workflow_to_dict(row) for row in rows]
+    agents = (
+        await db.execute(select(Agent).where(Agent.role_type == "workflow_runner"))
+    ).scalars().all()
+    agents_by_workflow: dict[str, list[dict[str, Any]]] = {}
+    for agent in agents:
+        code = workflow_code_from_agent(agent)
+        if not code:
+            continue
+        agents_by_workflow.setdefault(code, []).append({
+            "id": agent.id,
+            "name": agent.name,
+            "status": agent.status,
+        })
+    return [_workflow_to_dict(row, agents_by_workflow.get(row.code, [])) for row in rows]
 
 
 async def get_workflow_by_code(db: AsyncSession, code: str) -> WorkflowDefinition | None:
@@ -336,6 +352,363 @@ def _build_advice(query: str, profile: dict[str, Any], policies: list[dict[str, 
         f"2. 岗位：{job_line}。\n"
         f"3. 技能补齐：{gap_line}。\n"
         "可以先确认目标城市和岗位方向，再根据命中政策准备材料并投递匹配度最高的岗位。"
+    )
+
+
+def workflow_code_from_agent(agent: Any) -> str | None:
+    """Return the workflow code bound to a digital employee, if any."""
+    for skill in agent.skills or []:
+        text = str(skill)
+        if text.startswith("run_workflow:"):
+            return text.split(":", 1)[1].strip() or None
+    return None
+
+
+async def run_agent_bound_workflow(
+    db: AsyncSession,
+    *,
+    agent: Any,
+    user_id: int,
+    query: str,
+    trigger_mode: str,
+    room_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Run the workflow bound to a workflow-runner digital employee."""
+    workflow_code = workflow_code_from_agent(agent)
+    if not workflow_code:
+        return None
+    workflow = await get_workflow_by_code(db, workflow_code)
+    if not workflow:
+        raise ValueError("该数字员工绑定的工作流不存在")
+    if trigger_mode not in (workflow.trigger_modes or []):
+        raise ValueError(f"该工作流未开放 {trigger_mode} 触发器")
+    return await run_workflow_by_code(
+        db,
+        code=workflow_code,
+        user_id=user_id,
+        query=query,
+        trigger_mode=trigger_mode,
+        room_id=room_id,
+    )
+
+
+def _node_label(node: dict[str, Any]) -> str:
+    return " ".join(str(node.get(key, "")) for key in ("id", "name", "type", "action", "kind")).lower()
+
+
+def _node_action(node: dict[str, Any]) -> str:
+    explicit = str(node.get("action") or node.get("operation") or node.get("type") or "").strip().lower()
+    label = _node_label(node)
+    if explicit in {
+        "trigger",
+        "load_persona",
+        "rag_search",
+        "match_jobs",
+        "llm",
+        "record_event",
+        "process_persona",
+        "notify_user",
+        "output",
+        "noop",
+    }:
+        return explicit
+    if "画像" in label or "persona" in label:
+        if any(word in label for word in ("更新", "写回", "updat", "process", "merge")):
+            return "process_persona"
+        return "load_persona"
+    if "rag" in label or "知识" in label or "检索" in label or "knowledge" in label:
+        return "rag_search"
+    if "岗位" in label or "job" in label or "match" in label or "推荐" in label:
+        return "match_jobs"
+    if "通知" in label or "notify" in label or "message" in label:
+        return "notify_user"
+    if "事件" in label or "沉淀" in label or "event" in label:
+        return "record_event"
+    if "输出" in label or "output" in label or "结果" in label:
+        return "output"
+    if explicit == "llm" or "ai" in label or "分析" in label or "生成" in label:
+        return "llm"
+    if explicit in {"service", "workflow", "rule"}:
+        return "noop"
+    return explicit or "noop"
+
+
+def _ordered_nodes(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes = definition.get("nodes") if isinstance(definition, dict) else []
+    if not isinstance(nodes, list):
+        return []
+    node_by_id = {str(node.get("id")): node for node in nodes if isinstance(node, dict) and node.get("id")}
+    edges = definition.get("edges") if isinstance(definition, dict) else []
+    if not node_by_id or not isinstance(edges, list):
+        return [node for node in nodes if isinstance(node, dict)]
+
+    indegree = {node_id: 0 for node_id in node_by_id}
+    graph: dict[str, list[str]] = {node_id: [] for node_id in node_by_id}
+    for edge in edges:
+        if not isinstance(edge, list | tuple) or len(edge) < 2:
+            continue
+        source, target = str(edge[0]), str(edge[1])
+        if source in node_by_id and target in node_by_id:
+            graph[source].append(target)
+            indegree[target] += 1
+    queue = [node_id for node_id, degree in indegree.items() if degree == 0]
+    ordered: list[dict[str, Any]] = []
+    while queue:
+        node_id = queue.pop(0)
+        ordered.append(node_by_id[node_id])
+        for target in graph[node_id]:
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                queue.append(target)
+    if len(ordered) != len(node_by_id):
+        return [node for node in nodes if isinstance(node, dict)]
+    return ordered
+
+
+def _clip(value: Any, limit: int = 700) -> Any:
+    text = str(value)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _context_for_llm(context: dict[str, Any], node: dict[str, Any]) -> str:
+    template = str(node.get("prompt") or node.get("instruction") or "").strip()
+    if template:
+        try:
+            return template.format(**context)
+        except Exception:
+            return template
+    return (
+        "请基于以下工作流上下文生成业务建议。必须基于已给出的画像、知识库命中和岗位候选，"
+        "不要编造没有出现的政策或岗位。\n"
+        f"用户问题：{context.get('query', '')}\n"
+        f"用户画像：{context.get('profile', {})}\n"
+        f"知识库命中：{context.get('knowledge_hits', [])[:5]}\n"
+        f"岗位候选：{context.get('matched_jobs', [])[:5]}\n"
+    )
+
+
+async def run_configured_workflow(
+    db: AsyncSession,
+    *,
+    workflow: WorkflowDefinition,
+    user_id: int,
+    query: str,
+    trigger_mode: str = "agent_panel",
+    room_id: int | None = None,
+) -> dict[str, Any]:
+    """Execute a workflow definition through the safe built-in node runtime."""
+    if workflow.status != "active":
+        raise ValueError("工作流未启用，不能运行")
+
+    started_at = datetime.now(timezone.utc)
+    run = WorkflowRun(
+        workflow_id=workflow.id,
+        user_id=user_id,
+        trigger_mode=trigger_mode,
+        room_id=room_id,
+        input_payload={"query": query},
+        status="running",
+        started_at=started_at,
+    )
+    db.add(run)
+    await db.flush()
+
+    context: dict[str, Any] = {
+        "query": query,
+        "user_id": user_id,
+        "room_id": room_id,
+        "trigger_mode": trigger_mode,
+        "workflow_code": workflow.code,
+    }
+    steps: list[dict[str, Any]] = []
+    nodes = _ordered_nodes(workflow.definition or {})
+    if not nodes:
+        nodes = [{"id": "llm", "name": "AI 分析", "type": "llm"}, {"id": "output", "name": "输出", "type": "output"}]
+
+    try:
+        user = await db.get(User, user_id)
+        if not user:
+            raise ValueError("user not found")
+        context["user"] = {"id": user.id, "username": user.username, "major": user.major}
+
+        for node in nodes:
+            node_started = datetime.now(timezone.utc)
+            action = _node_action(node)
+            step: dict[str, Any] = {
+                "id": node.get("id") or action,
+                "name": node.get("name") or action,
+                "action": action,
+                "status": "success",
+            }
+            try:
+                if action == "trigger":
+                    step["output"] = {"query": query, "trigger_mode": trigger_mode}
+                elif action == "load_persona":
+                    persona = await _load_persona(db, user)
+                    context["persona"] = persona
+                    context["profile"] = persona.get("profile", {})
+                    step["output"] = {"exists": persona.get("exists"), "profile": persona.get("profile")}
+                elif action == "rag_search":
+                    source_types = node.get("source_types")
+                    top_k = int(node.get("top_k") or 5)
+                    profile = context.get("profile") or {}
+                    enriched_query = " ".join([
+                        query,
+                        str(profile.get("target_city") or ""),
+                        str(profile.get("target_position") or ""),
+                        str(profile.get("major") or ""),
+                    ])
+                    hits = await search_knowledge(db, enriched_query, top_k=top_k, source_types=source_types)
+                    context["knowledge_hits"] = hits
+                    step["output"] = {"hit_count": len(hits), "titles": [item.get("title") for item in hits[:5]]}
+                elif action == "match_jobs":
+                    jobs = await _match_jobs(db, query, context.get("profile") or {})
+                    gaps = _skill_gaps(context.get("profile") or {}, jobs)
+                    context["matched_jobs"] = jobs
+                    context["skill_gaps"] = gaps
+                    step["output"] = {"job_count": len(jobs), "skill_gaps": [item.get("skill") for item in gaps]}
+                elif action == "llm":
+                    prompt = _context_for_llm(context, node)
+                    reply = await llm_service.chat(
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=float(node.get("temperature") or 0.3),
+                        source="workflow_executor",
+                    )
+                    if not reply:
+                        reply = _build_advice(
+                            query,
+                            context.get("profile") or {},
+                            context.get("knowledge_hits") or [],
+                            context.get("matched_jobs") or [],
+                            context.get("skill_gaps") or [],
+                        )
+                    context["llm_result"] = reply
+                    step["output"] = {"text": _clip(reply)}
+                elif action == "record_event":
+                    event = await record_user_event(
+                        db,
+                        user_id=user_id,
+                        event_type=str(node.get("event_type") or f"workflow_{workflow.code}"),
+                        content=query,
+                        source="workflow",
+                        source_id=str(run.id),
+                        metadata={
+                            "workflow_code": workflow.code,
+                            "node_id": node.get("id"),
+                            "rag_candidate": bool(node.get("rag_candidate", True)),
+                            "knowledge_hit_count": len(context.get("knowledge_hits") or []),
+                            "job_hit_count": len(context.get("matched_jobs") or []),
+                        },
+                        auto_process=False,
+                        commit=False,
+                    )
+                    context["last_event_id"] = event.id
+                    step["output"] = {"event_id": event.id}
+                elif action == "process_persona":
+                    result = await process_user_events(db, user_id=user_id, limit=int(node.get("limit") or 8))
+                    context["persona_process_result"] = result
+                    step["output"] = result
+                elif action == "notify_user":
+                    title = str(node.get("title") or f"{workflow.name} 已完成")
+                    content = str(node.get("content") or context.get("llm_result") or "工作流已完成")
+                    notification = await notify(
+                        db,
+                        user_id=user_id,
+                        title=title,
+                        content=content,
+                        ntype="workflow",
+                        link=str(node.get("link") or "/notifications"),
+                        commit=False,
+                    )
+                    step["output"] = {"notification_id": notification.id if notification else None}
+                elif action == "output":
+                    step["output"] = {"ready": True}
+                else:
+                    step["output"] = {"skipped": True, "reason": f"unsupported action {action}"}
+                step["duration_ms"] = int((datetime.now(timezone.utc) - node_started).total_seconds() * 1000)
+                steps.append(step)
+            except Exception as node_exc:  # noqa: BLE001
+                step["status"] = "failed"
+                step["error"] = str(node_exc)[:500]
+                step["duration_ms"] = int((datetime.now(timezone.utc) - node_started).total_seconds() * 1000)
+                steps.append(step)
+                raise
+
+        policies = context.get("knowledge_hits") or []
+        jobs = context.get("matched_jobs") or []
+        gaps = context.get("skill_gaps") or []
+        advice = context.get("llm_result") or _build_advice(query, context.get("profile") or {}, policies, jobs, gaps)
+        admin_summary = {
+            "workflow_code": workflow.code,
+            "trigger_mode": trigger_mode,
+            "node_count": len(nodes),
+            "success_steps": len([item for item in steps if item.get("status") == "success"]),
+            "rag_hit_count": len(policies),
+            "job_hit_count": len(jobs),
+            "executor": "generic_v1",
+        }
+        output = {
+            "natural_language_advice": advice,
+            "context": {
+                "profile": context.get("profile") or {},
+                "knowledge_hits": policies,
+                "matched_jobs": jobs,
+                "skill_gaps": gaps,
+                "persona_process_result": context.get("persona_process_result"),
+            },
+            "steps": steps,
+            "admin_summary": admin_summary,
+            "run_id": run.id,
+        }
+        run.status = "success"
+        run.output_payload = output
+        run.admin_summary = admin_summary
+        run.finished_at = datetime.now(timezone.utc)
+        await db.commit()
+        return output
+    except Exception as exc:
+        run.status = "failed"
+        run.output_payload = {"steps": steps, "context": {key: _clip(value) for key, value in context.items() if key != "user"}}
+        run.admin_summary = {
+            "workflow_code": workflow.code,
+            "trigger_mode": trigger_mode,
+            "node_count": len(nodes),
+            "success_steps": len([item for item in steps if item.get("status") == "success"]),
+            "executor": "generic_v1",
+        }
+        run.error_message = str(exc)[:1000]
+        run.finished_at = datetime.now(timezone.utc)
+        await db.commit()
+        raise
+
+
+async def run_workflow_by_code(
+    db: AsyncSession,
+    *,
+    code: str,
+    user_id: int,
+    query: str,
+    trigger_mode: str = "agent_panel",
+    room_id: int | None = None,
+) -> dict[str, Any]:
+    if code == POLICY_JOB_WORKFLOW_CODE:
+        return await run_policy_job_workflow(
+            db,
+            user_id=user_id,
+            query=query,
+            trigger_mode=trigger_mode,
+            room_id=room_id,
+        )
+    workflow = await get_workflow_by_code(db, code)
+    if not workflow:
+        raise ValueError("workflow definition missing")
+    return await run_configured_workflow(
+        db,
+        workflow=workflow,
+        user_id=user_id,
+        query=query,
+        trigger_mode=trigger_mode,
+        room_id=room_id,
     )
 
 

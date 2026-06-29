@@ -9,7 +9,7 @@ from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..ai import vector_store
-from ..models.models import User, UserEvent
+from ..models.models import User, UserEvent, WorkflowDefinition, WorkflowRun
 from ..workflows.persona_matrix.service import (
     load_user_persona_tags,
     run_persona_workflow,
@@ -18,6 +18,7 @@ from ..workflows.persona_matrix.service import (
 
 PERSONA_EVENT_THRESHOLD = 5
 PERSONA_BATCH_LIMIT = 30
+PERSONA_WORKFLOW_CODE = "career_persona_matrix_v1"
 
 EVENT_TO_DATA_TYPE = {
     "chat_message": "chat_log",
@@ -150,8 +151,16 @@ async def process_user_events(
     current_tags = await load_user_persona_tags(db, user_id)
     latest_result: dict[str, Any] | None = None
     processed_events: list[UserEvent] = []
+    started_at = _now()
+    workflow = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == PERSONA_WORKFLOW_CODE))
+    run_input = {
+        "event_ids": [event.id for event in events],
+        "event_types": [event.event_type for event in events],
+        "limit": limit,
+    }
 
     try:
+        branch_summaries: list[dict[str, Any]] = []
         for data_type in ("resume_text", "chat_log", "search_query", "action_log"):
             selected = [event for event in events if _event_to_workflow_input(event)[0] == data_type]
             if not selected:
@@ -171,6 +180,12 @@ async def process_user_events(
             )
             current_tags = latest_result.get("updated_tags", current_tags)
             processed_events.extend(selected)
+            branch_summaries.append({
+                "data_type": data_type,
+                "event_count": len(selected),
+                "tag_count": latest_result.get("final_persona", {}).get("meta", {}).get("tag_count", 0),
+                "confidence": latest_result.get("final_persona", {}).get("meta", {}).get("average_confidence", 0),
+            })
 
         if latest_result and latest_result.get("final_persona"):
             await save_user_persona(
@@ -194,17 +209,72 @@ async def process_user_events(
             event.processed = True
             event.processed_at = processed_at
             event.process_error = ""
+        summary = {
+            "workflow_code": PERSONA_WORKFLOW_CODE,
+            "trigger_mode": "event_sink",
+            "event_count": len(processed_events or events),
+            "branch_count": len(branch_summaries),
+            "tag_count": latest_result.get("final_persona", {}).get("meta", {}).get("tag_count", 0) if latest_result else 0,
+            "average_confidence": latest_result.get("final_persona", {}).get("meta", {}).get("average_confidence", 0) if latest_result else 0,
+        }
+        run: WorkflowRun | None = None
+        if workflow:
+            run = WorkflowRun(
+                workflow_id=workflow.id,
+                user_id=user_id,
+                trigger_mode="event_sink",
+                input_payload=run_input,
+                status="success",
+                output_payload={
+                    "processed": len(processed_events or events),
+                    "workflow": "career_persona_matrix",
+                    "branches": branch_summaries,
+                    "final_persona_meta": latest_result.get("final_persona", {}).get("meta", {}) if latest_result else {},
+                },
+                admin_summary=summary,
+                started_at=started_at,
+                finished_at=processed_at,
+            )
+            db.add(run)
+            await db.flush()
         await db.commit()
         return {
             "processed": len(processed_events or events),
             "workflow": "career_persona_matrix",
             "summary": "persona updated",
+            "run_id": run.id if run else None,
         }
     except Exception as exc:  # noqa: BLE001
         for event in events:
             event.process_error = str(exc)[:500]
+        run: WorkflowRun | None = None
+        if workflow:
+            finished_at = _now()
+            run = WorkflowRun(
+                workflow_id=workflow.id,
+                user_id=user_id,
+                trigger_mode="event_sink",
+                input_payload=run_input,
+                status="failed",
+                output_payload={
+                    "processed": 0,
+                    "error": str(exc)[:500],
+                    "event_ids": [event.id for event in events],
+                },
+                admin_summary={
+                    "workflow_code": PERSONA_WORKFLOW_CODE,
+                    "trigger_mode": "event_sink",
+                    "event_count": len(events),
+                    "branch_count": 0,
+                },
+                error_message=str(exc)[:1000],
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+            db.add(run)
+            await db.flush()
         await db.commit()
-        return {"processed": 0, "error": str(exc)[:500]}
+        return {"processed": 0, "error": str(exc)[:500], "run_id": run.id if run else None}
 
 
 async def process_due_user_events(session_factory, *, limit_users: int = 20) -> dict[str, Any]:

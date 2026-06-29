@@ -1,20 +1,24 @@
 """Workflow management and execution APIs."""
 from __future__ import annotations
 
+import json
+import re
+
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import APIRouter, Depends
 
 from ...core.security import get_current_user, require_admin
 from ...db.database import get_db
-from ...models.models import WorkflowDefinition
+from ...models.models import Agent as AgentModel, WorkflowDefinition, WorkflowRun
 from ...schemas.schemas import ApiResponse
+from ...ai.llm_service import llm_service
 from ...services.workflow_service import (
-    POLICY_JOB_WORKFLOW_CODE,
     get_workflow_by_code,
     list_workflows,
     recent_workflow_runs,
-    run_policy_job_workflow,
+    run_workflow_by_code,
 )
 
 router = APIRouter(prefix="/api/v1/workflows", tags=["工作流管理"])
@@ -33,10 +37,121 @@ class WorkflowCreate(BaseModel):
     status: str = "draft"
 
 
+class WorkflowUpdate(BaseModel):
+    name: str | None = None
+    workflow_type: str | None = None
+    source: str | None = None
+    version: str | None = None
+    description: str | None = None
+    trigger_modes: list[str] | None = None
+    definition: dict | None = None
+    mermaid: str | None = None
+    status: str | None = None
+
+
+class WorkflowDraftRequest(BaseModel):
+    prompt: str
+    workflow_type: str = "integration"
+    trigger_modes: list[str] = Field(default_factory=lambda: ["agent_panel", "admin_manual"])
+
+
 class WorkflowRunRequest(BaseModel):
     query: str
     trigger_mode: str = "agent_panel"
     room_id: int | None = None
+
+
+def _workflow_payload(workflow: WorkflowDefinition) -> dict:
+    return {
+        "id": workflow.id,
+        "code": workflow.code,
+        "name": workflow.name,
+        "workflow_type": workflow.workflow_type,
+        "source": workflow.source,
+        "version": workflow.version,
+        "description": workflow.description,
+        "trigger_modes": workflow.trigger_modes or [],
+        "definition": workflow.definition or {},
+        "mermaid": workflow.mermaid or "",
+        "status": workflow.status,
+        "created_at": workflow.created_at,
+        "updated_at": workflow.updated_at,
+    }
+
+
+def _slugify_code(value: str) -> str:
+    text = re.sub(r"[^a-zA-Z0-9]+", "_", value.strip().lower()).strip("_")
+    return (text or "workflow")[:60]
+
+
+def _extract_json_object(text: str) -> dict | None:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"```$", "", cleaned).strip()
+    try:
+        value = json.loads(cleaned)
+        return value if isinstance(value, dict) else None
+    except Exception:
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not match:
+            return None
+        value = json.loads(match.group(0))
+        return value if isinstance(value, dict) else None
+
+
+def _fallback_workflow_draft(prompt: str, workflow_type: str, trigger_modes: list[str]) -> dict:
+    compact = prompt.strip()[:80] or "自定义工作流"
+    code = _slugify_code(compact)
+    name = compact if len(compact) <= 28 else f"{compact[:28]}..."
+    nodes = [
+        {"id": "input", "name": "输入与触发", "type": "trigger", "action": "trigger"},
+        {"id": "persona", "name": "读取用户画像", "type": "service", "action": "load_persona"},
+        {"id": "rag", "name": "检索知识库", "type": "service", "action": "rag_search", "top_k": 5},
+        {"id": "jobs", "name": "匹配岗位", "type": "service", "action": "match_jobs"},
+        {"id": "reasoning", "name": "AI 分析与建议", "type": "llm", "action": "llm"},
+        {"id": "event", "name": "事件沉淀", "type": "service", "action": "record_event"},
+        {"id": "persona_update", "name": "画像更新", "type": "workflow", "action": "process_persona"},
+        {"id": "notify", "name": "通知用户", "type": "service", "action": "notify_user"},
+        {"id": "output", "name": "输出结果", "type": "output", "action": "output"},
+    ]
+    return {
+        "code": code,
+        "name": name,
+        "workflow_type": workflow_type,
+        "source": "agent_generated",
+        "version": "0.1.0",
+        "description": f"由管理员需求生成的工作流草稿：{prompt.strip()}",
+        "trigger_modes": trigger_modes,
+        "definition": {
+            "generated_from": prompt.strip(),
+            "nodes": nodes,
+            "edges": [
+                ["input", "persona"],
+                ["persona", "rag"],
+                ["rag", "jobs"],
+                ["jobs", "reasoning"],
+                ["reasoning", "event"],
+                ["event", "persona_update"],
+                ["persona_update", "notify"],
+                ["notify", "output"],
+            ],
+            "input_schema": {"user_id": "int?", "payload": "object"},
+            "output_schema": {"result": "object", "admin_summary": "object"},
+        },
+        "mermaid": (
+            "flowchart LR\n"
+            "  A[\"输入与触发\"] --> B[\"读取用户画像\"]\n"
+            "  B --> C[\"检索知识库\"]\n"
+            "  C --> D[\"匹配岗位\"]\n"
+            "  D --> E[\"AI 分析与建议\"]\n"
+            "  E --> F[\"事件沉淀\"]\n"
+            "  F --> G[\"画像更新\"]\n"
+            "  G --> H[\"通知用户\"]\n"
+            "  H --> I[\"输出结果\"]\n"
+        ),
+        "status": "draft",
+    }
 
 
 @router.get("", response_model=ApiResponse)
@@ -81,7 +196,133 @@ async def workflows_create(
     db.add(workflow)
     await db.commit()
     await db.refresh(workflow)
-    return ApiResponse(message="工作流已创建", data={"id": workflow.id, "code": workflow.code})
+    return ApiResponse(message="工作流已创建", data=_workflow_payload(workflow))
+
+
+@router.put("/{code}", response_model=ApiResponse)
+async def workflows_update(
+    code: str,
+    body: WorkflowUpdate,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin),
+):
+    workflow = await get_workflow_by_code(db, code)
+    if not workflow:
+        return ApiResponse(code=404, message="工作流不存在")
+    payload = body.model_dump(exclude_unset=True) if hasattr(body, "model_dump") else body.dict(exclude_unset=True)
+    for field, value in payload.items():
+        setattr(workflow, field, value)
+    await db.commit()
+    await db.refresh(workflow)
+    return ApiResponse(message="工作流已更新", data=_workflow_payload(workflow))
+
+
+@router.delete("/{code}", response_model=ApiResponse)
+async def workflows_delete(
+    code: str,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin),
+):
+    workflow = await get_workflow_by_code(db, code)
+    if not workflow:
+        return ApiResponse(code=404, message="工作流不存在")
+    if workflow.source in {"builtin", "coze"} and workflow.status == "active":
+        return ApiResponse(code=400, message="内置/已上线工作流不能直接删除，可先停用或另建版本")
+    run_exists = await db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == workflow.id).limit(1))
+    if run_exists:
+        workflow.status = "disabled"
+        await db.commit()
+        return ApiResponse(code=400, message="该工作流已有运行记录，已自动停用；为保留审计链路暂不删除")
+    await db.delete(workflow)
+    await db.commit()
+    return ApiResponse(message="工作流已删除")
+
+
+@router.post("/{code}/agent", response_model=ApiResponse)
+async def workflows_bind_agent(
+    code: str,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin),
+):
+    workflow = await get_workflow_by_code(db, code)
+    if not workflow:
+        return ApiResponse(code=404, message="工作流不存在")
+
+    skill = f"run_workflow:{workflow.code}"
+    candidates = (
+        await db.execute(select(AgentModel).where(AgentModel.role_type == "workflow_runner"))
+    ).scalars().all()
+    existing = next((agent for agent in candidates if skill in (agent.skills or [])), None)
+    trigger_modes = list(workflow.trigger_modes or [])
+    changed = False
+    for mode in ("agent_panel", "chat_mention"):
+        if mode not in trigger_modes:
+            trigger_modes.append(mode)
+            changed = True
+    if changed:
+        workflow.trigger_modes = trigger_modes
+
+    if existing:
+        existing.status = "active"
+        existing.system_prompt = existing.system_prompt or f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。"
+        await db.commit()
+        await db.refresh(existing)
+        return ApiResponse(message="已复用并启用绑定数字员工", data={"agent_id": existing.id, "agent_name": existing.name, "trigger_modes": trigger_modes})
+
+    agent = AgentModel(
+        name=f"{workflow.name}助手"[:80],
+        role_type="workflow_runner",
+        system_prompt=f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。",
+        skills=[skill],
+        model="deepseek-chat",
+        status="active",
+    )
+    db.add(agent)
+    await db.commit()
+    await db.refresh(agent)
+    return ApiResponse(message="已创建绑定数字员工", data={"agent_id": agent.id, "agent_name": agent.name, "trigger_modes": trigger_modes})
+
+
+@router.post("/draft", response_model=ApiResponse)
+async def workflows_draft(
+    body: WorkflowDraftRequest,
+    _: dict = Depends(require_admin),
+):
+    prompt = body.prompt.strip()
+    if not prompt:
+        return ApiResponse(code=400, message="请描述要创建的工作流")
+    draft = _fallback_workflow_draft(prompt, body.workflow_type, body.trigger_modes)
+    try:
+        llm_text = await llm_service.chat(
+            messages=[{
+                "role": "user",
+                "content": (
+                    "你是工作流生成器。请根据管理员需求输出一个 JSON 对象，字段必须包含："
+                    "code,name,workflow_type,source,version,description,trigger_modes,definition,mermaid,status。"
+                    "definition.nodes 使用 {id,name,type,action}，definition.edges 使用二维数组。"
+                    "action 只能使用这些安全动作：trigger,load_persona,rag_search,match_jobs,llm,"
+                    "record_event,process_persona,notify_user,output,noop。"
+                    "需要真正自动执行时，尽量用这些 action 串起完整业务闭环。"
+                    "mermaid 只使用 Mermaid flowchart LR。不要输出 Markdown。"
+                    f"\n管理员需求：{prompt}\n工作流类型：{body.workflow_type}\n触发方式：{body.trigger_modes}"
+                ),
+            }],
+            temperature=0.2,
+            source="workflow_builder",
+        )
+        if llm_text:
+            parsed = _extract_json_object(llm_text)
+            if isinstance(parsed, dict) and parsed.get("name") and parsed.get("mermaid"):
+                if str(parsed.get("name", "")).strip() in {"未定义工作流", "自定义工作流", "通用工作流"}:
+                    parsed["name"] = draft["name"]
+                parsed.setdefault("code", draft["code"])
+                parsed.setdefault("source", "agent_generated")
+                parsed.setdefault("version", "0.1.0")
+                parsed.setdefault("status", "draft")
+                return ApiResponse(message="已生成工作流草稿", data=parsed)
+    except Exception as exc:  # noqa: BLE001
+        draft["definition"]["agent_warning"] = f"AI 草稿生成失败，已使用结构化模板：{exc}"
+    return ApiResponse(message="已生成工作流草稿", data=draft)
 
 
 @router.post("/{code}/run", response_model=ApiResponse)
@@ -91,16 +332,18 @@ async def workflows_run(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    if code != POLICY_JOB_WORKFLOW_CODE:
-        return ApiResponse(code=404, message="该工作流暂未接入执行器")
     query = body.query.strip()
     if not query:
         return ApiResponse(code=400, message="问题不能为空")
-    result = await run_policy_job_workflow(
-        db,
-        user_id=int(current_user["sub"]),
-        query=query,
-        trigger_mode=body.trigger_mode,
-        room_id=body.room_id,
-    )
-    return ApiResponse(data=result)
+    try:
+        result = await run_workflow_by_code(
+            db,
+            code=code,
+            user_id=int(current_user["sub"]),
+            query=query,
+            trigger_mode=body.trigger_mode,
+            room_id=body.room_id,
+        )
+        return ApiResponse(data=result)
+    except ValueError as exc:
+        return ApiResponse(code=400, message=str(exc))

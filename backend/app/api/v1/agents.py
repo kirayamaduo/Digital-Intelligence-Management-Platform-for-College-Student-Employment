@@ -1,11 +1,16 @@
 """Agent management routes."""
 
+import json
+import re
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...ai.agent_memory_service import agent_memory_service
+from ...ai.llm_service import llm_service
 from ...core.security import get_current_user, require_admin
 from ...db.database import async_session_factory, get_db
 from ...models.models import Agent as AgentModel
@@ -13,6 +18,12 @@ from ...schemas.schemas import AgentCreate, AgentUpdate, ApiResponse
 from .stream_utils import SSE_HEADERS, sse
 
 router = APIRouter(prefix="/api/v1/agents", tags=["数字员工管理"])
+
+
+class AgentDraftRequest(BaseModel):
+    prompt: str
+    role_type: str = "custom_agent"
+    skills: list[str] = Field(default_factory=list)
 
 
 def _agent_to_dict(agent: AgentModel) -> dict:
@@ -26,6 +37,92 @@ def _agent_to_dict(agent: AgentModel) -> dict:
         "model": agent.model,
         "created_at": agent.created_at,
     }
+
+
+def _slugify_role_type(text: str) -> str:
+    normalized = re.sub(r"[^a-zA-Z0-9]+", "_", text.lower()).strip("_")
+    return (normalized or "custom_agent")[:50]
+
+
+def _extract_json_object(text: str) -> dict | None:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"```$", "", cleaned).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, re.S)
+        if not match:
+            return None
+        try:
+            return json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None
+
+
+def _fallback_agent_draft(prompt: str, role_type: str, skills: list[str]) -> dict:
+    compact = re.sub(r"\s+", " ", prompt).strip()
+    name_match = re.search(r"(?:创建|生成|新增|设计)(?:一个|一位|1个)?[“\"']?([^，,。；;\n]{2,24})", compact)
+    short_name = (name_match.group(1).strip("“”\"'：: ") if name_match else compact[:18]) or "自定义"
+    if not re.search(r"(员|师|顾问|教练|助手|专员)$", short_name):
+        short_name = f"{short_name}专员"
+    safe_role_type = role_type if role_type and role_type != "custom_agent" else _slugify_role_type(compact)
+    return {
+        "name": short_name,
+        "role_type": safe_role_type[:50] or "custom_agent",
+        "model": "deepseek-chat",
+        "skills": skills or ["search_knowledge_base"],
+        "system_prompt": (
+            "你是平台内的数字员工。你需要围绕管理员定义的业务目标工作，优先使用已挂载技能和知识库，"
+            "回答时明确依据、行动建议和下一步。如果知识库没有命中，不要编造事实，应说明缺口并建议补充资料。\n\n"
+            f"业务目标：{compact}"
+        ),
+    }
+
+
+@router.post("/draft", response_model=ApiResponse)
+async def draft_agent(
+    body: AgentDraftRequest,
+    _: dict = Depends(require_admin),
+):
+    """Generate an editable agent draft from an admin prompt."""
+    prompt = body.prompt.strip()
+    if not prompt:
+        return ApiResponse(code=400, message="请描述要创建的数字员工")
+
+    draft = _fallback_agent_draft(prompt, body.role_type, body.skills)
+    try:
+        llm_text = await llm_service.chat(
+            messages=[{
+                "role": "user",
+                "content": (
+                    "你是数字员工生成器。请根据管理员需求输出一个 JSON 对象，字段必须包含："
+                    "name,role_type,model,skills,system_prompt。"
+                    "role_type 使用小写英文和下划线，长度不超过 50；model 优先 deepseek-chat；"
+                    "skills 是字符串数组；system_prompt 要写清楚职责、输入、输出、边界和禁止编造。"
+                    "不要输出 Markdown。"
+                    f"\n管理员需求：{prompt}\n建议技能：{body.skills}"
+                ),
+            }],
+            temperature=0.2,
+            source="agent_builder",
+        )
+        if llm_text:
+            parsed = _extract_json_object(llm_text)
+            if isinstance(parsed, dict) and parsed.get("name") and parsed.get("system_prompt"):
+                if str(parsed.get("name", "")).strip() in {"通用助手", "通用数字员工", "智能助手", "AI助手", "自定义专员"}:
+                    parsed["name"] = draft["name"]
+                parsed.setdefault("role_type", draft["role_type"])
+                parsed.setdefault("model", "deepseek-chat")
+                parsed.setdefault("skills", draft["skills"])
+                parsed["role_type"] = _slugify_role_type(str(parsed.get("role_type") or draft["role_type"]))
+                if not isinstance(parsed.get("skills"), list):
+                    parsed["skills"] = draft["skills"]
+                return ApiResponse(message="已生成数字员工草稿", data=parsed)
+    except Exception as exc:  # noqa: BLE001
+        draft["system_prompt"] += f"\n\n生成提示：AI 草稿生成失败，已使用结构化模板：{exc}"
+    return ApiResponse(message="已生成数字员工草稿", data=draft)
 
 
 @router.get("", response_model=ApiResponse)
@@ -133,9 +230,22 @@ async def talk_to_agent(
     except (TypeError, ValueError):
         room_id = None
 
-    if agent.role_type == "workflow_policy_job_recommender":
-        from ...services.workflow_service import run_policy_job_workflow
+    from ...services.workflow_service import run_agent_bound_workflow, run_policy_job_workflow
+    try:
+        workflow_result = await run_agent_bound_workflow(
+            db,
+            agent=agent,
+            user_id=int(current_user["sub"]),
+            query=message,
+            trigger_mode="agent_panel",
+            room_id=room_id,
+        )
+    except ValueError as exc:
+        return ApiResponse(code=400, message=str(exc))
+    if workflow_result:
+        return ApiResponse(data={"reply": workflow_result.get("natural_language_advice", ""), "workflow_result": workflow_result})
 
+    if agent.role_type == "workflow_policy_job_recommender":
         result = await run_policy_job_workflow(
             db,
             user_id=int(current_user["sub"]),
@@ -214,6 +324,25 @@ async def talk_to_agent_stream(
                 return
             if agent.status != "active":
                 yield sse("error", {"message": "该Agent当前不可用"})
+                return
+
+            from ...services.workflow_service import run_agent_bound_workflow
+            try:
+                workflow_result = await run_agent_bound_workflow(
+                    db,
+                    agent=agent,
+                    user_id=int(current_user["sub"]),
+                    query=message,
+                    trigger_mode="agent_panel",
+                    room_id=room_id,
+                )
+            except ValueError as exc:
+                yield sse("error", {"message": str(exc)})
+                return
+            if workflow_result:
+                reply = workflow_result.get("natural_language_advice", "")
+                yield sse("delta", {"text": reply})
+                yield sse("done", {"reply": reply, "workflow_result": workflow_result})
                 return
 
             from ...ai.request_context import set_request_context
