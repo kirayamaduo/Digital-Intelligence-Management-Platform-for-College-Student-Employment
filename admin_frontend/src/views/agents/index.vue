@@ -2,7 +2,10 @@
   <div class="agents-page">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;">
       <p style="color:var(--text-tertiary);font-size:14px;">配置和管理AI数字员工，每个员工可挂载不同技能</p>
-      <button class="btn btn-primary" @click="showAddDialog = true">+ 创建员工</button>
+      <div style="display:flex;gap:10px;">
+        <button class="btn" @click="showGeneratorDialog = true">数字员工生成</button>
+        <button class="btn btn-primary" @click="openCreateDialog">+ 创建员工</button>
+      </div>
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:20px;">
@@ -56,6 +59,34 @@
       </div>
     </div>
 
+    <!-- 数字员工生成 -->
+    <div v-if="showGeneratorDialog" class="dialog-overlay" @click.self="showGeneratorDialog = false">
+      <div class="card" style="width:560px;margin:auto;position:relative;top:50%;transform:translateY(-50%);">
+        <div class="card-header">
+          <span class="card-title">数字员工生成</span>
+          <button class="btn btn-text" @click="showGeneratorDialog = false">关闭</button>
+        </div>
+        <div class="form-group">
+          <label class="form-label">业务需求</label>
+          <textarea
+            v-model="generatorPrompt"
+            class="form-input"
+            rows="6"
+            placeholder="描述这个数字员工要服务的用户、要调用的知识/技能、输出格式和边界..."
+          ></textarea>
+        </div>
+        <div v-if="generatorMessage" style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;">
+          {{ generatorMessage }}
+        </div>
+        <div style="display:flex;gap:12px;justify-content:flex-end;">
+          <button type="button" class="btn" @click="showGeneratorDialog = false">取消</button>
+          <button type="button" class="btn btn-primary" :disabled="generating || !generatorPrompt.trim()" @click="generateAgentDraft">
+            {{ generating ? '生成中...' : '生成员工草稿' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 创建对话框 -->
     <div v-if="showAddDialog" class="dialog-overlay" @click.self="showAddDialog = false">
       <div class="card" style="width:520px;margin:auto;position:relative;top:50%;transform:translateY(-50%);">
@@ -71,6 +102,7 @@
           <div class="form-group">
             <label class="form-label">角色类型</label>
             <select v-model="form.role_type" class="form-input">
+              <option v-if="!knownRoleTypes.includes(form.role_type)" :value="form.role_type">{{ form.role_type }}</option>
               <option value="policy_analyst">政策解读专员</option>
               <option value="data_analyst">就业数据分析员</option>
               <option value="safety_auditor">安全审核员</option>
@@ -125,6 +157,10 @@ import type { Agent } from '../../types'
 const agents = ref<Agent[]>([])
 const expandedAgent = ref<number | null>(null)
 const showAddDialog = ref(false)
+const showGeneratorDialog = ref(false)
+const generating = ref(false)
+const generatorPrompt = ref('')
+const generatorMessage = ref('')
 const talkingAgent = ref<number | null>(null)
 const agentConversations = ref<Record<number, {role:string;content:string}[]>>({})
 const chatInputs = ref<Record<number, string>>({})
@@ -137,6 +173,15 @@ const form = reactive({
   system_prompt: '',
 })
 
+const knownRoleTypes = [
+  'policy_analyst',
+  'data_analyst',
+  'safety_auditor',
+  'persona_analyst',
+  'knowledge_rag_specialist',
+  'workflow_policy_job_recommender',
+]
+
 const roleLabels: Record<string, string> = {
   policy_analyst: '政策解读',
   data_analyst: '数据分析',
@@ -147,6 +192,19 @@ const roleLabels: Record<string, string> = {
 }
 
 const availableSkills = ref<any[]>([])
+
+function resetForm() {
+  form.name = ''
+  form.role_type = 'policy_analyst'
+  form.model = 'deepseek-chat'
+  form.selectedSkills = []
+  form.system_prompt = ''
+}
+
+function openCreateDialog() {
+  resetForm()
+  showAddDialog.value = true
+}
 
 async function fetchSkills() {
   try { const res: any = await api.get('/api/v1/admin/skills'); availableSkills.value = res.data || [] } catch {}
@@ -172,9 +230,38 @@ async function createAgent() {
       system_prompt: form.system_prompt,
     })
     showAddDialog.value = false
-    form.name = ''; form.selectedSkills = []; form.system_prompt = ''
+    resetForm()
     fetchAgents()
   } catch {}
+}
+
+async function generateAgentDraft() {
+  if (!generatorPrompt.value.trim()) return
+  generating.value = true
+  generatorMessage.value = ''
+  try {
+    const res: any = await api.post('/api/v1/agents/draft', {
+      prompt: generatorPrompt.value,
+      skills: form.selectedSkills,
+    })
+    if (res.code && res.code !== 200) {
+      generatorMessage.value = res.message || '数字员工生成失败'
+      return
+    }
+    const draft = res.data || {}
+    form.name = draft.name || ''
+    form.role_type = draft.role_type || 'policy_analyst'
+    form.model = draft.model || 'deepseek-chat'
+    form.selectedSkills = Array.isArray(draft.skills) ? draft.skills : []
+    form.system_prompt = draft.system_prompt || ''
+    generatorMessage.value = res.message || '已生成数字员工草稿'
+    showGeneratorDialog.value = false
+    showAddDialog.value = true
+  } catch {
+    generatorMessage.value = '数字员工生成失败'
+  } finally {
+    generating.value = false
+  }
 }
 
 async function deleteAgent(id: number) {

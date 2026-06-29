@@ -230,7 +230,7 @@ async def workflows_draft(
             messages=[{
                 "role": "user",
                 "content": (
-                    "你是工作流架构数字员工。请根据管理员需求输出一个 JSON 对象，字段必须包含："
+                    "你是工作流生成器。请根据管理员需求输出一个 JSON 对象，字段必须包含："
                     "code,name,workflow_type,source,version,description,trigger_modes,definition,mermaid,status。"
                     "definition.nodes 使用 {id,name,type}，definition.edges 使用二维数组。"
                     "mermaid 只使用 Mermaid flowchart LR。不要输出 Markdown。"
@@ -243,11 +243,13 @@ async def workflows_draft(
         if llm_text:
             parsed = _extract_json_object(llm_text)
             if isinstance(parsed, dict) and parsed.get("name") and parsed.get("mermaid"):
+                if str(parsed.get("name", "")).strip() in {"未定义工作流", "自定义工作流", "通用工作流"}:
+                    parsed["name"] = draft["name"]
                 parsed.setdefault("code", draft["code"])
                 parsed.setdefault("source", "agent_generated")
                 parsed.setdefault("version", "0.1.0")
                 parsed.setdefault("status", "draft")
-                return ApiResponse(message="数字员工已生成工作流草稿", data=parsed)
+                return ApiResponse(message="已生成工作流草稿", data=parsed)
     except Exception as exc:  # noqa: BLE001
         draft["definition"]["agent_warning"] = f"AI 草稿生成失败，已使用结构化模板：{exc}"
     return ApiResponse(message="已生成工作流草稿", data=draft)

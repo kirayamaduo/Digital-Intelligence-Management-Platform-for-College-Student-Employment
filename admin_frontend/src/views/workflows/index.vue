@@ -7,7 +7,7 @@
       </div>
       <div class="toolbar-actions">
         <button class="btn" @click="refreshAll">刷新</button>
-        <button class="btn" @click="openAiBuilder">数字员工生成</button>
+        <button class="btn" @click="openAiBuilder">工作流生成</button>
         <button class="btn btn-primary" @click="openCreate">创建工作流</button>
       </div>
     </div>
@@ -160,7 +160,7 @@
           <div v-if="modalMode === 'ai'" class="ai-builder">
             <textarea v-model="builderPrompt" class="form-input" rows="4" placeholder="描述你想要的业务闭环，例如：当学生频繁搜索考公政策时，自动检索政策、生成备考计划，并沉淀到画像。" />
             <button class="btn btn-primary" :disabled="drafting || !builderPrompt.trim()" @click="generateDraft">
-              {{ drafting ? '生成中...' : '让数字员工生成草稿' }}
+              {{ drafting ? '生成中...' : '生成工作流草稿' }}
             </button>
           </div>
 
@@ -308,7 +308,7 @@ const filteredWorkflows = computed(() => workflowList.value.filter(item => {
 const modalTitle = computed(() => {
   if (modalMode.value === 'create') return '创建工作流'
   if (modalMode.value === 'edit') return '编辑工作流'
-  if (modalMode.value === 'ai') return '数字员工生成工作流'
+  if (modalMode.value === 'ai') return '工作流生成'
   return activeWorkflow.value?.name || '工作流详情'
 })
 const modalSubtitle = computed(() => {
@@ -429,7 +429,7 @@ async function generateDraft() {
       trigger_modes: triggerModesText.value.split(',').map(v => v.trim()).filter(Boolean),
     })
     if (res.code && res.code !== 200) {
-      message.value = res.message || '数字员工生成草稿失败'
+      message.value = res.message || '工作流生成草稿失败'
       return
     }
     const draft = res.data || {}
@@ -439,7 +439,7 @@ async function generateDraft() {
     await renderFormPreview()
     message.value = res.message || '已生成草稿'
   } catch {
-    message.value = '数字员工生成草稿失败'
+    message.value = '工作流生成草稿失败'
   } finally {
     drafting.value = false
   }
