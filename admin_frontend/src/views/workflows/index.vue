@@ -210,10 +210,45 @@
             <textarea v-model="form.description" class="form-input" rows="3" />
           </label>
 
-          <label class="field-block">
-            <span>触发方式（逗号分隔）</span>
-            <input v-model="triggerModesText" class="form-input" placeholder="chat_mention, agent_panel, admin_manual" />
-          </label>
+          <section class="field-block trigger-editor">
+            <div class="field-row">
+              <span>触发器</span>
+              <small>决定这个工作流允许从哪些入口启动，可选择预设，也可添加自定义触发器。</small>
+            </div>
+            <div class="trigger-options">
+              <button
+                v-for="item in triggerOptions"
+                :key="item.value"
+                type="button"
+                class="trigger-chip"
+                :class="{ active: triggerModes.includes(item.value) }"
+                @click="toggleTrigger(item.value)"
+              >
+                <b>{{ item.label }}</b>
+                <span>{{ item.description }}</span>
+              </button>
+            </div>
+            <div class="custom-trigger-row">
+              <input
+                v-model="customTrigger"
+                class="form-input"
+                list="trigger-mode-options"
+                placeholder="自定义触发器，如 schedule_daily / webhook_coze"
+                @keyup.enter="addCustomTrigger"
+              />
+              <datalist id="trigger-mode-options">
+                <option v-for="item in triggerModeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+              </datalist>
+              <button type="button" class="btn" :disabled="!customTrigger.trim()" @click="addCustomTrigger">添加</button>
+            </div>
+            <div class="selected-triggers">
+              <span v-for="mode in triggerModes" :key="mode">
+                {{ triggerText(mode) }}
+                <button type="button" @click="removeTrigger(mode)">×</button>
+              </span>
+              <em v-if="!triggerModes.length">未配置触发器，保存前请至少添加一个。</em>
+            </div>
+          </section>
 
           <div class="editor-grid">
             <label>
@@ -294,7 +329,8 @@ const drawerOpen = ref(false)
 const modalMode = ref<'detail' | 'create' | 'edit' | 'ai'>('detail')
 const form = ref<any>(emptyForm())
 const definitionText = ref('')
-const triggerModesText = ref('')
+const triggerModes = ref<string[]>([])
+const customTrigger = ref('')
 const builderPrompt = ref('')
 const saving = ref(false)
 const drafting = ref(false)
@@ -317,6 +353,25 @@ const workflowTypeOptions = computed(() => {
     if (item.workflow_type && !map.has(item.workflow_type)) map.set(item.workflow_type, item.workflow_type)
   })
   if (form.value.workflow_type && !map.has(form.value.workflow_type)) map.set(form.value.workflow_type, form.value.workflow_type)
+  return Array.from(map.entries()).map(([value, label]) => ({ value, label }))
+})
+const triggerOptions = [
+  { value: 'chat_mention', label: '群聊 @', description: '用户在群聊中 mention 数字员工触发' },
+  { value: 'agent_panel', label: '数字员工', description: '用户在数字员工面板主动调用' },
+  { value: 'admin_manual', label: '管理员', description: '管理员在后台手动试运行' },
+  { value: 'event_sink', label: '事件沉淀', description: '用户行为事件进入画像/自动化链路' },
+  { value: 'batch', label: '批处理', description: '后台任务按批次处理' },
+  { value: 'schedule_daily', label: '每日定时', description: '预留给定时执行器' },
+  { value: 'webhook', label: 'Webhook', description: '预留给外部系统调用' },
+]
+const triggerModeOptions = computed(() => {
+  const map = new Map(triggerOptions.map(item => [item.value, item.label]))
+  workflowList.value.forEach(item => (item.trigger_modes || []).forEach((mode: string) => {
+    if (mode && !map.has(mode)) map.set(mode, mode)
+  }))
+  triggerModes.value.forEach(mode => {
+    if (mode && !map.has(mode)) map.set(mode, mode)
+  })
   return Array.from(map.entries()).map(([value, label]) => ({ value, label }))
 })
 const filteredWorkflows = computed(() => workflowList.value.filter(item => {
@@ -398,7 +453,7 @@ function openDetail(item: any) {
 function openCreate() {
   form.value = emptyForm()
   definitionText.value = JSON.stringify(form.value.definition, null, 2)
-  triggerModesText.value = form.value.trigger_modes.join(', ')
+  triggerModes.value = [...form.value.trigger_modes]
   modalMode.value = 'create'
   drawerOpen.value = true
   renderFormPreview()
@@ -407,7 +462,7 @@ function openCreate() {
 function openAiBuilder() {
   form.value = emptyForm()
   definitionText.value = JSON.stringify(form.value.definition, null, 2)
-  triggerModesText.value = form.value.trigger_modes.join(', ')
+  triggerModes.value = [...form.value.trigger_modes]
   builderPrompt.value = ''
   modalMode.value = 'ai'
   drawerOpen.value = true
@@ -417,7 +472,7 @@ function openAiBuilder() {
 function startEdit(item: any) {
   form.value = JSON.parse(JSON.stringify(item))
   definitionText.value = JSON.stringify(form.value.definition || {}, null, 2)
-  triggerModesText.value = (form.value.trigger_modes || []).join(', ')
+  triggerModes.value = [...(form.value.trigger_modes || [])]
   modalMode.value = 'edit'
   renderFormPreview()
 }
@@ -431,7 +486,7 @@ function duplicateWorkflow(item: any) {
   copy.source = 'admin'
   form.value = copy
   definitionText.value = JSON.stringify(copy.definition || {}, null, 2)
-  triggerModesText.value = (copy.trigger_modes || []).join(', ')
+  triggerModes.value = [...(copy.trigger_modes || [])]
   modalMode.value = 'create'
   renderFormPreview()
 }
@@ -446,7 +501,7 @@ async function generateDraft() {
     const res: any = await api.post('/api/v1/workflows/draft', {
       prompt: builderPrompt.value,
       workflow_type: form.value.workflow_type,
-      trigger_modes: triggerModesText.value.split(',').map(v => v.trim()).filter(Boolean),
+      trigger_modes: [...triggerModes.value],
     })
     if (res.code && res.code !== 200) {
       message.value = res.message || '工作流生成草稿失败'
@@ -455,7 +510,7 @@ async function generateDraft() {
     const draft = res.data || {}
     form.value = { ...emptyForm(), ...draft }
     definitionText.value = JSON.stringify(form.value.definition || {}, null, 2)
-    triggerModesText.value = (form.value.trigger_modes || []).join(', ')
+    triggerModes.value = [...(form.value.trigger_modes || [])]
     await renderFormPreview()
     message.value = res.message || '已生成草稿'
   } catch {
@@ -477,11 +532,15 @@ async function saveWorkflow() {
     }
     const payload = {
       ...form.value,
-      trigger_modes: triggerModesText.value.split(',').map(v => v.trim()).filter(Boolean),
+      trigger_modes: [...triggerModes.value],
       definition,
     }
     if (!payload.code || !payload.name) {
       message.value = 'Code 和名称不能为空'
+      return
+    }
+    if (!payload.trigger_modes.length) {
+      message.value = '请至少配置一个触发器'
       return
     }
     if (modalMode.value === 'edit') {
@@ -547,9 +606,36 @@ function triggerText(mode: string) {
     agent_panel: '数字员工',
     admin_manual: '管理员',
     batch: '批处理',
-    event_sink: '事件沉淀'
+    event_sink: '事件沉淀',
+    schedule_daily: '每日定时',
+    webhook: 'Webhook'
   }
   return map[mode] || mode || '-'
+}
+
+function normalizeTrigger(value: string) {
+  return value.trim().replace(/\s+/g, '_')
+}
+
+function toggleTrigger(mode: string) {
+  if (triggerModes.value.includes(mode)) {
+    removeTrigger(mode)
+  } else {
+    triggerModes.value = [...triggerModes.value, mode]
+  }
+}
+
+function addCustomTrigger() {
+  const mode = normalizeTrigger(customTrigger.value)
+  if (!mode) return
+  if (!triggerModes.value.includes(mode)) {
+    triggerModes.value = [...triggerModes.value, mode]
+  }
+  customTrigger.value = ''
+}
+
+function removeTrigger(mode: string) {
+  triggerModes.value = triggerModes.value.filter(item => item !== mode)
 }
 
 function briefDescription(value: string) {
@@ -947,10 +1033,98 @@ onMounted(refreshAll)
   margin-top: 12px;
 }
 
+.field-row {
+  display: grid;
+  gap: 3px;
+}
+
 .field-label {
   display: block;
   margin-bottom: 6px;
   color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.trigger-editor {
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  padding: 12px;
+}
+
+.trigger-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.trigger-chip {
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  text-align: left;
+  padding: 10px;
+  cursor: pointer;
+}
+
+.trigger-chip.active {
+  border-color: var(--primary);
+  background: rgba(62, 92, 128, .08);
+}
+
+.trigger-chip b,
+.trigger-chip span {
+  display: block;
+}
+
+.trigger-chip b {
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.trigger-chip span {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.custom-trigger-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.selected-triggers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.selected-triggers span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  padding: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.selected-triggers button {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+}
+
+.selected-triggers em {
+  color: var(--text-tertiary);
+  font-style: normal;
   font-size: 13px;
 }
 
@@ -983,6 +1157,10 @@ onMounted(refreshAll)
   }
   .workflow-modal {
     width: 100vw;
+  }
+  .trigger-options,
+  .custom-trigger-row {
+    grid-template-columns: 1fr;
   }
 }
 </style>
