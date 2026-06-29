@@ -248,7 +248,9 @@ async def batch_clean_and_save(
     :param raw_records: ODS层原始记录列表
     :returns: 清洗统计
     """
+    from ..ai import vector_store
     from ..models.models import DwdJobPost
+    from .knowledge_index_service import index_document, job_text
     
     stats = {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "fingerprints": set()}
     
@@ -288,6 +290,29 @@ async def batch_clean_and_save(
                 source_url=cleaned.get("source_url", ""),
             )
             db.add(dwd)
+            await db.flush()
+            await vector_store.upsert(
+                db,
+                "job",
+                dwd.id,
+                f"{dwd.title} {dwd.company} {dwd.city} {dwd.category} {dwd.description}",
+                commit=False,
+            )
+            await index_document(
+                db,
+                source_type="job",
+                source_id=dwd.id,
+                title=dwd.title,
+                text=job_text(dwd),
+                source_url=dwd.source_url or "",
+                metadata={
+                    "company": dwd.company,
+                    "city": dwd.city,
+                    "category": dwd.category,
+                    "source": dwd.source,
+                    "rag_candidate": True,
+                },
+            )
             stats["cleaned"] += 1
         except Exception as e:
             stats["errors"] += 1

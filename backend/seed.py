@@ -59,8 +59,24 @@ SEED_AGENTS = [
      0.5, "active"),
     ("资料查询员", "data_fetcher", "deepseek-chat",
      '["request_site_crawl","query_career_data"]',
-     "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台会自动做安全审核，安全则立即抓取入库，可疑则转人工复核）。采集完成后用中文简要说明结果，并提示数据随后可在平台检索；若被拦截或转审核，请如实告知用户原因。",
+     "你是资料查询员，负责按用户需求采集尚未收录的网站数据。当用户给出网址并希望采集/爬取时，调用 request_site_crawl 进行受控抓取（平台会自动做安全审核，安全则立即抓取入库，可疑则转人工复核）。优先支持公开 API/RSS/静态列表来源，例如 RemoteOK、We Work Remotely、Python.org Jobs、Hacker News、V2EX、GitHub Trending、arXiv 与政策资讯站；若目标站需要登录、JS 渲染或验证码反爬，请如实告知无法直接采集，不要编造数据。",
      0.4, "active"),
+    ("简历优化顾问", "resume_advisor", "deepseek-chat",
+     '["query_career_data","extract_keywords"]',
+     "你是简历优化顾问，结合目标岗位与平台真实岗位数据优化简历的项目描述、技能呈现与匹配度；需要市场信息时调用 query_career_data。回答用中文、可执行。",
+     0.6, "active"),
+    ("面试辅导教练", "interview_coach", "deepseek-chat",
+     '["query_career_data"]',
+     "你是面试辅导教练，提供模拟面试、常见问题清单与 STAR 答题思路；涉及岗位行情时调用 query_career_data。给出可练习的具体例子。",
+     0.6, "active"),
+    ("职业规划师", "career_planner", "deepseek-chat",
+     '["query_career_data"]',
+     "你是职业规划师，基于用户画像与平台岗位数据给出分阶段、可落地的职业路径与能力提升建议；需要数据支撑时调用 query_career_data。",
+     0.6, "active"),
+    ("城市与薪资参谋", "city_salary_advisor", "deepseek-chat",
+     '["query_career_data"]',
+     "你是城市与薪资参谋，帮助比较不同城市/岗位的供给与薪资，结合 query_career_data 真实统计给出务实的择城/定薪建议，并提示样本局限。",
+     0.5, "active"),
 ]
 
 # ========================================================================
@@ -68,18 +84,36 @@ SEED_AGENTS = [
 # ========================================================================
 SEED_SOURCES = [
     # ---- 国内政策/资讯（静态站，文章抓取，实测可用）----
-    ("中国政府网-最新政策",  "https://www.gov.cn/zhengce/zuixin/",                             "static",   "daily"),
+    ("中国政府网-政策",    "https://www.gov.cn/zhengce/",                                    "static",   "daily"),
     ("教育部-新闻动态",      "http://www.moe.gov.cn/jyb_xwfb/",                                "static",   "daily"),
+    ("教育部-通知公告",      "http://www.moe.gov.cn/jyb_xxgk/s5743/s5745/",                    "static",   "daily"),
+    ("科技部-通知公告",      "https://www.most.gov.cn/tztg/",                                 "static",   "daily"),
+    ("国家统计局-最新发布RSS", "https://www.stats.gov.cn/sj/zxfb/rss.xml",                    "rss",      "daily"),
+    ("中国教育考试网-公告",  "https://www.neea.edu.cn/html1/category/1508/151-1.htm",          "static",   "daily"),
+    ("学信网-就业资讯",      "https://www.chsi.com.cn/jyzx/",                                 "static",   "daily"),
     ("国家大学生就业服务平台", "https://www.ncss.cn/",                                          "static",   "daily"),
     ("研招网-考研资讯",      "https://yz.chsi.com.cn/kyzx/jyxd/",                              "static",   "weekly"),
     ("四川省教育厅",        "https://edu.sc.gov.cn/",                                          "static",   "daily"),
+    ("四川省人社厅",        "https://rst.sc.gov.cn/",                                          "static",   "daily"),
+    ("北京市人社局-通知公告", "https://rsj.beijing.gov.cn/xxgk/tzgg/",                         "static",   "daily"),
+    ("广东省教育厅-公示公告", "https://edu.gd.gov.cn/zwgknew/gsgg/",                           "static",   "daily"),
+    ("重庆市人社局-通知公告", "https://rlsbj.cq.gov.cn/zwxx_182/tzgg/",                        "static",   "daily"),
     # ---- 国内岗位（静态页，LLM 智能抽取，实测可用）----
     ("成都人才网",          "https://www.rc114.com/",                                         "job",      "daily"),
     ("清华大学就业网",      "https://career.tsinghua.edu.cn/",                                "job",      "weekly"),
+    ("上海交通大学就业网",  "https://www.job.sjtu.edu.cn/",                                  "static",   "daily"),
+    ("电子科技大学就业网",  "https://jiuye.uestc.edu.cn/",                                   "static",   "daily"),
+    ("西南交通大学就业网",  "https://jiuye.swjtu.edu.cn/",                                   "static",   "daily"),
+    ("四川大学就业网",      "https://jy.scu.edu.cn/",                                        "static",   "daily"),
+    ("华中科技大学就业网",  "https://job.hust.edu.cn/",                                      "static",   "daily"),
     # ---- 海外/技术社区（真实实时）----
     ("RemoteOK 远程岗位",   "https://remoteok.com/api",                                       "job",      "daily"),
+    ("We Work Remotely 远程岗位", "https://weworkremotely.com/remote-jobs.rss",                "rss",      "daily"),
+    ("Python.org Jobs",    "https://www.python.org/jobs/",                                    "job",      "daily"),
+    ("Hacker News 招聘线索", "https://hn.algolia.com/api/v1/search_by_date?tags=story&query=Who%20is%20hiring%3F&hitsPerPage=30", "api", "daily"),
     ("V2EX 酷工作频道",     "https://www.v2ex.com/go/jobs",                                   "job",      "daily"),
     ("GitHub 趋势(中文)",    "https://github.com/trending?since=weekly&spoken_language_code=zh","job",     "daily"),
+    ("arXiv AI 最新论文",   "https://export.arxiv.org/api/query?search_query=cat:cs.AI&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending", "api", "daily"),
 ]
 
 # ========================================================================

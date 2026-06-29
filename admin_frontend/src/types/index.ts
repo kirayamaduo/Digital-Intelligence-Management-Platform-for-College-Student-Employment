@@ -16,6 +16,9 @@ export interface User {
   target_position: string
   target_city: string
   current_stage: string
+  skills?: string[]
+  persona?: any
+  persona_events?: any[]
   created_at: string
   last_login_at: string
 }

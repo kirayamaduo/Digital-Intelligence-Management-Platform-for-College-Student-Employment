@@ -13,7 +13,6 @@ from ...core.security import get_current_user, require_admin
 from ...db.database import async_session_factory, get_db
 from ...models.models import KnowledgeChunk
 from ...schemas.schemas import ApiResponse
-from ...ai import rag_service
 from .stream_utils import SSE_HEADERS, sse
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["知识库/RAG"])
@@ -31,8 +30,35 @@ async def policy_ask(
     current_user: dict = Depends(get_current_user),
 ):
     """政策问答：基于知识库检索增强生成答案，并返回引用来源。"""
-    result = await rag_service.answer(db, body.question.strip(), top_k=body.top_k)
-    return ApiResponse(data=result)
+    from ...ai.llm_service import llm_service
+    from ...services.knowledge_index_service import search_knowledge
+
+    hits = await search_knowledge(db, body.question.strip(), top_k=body.top_k)
+    if not hits:
+        return ApiResponse(data={"answer": "知识库中暂未检索到相关资料。", "sources": [], "used_rag": False})
+    context = "\n\n".join(
+        f"[资料{i + 1}] {hit['title']}\n{hit['content']}"
+        for i, hit in enumerate(hits)
+    )
+    answer = await llm_service.chat(
+        messages=[{"role": "user", "content": f"请只基于以下资料回答问题。\n\n{context}\n\n问题：{body.question.strip()}"}],
+        temperature=0.3,
+        source="rag",
+    )
+    return ApiResponse(data={
+        "answer": answer,
+        "sources": [
+            {
+                "title": hit["title"],
+                "source_type": hit["source_type"],
+                "source_id": hit["source_id"],
+                "source_url": hit["source_url"],
+                "score": hit["score"],
+            }
+            for hit in hits
+        ],
+        "used_rag": True,
+    })
 
 
 @router.post("/ask/stream")
@@ -45,8 +71,19 @@ async def policy_ask_stream(
 
     async def event_stream():
         async with async_session_factory() as db:
-            chunks = await rag_service.retrieve(db, question, top_k=body.top_k)
-            sources = rag_service.sources_from_chunks(chunks)
+            from ...services.knowledge_index_service import search_knowledge
+
+            chunks = await search_knowledge(db, question, top_k=body.top_k)
+            sources = [
+                {
+                    "title": hit["title"],
+                    "source_type": hit["source_type"],
+                    "source_id": hit["source_id"],
+                    "source_url": hit["source_url"],
+                    "score": hit["score"],
+                }
+                for hit in chunks
+            ]
             used_rag = bool(chunks)
             yield sse("sources", {"sources": sources, "used_rag": used_rag})
 
@@ -56,7 +93,11 @@ async def policy_ask_stream(
                 yield sse("done", {"answer": message, "sources": [], "used_rag": False})
                 return
 
-            prompt = rag_service.build_answer_prompt(question, chunks)
+            context = "\n\n".join(
+                f"[资料{i + 1}] {hit['title']}\n{hit['content']}"
+                for i, hit in enumerate(chunks)
+            )
+            prompt = f"请只基于以下资料回答问题。\n\n{context}\n\n问题：{question}"
             from ...ai.llm_service import llm_service
 
             full_answer: list[str] = []
@@ -88,7 +129,8 @@ async def kb_stats(
     db: AsyncSession = Depends(get_db),
     _: dict = Depends(require_admin),
 ):
-    return ApiResponse(data=await rag_service.stats(db))
+    from ...services.knowledge_index_service import knowledge_stats
+    return ApiResponse(data=await knowledge_stats(db))
 
 
 @router.get("/chunks", response_model=ApiResponse)
@@ -107,8 +149,11 @@ async def kb_chunks(
     data = [
         {
             "id": c.id,
-            "doc_title": c.doc_title,
-            "source": c.source,
+            "doc_title": c.title,
+            "source": c.source_type,
+            "source_type": c.source_type,
+            "source_id": c.source_id,
+            "source_url": c.source_url,
             "chunk_index": c.chunk_index,
             "content": c.content,
         }
@@ -123,5 +168,6 @@ async def kb_rebuild(
     _: dict = Depends(require_admin),
 ):
     """重建知识库索引（清空旧切片→按政策资讯重新切片向量化）。"""
-    result = await rag_service.rebuild_index(db)
+    from ...services.knowledge_index_service import rebuild_all
+    result = await rebuild_all(db)
     return ApiResponse(data=result, message="知识库索引已重建")

@@ -184,6 +184,34 @@ async def update_me(
     for key, value in body.model_dump(exclude_none=True).items():
         setattr(user, key, value)
     user.updated_at = datetime.now(timezone.utc)
+
+    try:
+        from ...services.user_event_service import record_user_event
+        profile_parts = []
+        if user.major:
+            profile_parts.append(f"专业: {user.major}")
+        if user.target_position:
+            profile_parts.append(f"目标岗位: {user.target_position}")
+        if user.target_city:
+            profile_parts.append(f"目标城市: {user.target_city}")
+        if user.current_stage:
+            profile_parts.append(f"当前阶段: {user.current_stage}")
+        if user.skills:
+            profile_parts.append(f"技能: {', '.join(str(s) for s in user.skills)}")
+        await record_user_event(
+            db,
+            user_id=user.id,
+            event_type="profile_update",
+            content="\n".join(profile_parts),
+            source="auth.me",
+            source_id=user.id,
+            metadata={"profile": body.model_dump(exclude_none=True), "rag_candidate": False},
+            immediate=True,
+            auto_process=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[user-event] profile_update skip: {exc}")
+
     await db.commit()
 
     # 同步用户画像向量（混合推荐用）

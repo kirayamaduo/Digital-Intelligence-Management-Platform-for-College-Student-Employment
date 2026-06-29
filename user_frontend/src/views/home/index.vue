@@ -543,12 +543,15 @@ onMounted(() => {
 }
 .plan-box {
   min-height: 118px;
+  max-height: min(360px, calc(100vh - 360px));
   margin-top: 12px;
   padding: 12px;
   border: 1px solid var(--border-light);
   background: var(--bg-primary);
   line-height: 1.75;
   font-size: 13px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .job-radar { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .radar-job {

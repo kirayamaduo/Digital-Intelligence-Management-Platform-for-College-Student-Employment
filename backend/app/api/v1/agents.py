@@ -133,6 +133,18 @@ async def talk_to_agent(
     except (TypeError, ValueError):
         room_id = None
 
+    if agent.role_type == "workflow_policy_job_recommender":
+        from ...services.workflow_service import run_policy_job_workflow
+
+        result = await run_policy_job_workflow(
+            db,
+            user_id=int(current_user["sub"]),
+            query=message,
+            trigger_mode="agent_panel",
+            room_id=room_id,
+        )
+        return ApiResponse(data={"reply": result.get("natural_language_advice", ""), "workflow_result": result})
+
     from ...ai.request_context import set_request_context
     set_request_context(int(current_user["sub"]), room_id, "agent")
 
@@ -144,6 +156,33 @@ async def talk_to_agent(
         room_id=room_id,
         provider="deepseek",
     )
+
+    try:
+        from datetime import datetime, timezone
+        from ...services.user_event_service import record_user_event
+        event = await record_user_event(
+            db,
+            user_id=int(current_user["sub"]),
+            event_type="agent_talk",
+            content=message,
+            source="agent",
+            source_id=agent.id,
+            metadata={
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "role_type": agent.role_type,
+                "rag_candidate": True,
+            },
+            immediate=False,
+            auto_process=agent.role_type != "persona_analyst",
+            commit=False,
+        )
+        if agent.role_type == "persona_analyst":
+            event.processed = True
+            event.processed_at = datetime.now(timezone.utc)
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[user-event] agent_talk skip: {exc}")
 
     return ApiResponse(data={"reply": reply})
 

@@ -23,6 +23,7 @@ class AgentRuntimeContext:
     system_prompt: str
     memory_messages: list[BaseMessage]
     room_context: str
+    knowledge_context: str
     tools: list[dict[str, Any]]
 
 
@@ -120,6 +121,38 @@ class AgentMemoryService:
             + "\n".join(f"- {line}" for line in lines)
         )
 
+    async def _load_knowledge_context(self, db: AsyncSession, agent: Agent, question: str) -> str:
+        rag_roles = {
+            "policy_analyst",
+            "data_analyst",
+            "resume_advisor",
+            "interview_coach",
+            "career_planner",
+            "city_salary_advisor",
+            "data_fetcher",
+            "knowledge_rag_specialist",
+        }
+        agent_skills = agent.skills or []
+        if agent.role_type not in rag_roles and "search_knowledge_base" not in agent_skills:
+            return ""
+        if not (question or "").strip():
+            return ""
+        try:
+            from ..services.knowledge_index_service import search_knowledge
+
+            hits = await search_knowledge(db, question, top_k=4)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[rag] knowledge context skipped: {exc}")
+            return ""
+        if not hits:
+            return ""
+        lines = []
+        for hit in hits:
+            title = hit.get("title") or f"{hit.get('source_type', 'source')}:{hit.get('source_id', '')}"
+            content = (hit.get("content") or "").strip().replace("\n", " ")
+            lines.append(f"- {title}: {content[:260]}")
+        return "知识库命中片段（仅作依据，不能编造未命中的政策/岗位事实）:\n" + "\n".join(lines)
+
     def _build_tools(self, agent: Agent) -> list[dict[str, Any]]:
         agent_skills = agent.skills or []
         tools: list[dict[str, Any]] = []
@@ -144,9 +177,11 @@ class AgentMemoryService:
         agent: Agent,
         user_id: int,
         room_id: Optional[int] = None,
+        question: str = "",
     ) -> AgentRuntimeContext:
         profile_context = await self._load_user_profile(db, user_id)
         room_context = await self._load_room_context(db, room_id)
+        knowledge_context = await self._load_knowledge_context(db, agent, question)
         memory_key = self._memory_key(
             agent_id=agent.id,
             user_id=user_id,
@@ -167,6 +202,8 @@ class AgentMemoryService:
             system_parts.append(profile_context)
         if room_context:
             system_parts.append(room_context)
+        if knowledge_context:
+            system_parts.append(knowledge_context)
         system_parts.append(
             "当用户追问“刚才/他们/上面/这个”等指代内容时，优先参考短期记忆和最近群聊上下文。"
         )
@@ -175,6 +212,7 @@ class AgentMemoryService:
             system_prompt="\n\n".join(system_parts),
             memory_messages=self._load_memory_messages(memory_key),
             room_context=room_context,
+            knowledge_context=knowledge_context,
             tools=self._build_tools(agent),
         )
 
@@ -205,6 +243,9 @@ class AgentMemoryService:
         room_id: Optional[int] = None,
         provider: Optional[str] = None,
     ) -> str:
+        if agent.role_type == "persona_analyst":
+            return await self._chat_with_persona_agent(agent=agent, user_id=user_id, message=message)
+
         memory_key = self._memory_key(
             agent_id=agent.id,
             user_id=user_id,
@@ -215,6 +256,7 @@ class AgentMemoryService:
             agent=agent,
             user_id=user_id,
             room_id=room_id,
+            question=message,
         )
 
         prompt = ChatPromptTemplate.from_messages(
@@ -263,6 +305,7 @@ class AgentMemoryService:
             agent=agent,
             user_id=user_id,
             room_id=room_id,
+            question=message,
         )
 
         prompt = ChatPromptTemplate.from_messages(
@@ -295,6 +338,59 @@ class AgentMemoryService:
         reply = "".join(chunks).strip()
         if reply:
             self._save_turn(memory_key, message, reply)
+
+    def _infer_persona_data_type(self, message: str) -> str:
+        lowered = message.lower()
+        if any(keyword in message for keyword in ("简历", "教育经历", "项目经历", "工作经历")):
+            return "resume_text"
+        if any(keyword in message for keyword in ("搜索", "查询", "查找", "搜")):
+            return "search_query"
+        if any(keyword in message for keyword in ("点击", "浏览", "收藏", "投递", "行为")):
+            return "action_log"
+        if any(keyword in lowered for keyword in ("resume", "cv")):
+            return "resume_text"
+        return "chat_log"
+
+    async def _chat_with_persona_agent(self, *, agent: Agent, user_id: int, message: str) -> str:
+        from datetime import datetime, timezone
+
+        try:
+            result = await skill_registry.execute(
+                "analyze_user_persona",
+                data_type=self._infer_persona_data_type(message),
+                raw_content=message,
+                timestamp=datetime.now(timezone.utc).isoformat(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return f"画像分析暂时失败：{exc}"
+
+        matrix = result.get("tag_matrix") if isinstance(result, dict) else None
+        if not matrix and isinstance(result, dict):
+            raw_matrix = result.get("matrix")
+            if isinstance(raw_matrix, dict):
+                matrix = []
+                for category, values in raw_matrix.items():
+                    if isinstance(values, list):
+                        for value in values:
+                            if isinstance(value, dict):
+                                matrix.append({"category": category, **value})
+                            else:
+                                matrix.append({"category": category, "tag": str(value)})
+                    elif values:
+                        matrix.append({"category": category, "tag": str(values)})
+        if not matrix:
+            return "我已经收到这段信息，但暂时没有抽取出稳定画像标签。可以补充你的目标岗位、城市、项目经历或近期搜索内容。"
+        highlights = []
+        for item in matrix[:6]:
+            tag = item.get("tag") or item.get("name") or item.get("label")
+            category = item.get("category") or item.get("dimension") or "画像"
+            confidence = item.get("confidence")
+            if tag:
+                suffix = f"（置信度 {confidence}）" if confidence is not None else ""
+                highlights.append(f"- {category}: {tag}{suffix}")
+        if not highlights:
+            highlights.append("- 已记录新的画像证据，等待更多行为数据提升置信度")
+        return "已基于当前用户自己的信息更新画像标签：\n" + "\n".join(highlights)
 
 
 agent_memory_service = AgentMemoryService()

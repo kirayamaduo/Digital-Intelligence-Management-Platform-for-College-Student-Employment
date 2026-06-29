@@ -201,6 +201,54 @@ class Agent(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+# ---------- 工作流 ----------
+
+class WorkflowDefinition(Base):
+    """工作流定义：用于登记 Coze / 自研 / 系统内置工作流。"""
+    __tablename__ = "workflow_definitions"
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_workflow_code"),
+        Index("idx_workflow_type_status", "workflow_type", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(80), nullable=False)
+    name = Column(String(120), nullable=False)
+    workflow_type = Column(String(40), default="integration")  # integration / persona / rag / system
+    source = Column(String(40), default="builtin")             # coze / builtin / imported
+    version = Column(String(30), default="1.0.0")
+    description = Column(Text, default="")
+    trigger_modes = Column(JSON, default=list)                 # chat_mention / agent_panel / admin_manual / batch
+    definition = Column(JSON, default=dict)                    # nodes / edges / schemas / prompt metadata
+    mermaid = Column(Text, default="")
+    status = Column(String(20), default="active")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class WorkflowRun(Base):
+    """工作流运行记录。"""
+    __tablename__ = "workflow_runs"
+    __table_args__ = (
+        Index("idx_workflow_runs_workflow_time", "workflow_id", "created_at"),
+        Index("idx_workflow_runs_user_time", "user_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    workflow_id = Column(Integer, ForeignKey("workflow_definitions.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    trigger_mode = Column(String(40), default="agent_panel")
+    room_id = Column(Integer, nullable=True)
+    status = Column(String(20), default="success")
+    input_payload = Column(JSON, default=dict)
+    output_payload = Column(JSON, default=dict)
+    admin_summary = Column(JSON, default=dict)
+    error_message = Column(Text, default="")
+    started_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    finished_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 # ---------- 数据清洗规则 ----------
 
 class CleaningRule(Base):
@@ -498,23 +546,6 @@ class UserFeedback(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
-class KnowledgeChunk(Base):
-    """RAG 知识库切片（来源于政策资讯等文档，切片后向量化检索）"""
-    __tablename__ = "knowledge_chunks"
-    __table_args__ = (
-        Index("idx_kb_source", "source_type", "source_id"),
-    )
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    source_type = Column(String(30), default="article")   # article / manual
-    source_id = Column(Integer, nullable=True)             # 关联 dwd_career_articles.id
-    doc_title = Column(String(300), default="")
-    source = Column(String(100), default="")
-    source_url = Column(String(500), default="")
-    chunk_index = Column(Integer, default=0)
-    content = Column(Text, default="")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-
 
 class DataQueryLog(Base):
     """智能问数日志"""
@@ -534,3 +565,62 @@ class DataQueryLog(Base):
     error_message = Column(String(500), default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     reviewed_at = Column(DateTime, nullable=True)
+
+
+class UserEvent(Base):
+    """统一用户行为事件池，用于画像闭环和后续 RAG 知识库入库候选。"""
+    __tablename__ = "user_events"
+    __table_args__ = (
+        Index("idx_user_events_user_processed", "user_id", "processed", "created_at"),
+        Index("idx_user_events_type_time", "event_type", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    event_type = Column(String(50), nullable=False)
+    content = Column(Text, default="")
+    source = Column(String(50), default="api")
+    source_id = Column(String(100), default="")
+    metadata_json = Column("metadata", JSON, default=dict)
+    processed = Column(Boolean, default=False)
+    processed_at = Column(DateTime, nullable=True)
+    process_error = Column(String(500), default="")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class KnowledgeChunk(Base):
+    """RAG 知识库切块，覆盖岗位、资讯、采集原文和高价值用户事件。"""
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        UniqueConstraint("source_type", "source_id", "chunk_index", name="uq_knowledge_chunk_source"),
+        Index("idx_knowledge_source", "source_type", "source_id"),
+        Index("idx_knowledge_updated", "updated_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_type = Column(String(30), nullable=False)  # job / article / ods / user_event
+    source_id = Column(Integer, nullable=False)
+    chunk_index = Column(Integer, default=0)
+    title = Column(String(300), default="")
+    content = Column(Text, default="")
+    source_url = Column(String(500), default="")
+    metadata_json = Column("metadata", JSON, default=dict)
+    content_hash = Column(String(64), default="", index=True)
+    indexed_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class KnowledgeVector(Base):
+    """RAG 知识库向量，和 chunk 一一对应。"""
+    __tablename__ = "knowledge_vectors"
+    __table_args__ = (
+        UniqueConstraint("chunk_id", name="uq_knowledge_vector_chunk"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    chunk_id = Column(Integer, ForeignKey("knowledge_chunks.id"), nullable=False, index=True)
+    vector = Column(JSON, default=list)
+    dim = Column(Integer, default=0)
+    embedding_model = Column(String(80), default="local-hashing-v1")
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

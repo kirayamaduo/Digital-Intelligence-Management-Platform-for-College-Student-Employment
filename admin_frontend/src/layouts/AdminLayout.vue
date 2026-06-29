@@ -103,6 +103,8 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
     items: [
       // 数字员工：机器人
       { path: '/agents', label: '数字员工', icon: ic('<rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4.5M12 4.5h-2.2"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M3.5 12.5v2M20.5 12.5v2"/>') },
+      // 工作流管理：编排节点
+      { path: '/workflows', label: '工作流管理', icon: ic('<rect x="3.5" y="5" width="5.5" height="5.5" rx="1"/><rect x="15" y="5" width="5.5" height="5.5" rx="1"/><rect x="9.25" y="14" width="5.5" height="5.5" rx="1"/><path d="M9 7.75h6M12 10.5v3.5"/>') },
       // 系统设置：齿轮（含模型/技能配置）
       { path: '/settings', label: '模型与设置', icon: ic('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M18.9 5.1l-2.1 2.1M7.2 16.8l-2.1 2.1"/>') },
       // 知识库管理：书本
@@ -129,6 +131,7 @@ const pageTitle = computed(() => {
     '/users': '用户管理',
     '/datacollection': '数据采集',
     '/agents': '数字员工管理',
+    '/workflows': '工作流管理',
     '/review': '内容审核',
     '/chat': '就业讨论群',
     '/settings': '模型与设置',

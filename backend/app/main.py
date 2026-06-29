@@ -21,7 +21,7 @@ from .models.models import (
 )
 from .services.ws_manager import manager
 from .skills import builtin_skills  # noqa: register built-in skills at startup
-from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment, search, career
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment, search, career, workflows
 from sqlalchemy import select
 import re
 from datetime import datetime, timezone
@@ -183,6 +183,14 @@ async def lifespan(app: FastAPI):
 
     # 启动数据采集定时调度器（按数据源 frequency 自动采集）
     try:
+        from .services.workflow_service import ensure_default_workflows
+        added = await ensure_default_workflows(async_session_factory)
+        if added:
+            print(f"default workflows added: {added}")
+    except Exception as e:
+        print(f"default workflow init warning: {e}")
+
+    try:
         from .services import scheduler
         scheduler.start()
     except Exception as e:
@@ -240,6 +248,7 @@ app.include_router(llm_usage.router)
 app.include_router(assessment.router)
 app.include_router(search.router)
 app.include_router(career.router)
+app.include_router(workflows.router)
 
 
 # ---------- WebSocket 端点 ----------
@@ -360,6 +369,46 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             agent = candidates[0]
                             client_id = f"agent-{message_id}-{agent.id}"
                             display_order = message_id * 10 + 1
+                            if agent.role_type == "workflow_policy_job_recommender":
+                                await manager.broadcast(room_id, {
+                                    "type": "agent_reply_start",
+                                    "client_id": client_id,
+                                    "agent_name": agent.name,
+                                    "agent_id": agent.id,
+                                    "content": "",
+                                    "reply_to": content,
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                    "display_order": display_order,
+                                })
+                                async with async_session_factory() as session:
+                                    from .services.workflow_service import run_policy_job_workflow
+                                    result = await run_policy_job_workflow(
+                                        session,
+                                        user_id=user_id,
+                                        query=question,
+                                        trigger_mode="chat_mention",
+                                        room_id=room_id,
+                                    )
+                                reply = result.get("natural_language_advice", "") or "工作流已完成，但暂无可展示建议。"
+                                persisted = f"[{agent.name}] {reply}"
+                                rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                                await manager.broadcast(room_id, {
+                                    "type": "agent_reply_done",
+                                    "client_id": client_id,
+                                    "id": rid,
+                                    "agent_name": agent.name,
+                                    "agent_id": agent.id,
+                                    "content": persisted,
+                                    "reply_to": content,
+                                    "timestamp": ts.isoformat(),
+                                    "display_order": display_order,
+                                })
+                                await manager.broadcast(room_id, {
+                                    "type": "system",
+                                    "content": f"{username} @了 {agent.name}",
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                })
+                                continue
                             await manager.broadcast(room_id, {
                                 "type": "agent_reply_start",
                                 "client_id": client_id,
