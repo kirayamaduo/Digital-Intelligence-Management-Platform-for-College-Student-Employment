@@ -636,7 +636,16 @@ async def save_user_persona(
             user.target_city = str(intents["preferred_cities"]).split(",")[0].strip("[]' ")
         skill_names = [s.get("name") for s in skills if isinstance(s, dict) and s.get("name")]
         if skill_names:
-            user.skills = skill_names[:20]
+            # 保序合并：保留用户原有技能及其顺序，仅追加工作流新发现的技能，
+            # 避免覆盖/重排用户手动填写的技能（否则 /auth/me 读回顺序会变）。
+            existing = list(user.skills) if isinstance(user.skills, list) else []
+            seen = {str(s).lower() for s in existing}
+            merged = list(existing)
+            for name in skill_names:
+                if str(name).lower() not in seen:
+                    merged.append(name)
+                    seen.add(str(name).lower())
+            user.skills = merged[:20]
         try:
             from ...ai import vector_store
             await vector_store.upsert(
