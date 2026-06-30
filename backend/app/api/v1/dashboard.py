@@ -1,6 +1,6 @@
 """Dashboard stats routes — /api/v1/dashboard"""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, func
@@ -18,11 +18,21 @@ from ...models.models import (
     DwsSourceDailyStats,
     DwsLocationStats,
     OddsCollectedRecord,
+    LoginLog,
 )
 from ...schemas.schemas import DashboardStats, CollectionTrend, LocationStat, ApiResponse
 from ...core.security import require_admin
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["仪表盘"])
+
+
+def _local_today() -> date:
+    return (datetime.now(timezone.utc) + timedelta(hours=8)).date()
+
+
+def _local_day_start_utc() -> datetime:
+    local_midnight = datetime.combine(_local_today(), datetime.min.time())
+    return local_midnight.replace(tzinfo=timezone.utc) - timedelta(hours=8)
 
 
 @router.get("/stats", response_model=ApiResponse)
@@ -56,9 +66,13 @@ async def get_dashboard_stats(
     )
     active_collections = active_collections_result.scalar()
 
+    active_users_today = await db.scalar(
+        select(func.count(func.distinct(LoginLog.user_id))).where(LoginLog.login_time >= _local_day_start_utc())
+    ) or 0
+
     data = DashboardStats(
         total_users=total_users or 0,
-        active_users_today=0,
+        active_users_today=active_users_today,
         total_jobs=total_jobs or 0,
         total_articles=total_articles or 0,
         total_chat_messages=total_chat_messages or 0,
@@ -75,7 +89,8 @@ async def get_collection_trend(
     admin: dict = Depends(require_admin),
 ):
     """获取近30天数据采集趋势"""
-    thirty_days_ago = date.today() - timedelta(days=30)
+    today = _local_today()
+    thirty_days_ago = today - timedelta(days=29)
 
     result = await db.execute(
         select(DwsSourceDailyStats)
@@ -84,13 +99,14 @@ async def get_collection_trend(
     )
     rows = result.scalars().all()
 
+    by_date = {}
+    for row in rows:
+        item = by_date.setdefault(row.stat_date, {"success": 0, "fail": 0})
+        item["success"] += row.success_count or 0
+        item["fail"] += row.fail_count or 0
     trend = [
-        CollectionTrend(
-            date=str(row.stat_date),
-            success=row.success_count or 0,
-            fail=row.fail_count or 0,
-        )
-        for row in rows
+        CollectionTrend(date=str(thirty_days_ago + timedelta(days=i)), success=by_date.get(thirty_days_ago + timedelta(days=i), {}).get("success", 0), fail=by_date.get(thirty_days_ago + timedelta(days=i), {}).get("fail", 0))
+        for i in range(30)
     ]
     return ApiResponse(data=[t.model_dump() for t in trend])
 
@@ -149,7 +165,8 @@ async def get_warehouse_overview(
         salary_dist.append({"name": label, "value": cnt})
 
     # ---------- DWS 层 ----------
-    fourteen_days_ago = date.today() - timedelta(days=14)
+    today = _local_today()
+    fourteen_days_ago = today - timedelta(days=13)
     daily_rows = (await db.execute(
         select(
             DwsSourceDailyStats.stat_date,
@@ -161,9 +178,18 @@ async def get_warehouse_overview(
         .group_by(DwsSourceDailyStats.stat_date)
         .order_by(DwsSourceDailyStats.stat_date.asc())
     )).all()
-    daily_trend = [
-        {"date": str(d), "new_records": int(nr or 0), "success": int(sc or 0), "fail": int(fc or 0)}
+    daily_by_date = {
+        d: {"new_records": int(nr or 0), "success": int(sc or 0), "fail": int(fc or 0)}
         for d, nr, sc, fc in daily_rows
+    }
+    daily_trend = [
+        {
+            "date": str(fourteen_days_ago + timedelta(days=i)),
+            "new_records": daily_by_date.get(fourteen_days_ago + timedelta(days=i), {}).get("new_records", 0),
+            "success": daily_by_date.get(fourteen_days_ago + timedelta(days=i), {}).get("success", 0),
+            "fail": daily_by_date.get(fourteen_days_ago + timedelta(days=i), {}).get("fail", 0),
+        }
+        for i in range(14)
     ]
 
     loc_rows = (await db.execute(

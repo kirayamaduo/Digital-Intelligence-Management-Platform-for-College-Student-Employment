@@ -24,11 +24,14 @@
         <div>
           <p class="eyebrow">公开站点测试</p>
           <h2>政府网站 Browser Harness</h2>
-          <p class="muted">导入国家部委与地方政府公开站点，使用浏览器渲染采集 JS 列表页。</p>
+          <p class="muted">先测试公开站点能否渲染和解析，再决定是否加入数据源。</p>
         </div>
-        <button class="btn btn-primary btn-sm" @click="seedGovernmentSources" :disabled="seedBusy">
-          {{ seedBusy ? '导入中...' : '导入测试源' }}
-        </button>
+        <div class="actions">
+          <button class="btn btn-primary btn-sm" @click="showProbe = true">测试站点</button>
+          <button class="btn btn-text btn-sm" @click="seedGovernmentSources" :disabled="seedBusy">
+            {{ seedBusy ? '导入中...' : '导入政府测试源' }}
+          </button>
+        </div>
       </section>
     </div>
 
@@ -58,6 +61,10 @@
             <option value="browser_job">浏览器渲染招聘页</option>
             <option value="mock_job">清洗演示数据</option>
           </select>
+        </div>
+        <div class="form-group" v-if="newSource.scraper_type === 'browser_public' || newSource.scraper_type === 'browser_job'">
+          <label class="form-label">页数</label>
+          <input v-model.number="newSource.max_pages" class="form-input" type="number" min="1" max="20" />
         </div>
         <div class="form-group">
           <label class="form-label">频率</label>
@@ -150,6 +157,41 @@
         </tbody>
       </table>
     </section>
+
+    <div v-if="showProbe" class="modal-mask" @click.self="showProbe = false">
+      <div class="probe-modal">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">Browser Harness</p>
+            <h2>测试公开站点</h2>
+          </div>
+          <button class="btn btn-text btn-sm" @click="showProbe = false">关闭</button>
+        </div>
+        <div class="probe-form">
+          <div class="form-group">
+            <label class="form-label">URL</label>
+            <input v-model="probeForm.url" class="form-input" placeholder="https://www.gov.cn/zhengce/" />
+          </div>
+          <div class="form-group page-count">
+            <label class="form-label">测试页数</label>
+            <input v-model.number="probeForm.max_pages" class="form-input" type="number" min="1" max="10" />
+          </div>
+          <button class="btn btn-primary" @click="probeBrowser" :disabled="probeBusy || !probeForm.url">
+            {{ probeBusy ? '测试中...' : '开始测试' }}
+          </button>
+        </div>
+        <div v-if="probeResult" class="probe-result" :class="{ failed: !probeResult.ok }">
+          <strong>{{ probeResult.ok ? '可采集' : '暂不可采集' }}</strong>
+          <span>{{ probeResult.ok ? `解析到 ${probeResult.articles_found} 条，采样 ${probeResult.pages_sampled}/${probeResult.pages_detected} 页` : probeResult.error }}</span>
+        </div>
+        <div v-if="probeResult?.samples?.length" class="sample-list">
+          <div v-for="item in probeResult.samples" :key="item.url || item.title" class="sample-item">
+            <strong>{{ item.title }}</strong>
+            <span>{{ item.url }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -157,18 +199,24 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import api from '../../api'
 import type { DataSource } from '../../types'
+import { formatBeijingTime } from '../../utils/time'
 
 const sources = ref<DataSource[]>([])
 const tasks = ref<any[]>([])
 const notice = ref('')
 const noticeType = ref<'ok' | 'error'>('ok')
 const seedBusy = ref(false)
+const showProbe = ref(false)
+const probeBusy = ref(false)
+const probeForm = reactive({ url: 'https://www.gov.cn/zhengce/', max_pages: 3 })
+const probeResult = ref<any>(null)
 
 const newSource = reactive({
   name: '',
   url: '',
   scraper_type: 'static',
   frequency: 'daily',
+  max_pages: 5,
 })
 
 const freqLabels: Record<string, string> = { hourly: '每小时', daily: '每天', weekly: '每周', manual: '仅手动' }
@@ -262,6 +310,22 @@ async function seedGovernmentSources() {
   }
 }
 
+async function probeBrowser() {
+  probeBusy.value = true
+  probeResult.value = null
+  try {
+    const res: any = await api.post('/api/v1/datacollection/sources/probe-browser', {
+      url: probeForm.url,
+      max_pages: probeForm.max_pages,
+    })
+    probeResult.value = res.data
+  } catch {
+    probeResult.value = { ok: false, error: '测试接口调用失败' }
+  } finally {
+    probeBusy.value = false
+  }
+}
+
 async function fetchSources() {
   try {
     const res: any = await api.get('/api/v1/datacollection/sources')
@@ -284,7 +348,12 @@ async function fetchTasks() {
 async function addSource() {
   if (!newSource.name || !newSource.url) return
   try {
-    await api.post('/api/v1/datacollection/sources', { ...newSource })
+    const payload: any = { ...newSource }
+    delete payload.max_pages
+    if (newSource.scraper_type === 'browser_public' || newSource.scraper_type === 'browser_job') {
+      payload.selector_config = { max_pages: Math.max(1, Math.min(Number(newSource.max_pages) || 5, 20)) }
+    }
+    await api.post('/api/v1/datacollection/sources', payload)
     showNotice('数据源已添加')
     newSource.name = ''
     newSource.url = ''
@@ -319,7 +388,7 @@ async function deleteSource(id: number) {
 }
 
 function formatDate(d?: string | null) {
-  return d ? d.slice(0, 16).replace('T', ' ') : '-'
+  return formatBeijingTime(d)
 }
 
 onMounted(() => {
@@ -388,7 +457,7 @@ h2 {
 
 .source-form {
   display: grid;
-  grid-template-columns: 1.2fr 2fr 1.2fr 1fr auto;
+  grid-template-columns: 1.2fr 2fr 1.2fr 0.7fr 1fr auto;
   gap: 12px;
   align-items: end;
 }
@@ -456,6 +525,87 @@ h2 {
   color: var(--danger);
   font-size: 12px;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(32, 32, 32, 0.35);
+}
+
+.probe-modal {
+  width: min(920px, 96vw);
+  max-height: 86vh;
+  overflow: auto;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border-color);
+  padding: 24px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.18);
+}
+
+.modal-head,
+.probe-form {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.probe-form {
+  align-items: end;
+  margin-top: 18px;
+}
+
+.probe-form .form-group {
+  flex: 1;
+  margin: 0;
+}
+
+.probe-form .page-count {
+  max-width: 120px;
+}
+
+.probe-result {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 18px;
+  padding: 12px;
+  color: var(--success);
+  background: rgba(74, 124, 89, 0.08);
+  border: 1px solid var(--success);
+}
+
+.probe-result.failed {
+  color: var(--danger);
+  background: rgba(168, 75, 47, 0.08);
+  border-color: var(--danger);
+}
+
+.sample-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.sample-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg);
+}
+
+.sample-item span {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -304,6 +304,11 @@ class SchedulerToggle(BaseModel):
     enabled: bool
 
 
+class BrowserProbeRequest(BaseModel):
+    url: str
+    max_pages: int = 3
+
+
 @router.get("/scheduler/status")
 async def scheduler_status(admin: dict = Depends(require_admin)):
     """定时调度器状态（运行中 / 是否启用 / 轮询间隔）。"""
@@ -337,6 +342,65 @@ async def scheduler_run_now(
     data = scheduler.status()
     data["tick_running"] = True
     return {"code": 200, "message": "调度轮询已在后台启动，请稍后刷新任务记录", "data": data}
+
+
+@router.post("/sources/probe-browser")
+async def probe_browser_source(
+    body: BrowserProbeRequest,
+    admin: dict = Depends(require_admin),
+):
+    """测试公开站点是否适合 Browser Harness 采集，不写入数据库。"""
+    from ...collectors.scraper import (
+        _discover_pagination_urls,
+        _fetch_page_with_browser,
+        _looks_blocked,
+        parse_policy_articles,
+    )
+
+    max_pages = max(1, min(int(body.max_pages or 3), 10))
+    first = await _fetch_page_with_browser(str(body.url), wait_ms=500)
+    if first.get("error"):
+        return {"code": 200, "message": "测试完成", "data": {"ok": False, "error": first.get("error")}}
+    html = first.get("html") or ""
+    if _looks_blocked(html):
+        return {
+            "code": 200,
+            "message": "测试完成",
+            "data": {"ok": False, "blocked": True, "error": "页面疑似为空壳、登录页或验证码页"},
+        }
+    page_urls = _discover_pagination_urls(html, str(body.url), max_pages)
+    articles = await parse_policy_articles(html, "probe", str(body.url))
+    sampled_pages = 1
+    for page_url in page_urls[1:]:
+        page = await _fetch_page_with_browser(page_url, wait_ms=300)
+        if page.get("error") or _looks_blocked(page.get("html") or ""):
+            continue
+        sampled_pages += 1
+        articles.extend(await parse_policy_articles(page.get("html") or "", "probe", page_url))
+    seen = set()
+    samples = []
+    for item in articles:
+        key = item.get("url") or item.get("title")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        samples.append({"title": item.get("title"), "url": item.get("url")})
+        if len(samples) >= 8:
+            break
+    return {
+        "code": 200,
+        "message": "测试完成",
+        "data": {
+            "ok": bool(samples),
+            "status": first.get("status"),
+            "title": first.get("title"),
+            "pages_detected": len(page_urls),
+            "pages_sampled": sampled_pages,
+            "articles_found": len({item.get("url") or item.get("title") for item in articles}),
+            "samples": samples,
+            "error": "" if samples else "页面可渲染，但未解析到有效文章链接",
+        },
+    }
 
 
 # ========== 数据清洗模块 ==========

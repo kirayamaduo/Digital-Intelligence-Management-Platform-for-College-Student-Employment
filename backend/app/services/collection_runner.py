@@ -10,13 +10,15 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.models import CollectionTask, DataSource, OddsCollectedRecord
+from sqlalchemy import delete, func
+
+from ..models.models import CollectionTask, DataSource, OddsCollectedRecord, DwdJobPost, DwsLocationStats, DwsSourceDailyStats
 
 # 质量告警阈值
 ALERT_MIN_SAMPLE = 5       # 样本过小不告警，避免噪声
@@ -28,6 +30,10 @@ _JOB_TYPES = ("mock_job", "job", "real_job")
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _local_stat_date():
+    return (_now() + timedelta(hours=8)).date()
 
 
 async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
@@ -94,6 +100,37 @@ async def _maybe_alert(db: AsyncSession, source_name: str, scrape: dict, clean: 
     return reason
 
 
+async def _refresh_dws(db: AsyncSession, source_id: int, source_name: str, status: str, inserted: int) -> None:
+    """Update lightweight DWS aggregates after each collection run."""
+    stat_date = _local_stat_date()
+    row = (
+        await db.execute(
+            select(DwsSourceDailyStats).where(
+                DwsSourceDailyStats.stat_date == stat_date,
+                DwsSourceDailyStats.source_id == source_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = DwsSourceDailyStats(stat_date=stat_date, source_id=source_id, source_name=source_name)
+        db.add(row)
+    row.source_name = source_name
+    row.success_count = (row.success_count or 0) + (1 if status == "success" else 0)
+    row.fail_count = (row.fail_count or 0) + (1 if status != "success" else 0)
+    row.new_records = (row.new_records or 0) + int(inserted or 0)
+
+    city_rows = (
+        await db.execute(
+            select(DwdJobPost.city, func.count(DwdJobPost.id))
+            .where(DwdJobPost.city != "")
+            .group_by(DwdJobPost.city)
+        )
+    ).all()
+    await db.execute(delete(DwsLocationStats).where(DwsLocationStats.stat_date == stat_date))
+    for city, count in city_rows:
+        db.add(DwsLocationStats(stat_date=stat_date, city=city or "未知", job_count=int(count or 0)))
+
+
 async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger: str = "manual") -> dict:
     """执行一次数据源采集，落任务记录、自动清洗、质量告警；返回结果摘要。"""
     from ..collectors.scraper import run_scraper
@@ -128,6 +165,7 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
         task.error_message = (scrape.get("error") or "")[:500]
         task.finished_at = _now()
         source.last_run_at = _now()
+        await _refresh_dws(db, source_id, source_name, status, records_inserted)
         await db.commit()
 
         alert = await _maybe_alert(db, source_name, scrape, clean_stats)
