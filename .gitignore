@@ -25,6 +25,9 @@ dist-ssr/
 *.sqlite
 *.sqlite3
 
+# ---- Test / tooling artifacts ----
+.playwright-cli/
+
 # ---- Logs ----
 *.log
 logs/

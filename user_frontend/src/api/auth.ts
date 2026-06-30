@@ -4,8 +4,11 @@ export const authApi = {
   login(username: string, password: string) {
     return api.post('/api/v1/auth/login', { username, password })
   },
-  register(data: { username: string; email: string; password: string; nickname?: string }) {
+  register(data: { username: string; email: string; password: string; nickname?: string; code: string }) {
     return api.post('/api/v1/auth/register', data)
+  },
+  sendEmailCode(email: string) {
+    return api.post('/api/v1/auth/send-email-code', { email })
   },
   getProfile() {
     return api.get('/api/v1/auth/me')

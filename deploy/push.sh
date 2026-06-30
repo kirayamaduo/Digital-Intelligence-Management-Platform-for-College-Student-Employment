@@ -25,7 +25,7 @@ echo "==> 同步代码到 ${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}"
 $PREFIX rsync -az --delete \
   --exclude 'venv' --exclude '.venv' --exclude 'node_modules' --exclude 'logs' \
   --exclude '*.db' --exclude '.git' --exclude 'dist' --exclude '.DS_Store' \
-  --exclude '.env' \
+  --exclude '.env' --exclude '.playwright-cli' \
   -e "$RSYNC_RSH" \
   ./ "${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}/"
 

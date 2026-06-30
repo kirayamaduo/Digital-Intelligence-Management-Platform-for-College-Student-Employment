@@ -1,5 +1,17 @@
 <template>
   <div class="login-page">
+    <div class="login-bg" aria-hidden="true">
+      <NeuralCanvas
+        variant="sphere"
+        theme="light"
+        interactive
+        auto-rotate
+        :show-labels="false"
+        :density="1.15"
+        :radius-scale="0.62"
+      />
+    </div>
+
     <div class="login-container">
       <div class="login-brand">
         <span class="brand-tag">管理后台</span>
@@ -40,6 +52,8 @@
         </div>
       </form>
     </div>
+
+    <span class="login-hint">拖拽旋转 · 滚轮缩放</span>
   </div>
 </template>
 
@@ -47,6 +61,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
+import NeuralCanvas from '../../components/NeuralCanvas.vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -77,17 +92,28 @@ async function handleLogin() {
 
 <style scoped>
 .login-page {
+  position: relative;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--bg-primary);
   padding: 24px;
+  overflow: hidden;
+}
+
+.login-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
 }
 
 .login-container {
+  position: relative;
+  z-index: 1;
   width: 400px;
   max-width: 100%;
+  pointer-events: none;
 }
 
 .login-brand {
@@ -121,8 +147,10 @@ async function handleLogin() {
 }
 
 .login-form {
+  pointer-events: auto;
   border: 1px solid var(--border-color);
   padding: 40px;
+  background: var(--bg-primary);
 }
 
 .login-btn {
@@ -160,5 +188,20 @@ async function handleLogin() {
   margin-left: 4px;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.login-hint {
+  position: absolute;
+  right: 20px;
+  bottom: 16px;
+  z-index: 1;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+@media (max-width: 480px) {
+  .login-hint { display: none; }
 }
 </style>

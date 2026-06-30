@@ -13,9 +13,14 @@ class LoginRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
-    email: str = Field(..., max_length=100)
+    email: EmailStr = Field(..., max_length=100)
     password: str = Field(..., min_length=6)
     nickname: Optional[str] = None
+    code: str = Field(..., min_length=4, max_length=8, description="邮箱验证码")
+
+
+class SendEmailCodeRequest(BaseModel):
+    email: EmailStr
 
 
 class TokenResponse(BaseModel):
