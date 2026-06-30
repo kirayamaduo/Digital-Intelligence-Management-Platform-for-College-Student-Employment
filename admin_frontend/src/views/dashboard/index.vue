@@ -337,18 +337,6 @@ function drawSphere() {
   const cosX = Math.cos(angleX)
   const sinX = Math.sin(angleX)
 
-  const gradient = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.05, cx, cy, radius * 1.08)
-  gradient.addColorStop(0, 'rgba(255,255,255,0.86)')
-  gradient.addColorStop(0.62, 'rgba(123,141,110,0.08)')
-  gradient.addColorStop(1, 'rgba(44,43,41,0.05)')
-  ctx.fillStyle = gradient
-  ctx.beginPath()
-  ctx.arc(cx, cy, radius * 1.02, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.strokeStyle = 'rgba(90,89,86,0.22)'
-  ctx.lineWidth = 1
-  ctx.stroke()
-
   const projected = sphereNodes.value.map((node) => {
     const r = radius * node.radiusJitter
     const sx = Math.sin(node.phi) * Math.cos(node.theta)
@@ -379,9 +367,9 @@ function drawSphere() {
       const sameKind = a.node.kind === b.node.kind
       const maxDist = sameKind ? radius * 0.26 : radius * 0.18
       if (dist > maxDist) continue
-      ctx.globalAlpha = Math.max(0.04, (1 - dist / maxDist) * (sameKind ? 0.22 : 0.08))
-      ctx.strokeStyle = sameKind ? colorForKind(a.node.kind) : 'rgba(90,123,154,0.5)'
-      ctx.lineWidth = sameKind ? 0.9 : 0.6
+      ctx.globalAlpha = Math.max(0.12, (1 - dist / maxDist) * (sameKind ? 0.38 : 0.2))
+      ctx.strokeStyle = sameKind ? colorForKind(a.node.kind) : 'rgba(62,91,122,0.78)'
+      ctx.lineWidth = sameKind ? 1.15 : 0.85
       ctx.beginPath()
       ctx.moveTo(a.screenX, a.screenY)
       ctx.lineTo(b.screenX, b.screenY)
@@ -753,8 +741,7 @@ onUnmounted(() => {
   touch-action: none;
   user-select: none;
   background:
-    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.88), rgba(245, 245, 240, 0.62) 54%, rgba(239, 238, 233, 0.42)),
-    linear-gradient(180deg, rgba(255,255,255,0.55), rgba(250,249,246,0.2));
+    linear-gradient(180deg, rgba(255,255,255,0.78), rgba(250,249,246,0.3));
 }
 
 .vector-sphere-wrap.dragging {
@@ -822,6 +809,7 @@ onUnmounted(() => {
   grid-template-columns: minmax(0, 1fr) 420px;
   gap: 20px;
   align-items: stretch;
+  margin-top: 20px;
 }
 
 .broadcast-form {
