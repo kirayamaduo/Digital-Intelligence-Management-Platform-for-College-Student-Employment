@@ -17,7 +17,6 @@ from ...models.models import (
     DataSource,
     CollectionTask,
     DwsSourceDailyStats,
-    DwsLocationStats,
     OddsCollectedRecord,
     LoginLog,
 )
@@ -67,6 +66,59 @@ async def _collection_task_daily_stats(
             item["fail"] += 1
         item["new_records"] += int(task.records_inserted or 0)
     return by_date
+
+
+def _clean_dim(value: str | None, fallback: str = "未知") -> str:
+    text = (value or "").strip()
+    if not text or "?" in text or "�" in text:
+        return fallback
+    return text
+
+
+def _normalize_city(value: str | None) -> str:
+    text = _clean_dim(value, "未知")
+    for suffix in ("市", "省"):
+        if text.endswith(suffix) and len(text) > 2:
+            text = text[:-1]
+    if text in {"未填写", "不限", "未知"}:
+        return "未知"
+    return text
+
+
+def _normalize_category(value: str | None) -> str:
+    text = _clean_dim(value, "其他")
+    mapping = {
+        "前端开发": "前端",
+        "后端开发": "后端",
+        "人工智能": "算法",
+        "数据分析": "数据",
+    }
+    return mapping.get(text, text or "其他")
+
+
+def _normalize_education(value: str | None) -> str:
+    text = _clean_dim(value, "不限")
+    if text in {"不要求", "学历不限", "不限", "无要求"}:
+        return "不限"
+    if "本科" in text:
+        return "本科"
+    if "大专" in text or "专科" in text:
+        return "大专"
+    if "硕士" in text or "研究生" in text:
+        return "硕士"
+    if "博士" in text:
+        return "博士"
+    return text
+
+
+def _aggregate_dimension(rows, normalizer, fallback: str, limit: int | None = None) -> list[dict]:
+    bucket: dict[str, int] = {}
+    for value, count in rows:
+        name = normalizer(value) if normalizer else _clean_dim(value, fallback)
+        bucket[name] = bucket.get(name, 0) + int(count or 0)
+    items = [{"name": name, "value": value} for name, value in bucket.items()]
+    items.sort(key=lambda item: item["value"], reverse=True)
+    return items[:limit] if limit else items
 
 
 @router.get("/stats", response_model=ApiResponse)
@@ -169,26 +221,24 @@ async def get_warehouse_overview(
 
     city_rows = (await db.execute(
         select(DwdJobPost.city, func.count(DwdJobPost.id))
-        .where(DwdJobPost.city != "")
         .group_by(DwdJobPost.city)
         .order_by(func.count(DwdJobPost.id).desc())
-        .limit(10)
     )).all()
-    city_dist = [{"name": c or "未知", "value": n} for c, n in city_rows]
+    city_dist = _aggregate_dimension(city_rows, _normalize_city, "未知", 10)
 
     cat_rows = (await db.execute(
         select(DwdJobPost.category, func.count(DwdJobPost.id))
         .group_by(DwdJobPost.category)
         .order_by(func.count(DwdJobPost.id).desc())
     )).all()
-    category_dist = [{"name": c or "未分类", "value": n} for c, n in cat_rows]
+    category_dist = _aggregate_dimension(cat_rows, _normalize_category, "其他")
 
     edu_rows = (await db.execute(
         select(DwdJobPost.education, func.count(DwdJobPost.id))
         .group_by(DwdJobPost.education)
         .order_by(func.count(DwdJobPost.id).desc())
     )).all()
-    education_dist = [{"name": e or "不限", "value": n} for e, n in edu_rows]
+    education_dist = _aggregate_dimension(edu_rows, _normalize_education, "不限")
 
     # 薪资分桶（按 salary_min，单位 K）
     buckets = [(0, 5, "5K以下"), (5, 10, "5-10K"), (10, 15, "10-15K"), (15, 20, "15-20K"), (20, 9999, "20K以上")]
@@ -232,13 +282,7 @@ async def get_warehouse_overview(
         for i in range(14)
     ]
 
-    loc_rows = (await db.execute(
-        select(DwsLocationStats.city, func.sum(DwsLocationStats.job_count))
-        .group_by(DwsLocationStats.city)
-        .order_by(func.sum(DwsLocationStats.job_count).desc())
-        .limit(10)
-    )).all()
-    location_dist = [{"name": c or "未知", "value": int(n or 0)} for c, n in loc_rows]
+    location_dist = city_dist
 
     return ApiResponse(data={
         "ods": {
@@ -267,19 +311,13 @@ async def get_location_stats(
     admin: dict = Depends(require_admin),
 ):
     """获取地域分布统计"""
-    result = await db.execute(
-        select(DwsLocationStats)
-        .order_by(DwsLocationStats.job_count.desc())
-    )
-    rows = result.scalars().all()
-
+    rows = (await db.execute(
+        select(DwdJobPost.city, func.count(DwdJobPost.id))
+        .group_by(DwdJobPost.city)
+        .order_by(func.count(DwdJobPost.id).desc())
+    )).all()
     stats = [
-        LocationStat(
-            city=row.city,
-            count=row.job_count or 0,
-            longitude=row.longitude,
-            latitude=row.latitude,
-        )
-        for row in rows
+        LocationStat(city=item["name"], count=item["value"], longitude=None, latitude=None)
+        for item in _aggregate_dimension(rows, _normalize_city, "未知", 20)
     ]
     return ApiResponse(data=[s.model_dump() for s in stats])

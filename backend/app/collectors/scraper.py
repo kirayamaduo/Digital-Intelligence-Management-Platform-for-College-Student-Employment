@@ -522,7 +522,17 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
         jobs = _regex_fallback_jobs(text, source.name, source.url)
         via = "regex"
     if not jobs:
-        return {"found": 0, "inserted": 0, "error": "页面已抓取，但未识别出招聘岗位（可能不是招聘页）", "type": "job"}
+        articles = await parse_policy_articles(html, source.name, source.url)
+        if articles:
+            result = await _add_article_records(source, db, articles)
+            result["fallback_from"] = "job"
+            return result
+        return {
+            "found": 0,
+            "inserted": 0,
+            "error": "页面已抓取，但未识别出岗位或资讯正文，需要制定新的采集/清洗策略",
+            "type": "unknown",
+        }
 
     try:
         for j in jobs:

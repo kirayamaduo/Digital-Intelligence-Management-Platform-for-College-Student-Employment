@@ -115,13 +115,14 @@ async def _route_uncleaned_records(
             )
 
     if scrape.get("error") and not scrape.get("inserted"):
+        data_type = "crawl" if scrape.get("blocked") else (scrape.get("type") or "unknown")
         await create_cleaning_task(
             db,
             source_id=source_id,
             task_id=task_id,
-            data_type="crawl",
-            title=f"{source_name} 采集失败处理",
-            reason=(scrape.get("error") or "采集失败，需要调整采集策略。")[:500],
+            data_type=data_type,
+            title=f"{source_name} 数据策略待制定",
+            reason=(scrape.get("error") or "未匹配现有自动入库链路，需要调整采集或清洗策略。")[:500],
             samples=[],
             priority="high",
             recommended_workflow="agent_generate_collection_workflow",

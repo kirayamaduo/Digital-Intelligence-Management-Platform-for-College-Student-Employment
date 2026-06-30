@@ -12,7 +12,7 @@
     </div>
 
     <div class="status-rail">
-      <div><span>待处理</span><strong>{{ stats.pending_raw || 0 }}</strong><small>共 {{ stats.total_raw || 0 }} 条原始数据</small></div>
+      <div><span>待岗位清洗</span><strong>{{ stats.pending_raw || 0 }}</strong><small>共 {{ stats.total_raw || 0 }} 条原始数据</small></div>
       <div><span>已入库</span><strong>{{ stats.total_cleaned || 0 }}</strong><small>岗位库 / 知识库可消费</small></div>
       <div><span>规则</span><strong>{{ enabledRules }}/{{ rules.length }}</strong><small>参与本页清洗策略</small></div>
       <div><span>运行</span><strong>{{ runRecords.length }}</strong><small>{{ lastRun ? statusText(lastRun.status) : '暂无记录' }}</small></div>
@@ -40,7 +40,7 @@
               <small>{{ taskTypeText(item.data_type) }} · {{ item.reason }}</small>
             </div>
             <div class="task-actions">
-              <button class="btn btn-text btn-xs" @click="useCleaningTask(item)">制定策略</button>
+              <button class="btn btn-text btn-xs" @click="useCleaningTask(item)">Agent 制定</button>
               <button class="btn btn-text btn-xs" @click="closeCleaningTask(item, 'ignored')">忽略</button>
             </div>
           </article>
@@ -239,7 +239,7 @@
 
     <div v-if="pipelineResult" class="dialog-overlay" @click.self="pipelineResult = null">
       <div class="card dialog-card">
-        <div class="card-header"><span class="card-title">岗位清洗完成</span><button class="btn btn-text" @click="pipelineResult = null">关闭</button></div>
+        <div class="card-header"><span class="card-title">清洗完成</span><button class="btn btn-text" @click="pipelineResult = null">关闭</button></div>
         <div class="metric-line"><span>处理 {{ pipelineResult.total }}</span><span>入库 {{ pipelineResult.cleaned }}</span><span>去重 {{ pipelineResult.duplicates_skipped }}</span><span>错误 {{ pipelineResult.errors }}</span></div>
       </div>
     </div>
@@ -272,6 +272,7 @@ const showAddRule = ref(false)
 const showRules = ref(false)
 const editingRule = ref<any>(null)
 const pipelineResult = ref<any>(null)
+const activeCleaningTask = ref<any>(null)
 
 const planForm = ref({
   objective: '',
@@ -336,7 +337,7 @@ async function fetchWorkflowRuns() {
   try {
     const res: any = await api.get('/api/v1/datacollection/cleaning/workflow/runs?limit=10')
     runRecords.value = res.data || []
-    if (!lastRun.value && runRecords.value.length) lastRun.value = runRecords.value[0]
+    if (runRecords.value.length) lastRun.value = runRecords.value[0]
   } catch {}
 }
 function refreshAll() { fetchStats(); fetchRules(); fetchCleaningTasks(); fetchCleanedJobs(); fetchWorkflowRuns(); fetchAutomationStatus() }
@@ -387,11 +388,16 @@ async function runSavedWorkflow() {
     if (!workflow?.code) return
     const res: any = await api.post(`/api/v1/datacollection/cleaning/workflow/${workflow.code}/run`, { query: planForm.value.objective })
     lastRun.value = res.data; selectedRun.value = res.data; planMessage.value = res.message || '清洗工作流已运行。'
+    if (activeCleaningTask.value?.id && res.data?.status === 'success') {
+      await closeCleaningTask(activeCleaningTask.value, 'resolved')
+      activeCleaningTask.value = null
+    }
     await Promise.all([fetchStats(), fetchCleaningTasks(), fetchCleanedJobs(), fetchWorkflowRuns()])
   } catch { planMessage.value = '运行工作流失败' } finally { runningWorkflow.value = false }
 }
 async function runPipeline() { try { const res: any = await api.post('/api/v1/datacollection/cleaning/run', {}); pipelineResult.value = res.data; refreshAll() } catch {} }
-function useCleaningTask(item: any) {
+async function useCleaningTask(item: any) {
+  activeCleaningTask.value = item
   activeScenario.value = item.data_type === 'job' ? 'jobs' : item.data_type === 'article' ? 'rag' : 'web'
   if (item.data_type === 'job') resultTarget.value = 'job_dwd'
   else if (item.data_type === 'unknown' || item.data_type === 'crawl') resultTarget.value = 'export'
@@ -404,7 +410,10 @@ function useCleaningTask(item: any) {
     output_path: resultTarget.value === 'job_dwd' ? 'database:dwd_job_posts' : resultTarget.value === 'rag' ? 'data/cleaned/for_rag.jsonl' : 'data/cleaned/export.jsonl',
     constraints: '先基于任务样本生成清洗策略；保留来源、过滤原因和质量门禁结果；确认后沉淀为可复用工作流。',
   }
-  planMessage.value = `已带入任务 #${item.id}，可以生成新的清洗工作流草稿。`
+  planMessage.value = `任务 #${item.id} 已交给清洗 Agent，正在生成策略草稿。`
+  try { await api.put(`/api/v1/datacollection/cleaning/tasks/${item.id}`, { status: 'planning' }) } catch {}
+  await generatePlan()
+  await fetchCleaningTasks()
 }
 async function closeCleaningTask(item: any, status = 'ignored') {
   try {
