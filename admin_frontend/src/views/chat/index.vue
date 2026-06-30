@@ -56,7 +56,8 @@
             <button v-if="!isRoomJoined(currentRoom.id)" class="btn btn-sm btn-primary" @click="joinRoom(currentRoom)">加入群聊</button>
           </div>
           <div v-if="roomMembers.length" class="member-row">
-            <span v-for="m in roomMembers" :key="m.id" class="tag member-tag">{{ m.nickname || m.username }}</span>
+            <span v-for="m in visibleRoomMembers" :key="m.id" class="tag member-tag">{{ m.nickname || m.username }}</span>
+            <span v-if="hiddenMemberCount > 0" class="member-more">等 {{ hiddenMemberCount }} 位成员</span>
           </div>
         </header>
 
@@ -196,6 +197,8 @@ const myJoinedRoomIds = computed(() => new Set(rooms.value.filter(r => r.is_memb
 const mentionAgents = computed(() => agents.value.filter(a => a.status !== 'disabled'))
 const mentionSignature = computed(() => mentionAgents.value.map(a => `${a.id}:${a.name}:${a.role_type}:${(a.skills || []).join(',')}`).sort().join('|'))
 const showMentionHint = computed(() => mentionAgents.value.length > 0 && mentionHintClosedFor.value !== mentionSignature.value)
+const visibleRoomMembers = computed(() => roomMembers.value.slice(0, 8))
+const hiddenMemberCount = computed(() => Math.max(0, roomMembers.value.length - visibleRoomMembers.value.length))
 
 function isWorkflowAgent(agent: any) {
   return agent.role_type === 'workflow_runner' || (agent.skills || []).some((skill: string) => skill.startsWith('run_workflow:'))
@@ -674,10 +677,18 @@ onUnmounted(() => {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
+  max-height: 26px;
+  overflow: hidden;
 }
 .member-tag {
   font-size: 11px;
   padding: 1px 8px;
+}
+.member-more {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 22px;
+  white-space: nowrap;
 }
 .message-list {
   flex: 1;
@@ -686,7 +697,9 @@ onUnmounted(() => {
   padding: 16px 24px;
 }
 .mention-hint {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: grid;
   grid-template-columns: minmax(160px, 260px) 1fr auto;
   align-items: center;
@@ -695,6 +708,7 @@ onUnmounted(() => {
   padding: 10px 12px;
   border: 1px solid var(--border-light);
   background: var(--bg-secondary);
+  box-shadow: 0 1px 0 var(--border-light);
 }
 .mention-copy {
   display: flex;
