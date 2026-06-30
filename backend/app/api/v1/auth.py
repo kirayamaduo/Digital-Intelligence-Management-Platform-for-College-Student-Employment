@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import (
@@ -14,7 +14,7 @@ from ...core.security import (
     verify_password,
 )
 from ...db.database import get_db
-from ...models.models import LoginLog, User, UserRole, UserStatus
+from ...models.models import LoginLog, SystemSetting, User, UserEvent, UserRole, UserStatus
 from ...schemas.schemas import (
     ApiResponse,
     LoginRequest,
@@ -25,6 +25,34 @@ from ...schemas.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["认证"])
+
+
+def _persona_key(user_id: int) -> str:
+    return f"persona_matrix:user:{user_id}"
+
+
+def _top_persona_tags(value: dict, user: User) -> list[dict]:
+    final_persona = value.get("final_persona") if isinstance(value.get("final_persona"), dict) else {}
+    tags = value.get("tags") if isinstance(value.get("tags"), dict) else {}
+    tag_items = [
+        {"key": key, **tag}
+        for key, tag in tags.items()
+        if isinstance(tag, dict)
+    ]
+    if not tag_items:
+        for key, fallback in {
+            "major": user.major,
+            "target_position": user.target_position,
+            "target_city": user.target_city,
+            "current_stage": user.current_stage,
+        }.items():
+            if fallback:
+                tag_items.append({"key": f"profile.{key}", "value": fallback, "score": 50, "source": "profile"})
+        for skill in (user.skills or [])[:8] if isinstance(user.skills, list) else []:
+            tag_items.append({"key": f"profile.skill.{skill}", "value": str(skill), "score": 50, "source": "profile"})
+    tag_items = sorted(tag_items, key=lambda item: float(item.get("score") or 0), reverse=True)
+    meta = final_persona.get("meta") if isinstance(final_persona.get("meta"), dict) else {}
+    return tag_items[:12], meta
 
 
 @router.post("/login", response_model=ApiResponse)
@@ -152,6 +180,57 @@ async def get_me(
             created_at=user.created_at,
         ).model_dump(),
     )
+
+
+@router.get("/me/persona", response_model=ApiResponse)
+async def get_my_persona(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """当前用户查看自己的画像演化摘要。"""
+    user_id = int(current_user["sub"])
+    user = await db.get(User, user_id)
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    setting = await db.get(SystemSetting, _persona_key(user_id))
+    value = setting.value if setting and isinstance(setting.value, dict) else {}
+    tags, meta = _top_persona_tags(value, user)
+    events = (
+        await db.execute(
+            select(UserEvent)
+            .where(UserEvent.user_id == user_id)
+            .order_by(UserEvent.created_at.desc(), UserEvent.id.desc())
+            .limit(12)
+        )
+    ).scalars().all()
+    total = await db.scalar(select(func.count(UserEvent.id)).where(UserEvent.user_id == user_id)) or 0
+    pending = await db.scalar(
+        select(func.count(UserEvent.id)).where(
+            UserEvent.user_id == user_id,
+            UserEvent.processed == False,  # noqa: E712
+        )
+    ) or 0
+    final_persona = value.get("final_persona") if isinstance(value.get("final_persona"), dict) else {}
+    return ApiResponse(data={
+        "has_generated": bool(value.get("final_persona")),
+        "updated_at": value.get("updated_at") or final_persona.get("generated_at"),
+        "tag_count": meta.get("tag_count") or len(tags),
+        "average_confidence": meta.get("average_confidence") or (50 if tags else 0),
+        "top_tags": tags,
+        "event_counts": {"total": total, "pending": pending, "processed": max(total - pending, 0)},
+        "events": [
+            {
+                "id": event.id,
+                "event_type": event.event_type,
+                "source": event.source,
+                "content": (event.content or "")[:180],
+                "processed": event.processed,
+                "created_at": event.created_at,
+            }
+            for event in events
+        ],
+    })
 
 
 from pydantic import BaseModel

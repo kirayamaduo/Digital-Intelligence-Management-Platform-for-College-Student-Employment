@@ -10,6 +10,9 @@ export const authApi = {
   getProfile() {
     return api.get('/api/v1/auth/me')
   },
+  getPersona() {
+    return api.get('/api/v1/auth/me/persona')
+  },
   updateProfile(data: Record<string, any>) {
     return api.put('/api/v1/auth/me', data)
   },

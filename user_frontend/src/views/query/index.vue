@@ -57,6 +57,20 @@
       <div class="sql-block">{{ result.generated_sql }}</div>
       <div class="ai-markdown" style="color:var(--text-primary);margin-bottom:12px;" v-html="renderAi(result.explanation || '')"></div>
 
+      <div v-if="result.rag_hits?.length" class="rag-panel">
+        <div class="rag-head">
+          <span>知识库参考</span>
+          <span class="tag" :class="result.rag_fallback_used ? 'tag-info' : 'tag-success'">
+            {{ result.rag_fallback_used ? '已补充 RAG' : '辅助命中' }}
+          </span>
+        </div>
+        <div v-for="hit in result.rag_hits.slice(0, 5)" :key="`${hit.source_type}-${hit.source_id}-${hit.chunk_index}`" class="rag-hit">
+          <strong>{{ hit.title || '知识片段' }}</strong>
+          <p>{{ hit.content || hit.preview || '' }}</p>
+          <small>{{ hit.source_type || 'knowledge' }} · {{ Math.round((hit.score || 0) * 100) }}%</small>
+        </div>
+      </div>
+
       <div class="feed-tabs" style="margin-top:8px;">
         <button class="feed-tab" :class="{ active: view === 'chart' }" @click="setView('chart')" v-if="canChart">图表</button>
         <button class="feed-tab" :class="{ active: view === 'table' }" @click="setView('table')">表格</button>
@@ -229,4 +243,10 @@ onUnmounted(() => chart?.dispose())
 <style scoped>
 .log-row { cursor: pointer; transition: background 0.15s; }
 .log-row:hover { background: var(--bg-secondary, #f7f7f5); }
+.rag-panel { border: 1px solid var(--border-color, #e5e1d8); background: var(--bg-secondary, #f7f7f5); padding: 14px; margin: 12px 0 16px; }
+.rag-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; font-weight:600; }
+.rag-hit { padding:10px 0; border-top:1px solid var(--border-light, #eee9df); }
+.rag-hit:first-of-type { border-top:0; padding-top:0; }
+.rag-hit p { margin:6px 0; color:var(--text-secondary); line-height:1.7; }
+.rag-hit small { color:var(--text-tertiary); }
 </style>

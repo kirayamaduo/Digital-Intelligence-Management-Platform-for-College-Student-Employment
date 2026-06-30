@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import get_current_user
 from ...db.database import get_db
-from ...models.models import InterviewSession, DwdJobPost
+from ...models.models import InterviewSession, DwdJobPost, User
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
 from ...services.knowledge_index_service import search_knowledge
@@ -70,6 +70,22 @@ async def _job_context(db: AsyncSession, job_id: int | None) -> str:
         f"学历要求 {job.education or '不限'}，经验要求 {job.experience or '不限'}。"
         f"岗位要求摘要：{(job.description or '')[:300]}"
     )
+
+
+async def _user_profile_context(db: AsyncSession, user_id: int) -> str:
+    user = await db.get(User, user_id)
+    if not user:
+        return ""
+    skills = "、".join(str(s) for s in (user.skills or [])[:8]) if isinstance(user.skills, list) else ""
+    parts = [
+        f"专业：{user.major}" if user.major else "",
+        f"目标城市：{user.target_city}" if user.target_city else "",
+        f"目标岗位：{user.target_position}" if user.target_position else "",
+        f"当前阶段：{user.current_stage}" if user.current_stage else "",
+        f"技能：{skills}" if skills else "",
+    ]
+    text = "；".join(p for p in parts if p)
+    return f"候选人画像：{text}。" if text else ""
 
 
 def _history_text(transcript: list[dict], limit: int = 8) -> str:
@@ -157,13 +173,16 @@ async def start_interview(
     uid = int(current_user["sub"])
     position = body.target_position.strip()
     job_ctx = await _job_context(db, body.job_id)
+    profile_ctx = await _user_profile_context(db, uid)
     if not position and body.job_id:
         job = await db.get(DwdJobPost, body.job_id)
         if job:
             position = job.title
+    if profile_ctx:
+        job_ctx = f"{profile_ctx}\n{job_ctx}".strip()
     rag_hits = await search_knowledge(
         db,
-        " ".join([position or "", job_ctx or "", "面试 常见问题 岗位要求"]).strip(),
+        " ".join([position or "", profile_ctx or "", job_ctx or "", "面试 常见问题 岗位要求"]).strip(),
         top_k=4,
         source_types=["job", "article", "ods", "user_event"],
     )
@@ -206,7 +225,7 @@ async def start_interview(
         code="interview_coaching_workflow_v1",
         user_id=uid,
         trigger_mode="user_action",
-        input_payload={"session_id": s.id, "target_position": s.target_position, "job_id": body.job_id},
+        input_payload={"session_id": s.id, "target_position": s.target_position, "job_id": body.job_id, "profile_context": profile_ctx},
         output_payload={"first_question": first_q, "rag_hits": rag_hits[:4]},
         admin_summary={"business_module": "interview", "rag_hit_count": len(rag_hits), "stage": "start"},
         commit=False,

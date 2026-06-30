@@ -69,6 +69,29 @@
           <span style="font-family:var(--font-serif);">{{ completeness }}%</span>
         </div>
       </div>
+
+      <div class="card persona-card">
+        <div class="card-header">
+          <span class="card-title">画像演化</span>
+          <span class="tag tag-info">{{ persona.event_counts?.processed || 0 }}/{{ persona.event_counts?.total || 0 }} 已吸收</span>
+        </div>
+        <div v-if="persona.top_tags?.length" class="tag-cloud">
+          <span v-for="tag in persona.top_tags.slice(0, 8)" :key="tag.key" class="tag">
+            {{ tag.value || tag.name || tag.key }}
+          </span>
+        </div>
+        <div v-else class="muted">还没有形成稳定标签，继续使用问数、面试、简历优化后会自动演化。</div>
+        <div class="timeline" v-if="persona.events?.length">
+          <div v-for="event in persona.events.slice(0, 5)" :key="event.id" class="timeline-row">
+            <span class="dot" :class="{ pending: !event.processed }"></span>
+            <div>
+              <strong>{{ eventName(event.event_type) }}</strong>
+              <p>{{ event.content || event.source || '-' }}</p>
+              <small>{{ formatTime(event.created_at) }} · {{ event.processed ? '已进入画像' : '待分析' }}</small>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 帮助与反馈 -->
@@ -133,6 +156,7 @@ const crawlMsg = ref('')
 const crawlOk = ref(false)
 const crawlLoading = ref(false)
 const crawlRequests = ref<any[]>([])
+const persona = ref<any>({ event_counts: {}, top_tags: [], events: [] })
 
 const completeness = computed(() => {
   const fields = [form.major, form.target_city, form.current_stage, form.target_position, form.nickname, form.skillsText]
@@ -159,6 +183,7 @@ async function save() {
     const res: any = await authApi.updateProfile({ ...rest, skills })
     if (res.code !== 200) throw new Error(res.message)
     await authStore.fetchProfile()
+    fetchPersona()
     saved.value = true
     setTimeout(() => (saved.value = false), 2500)
   } catch (e) {
@@ -166,6 +191,35 @@ async function save() {
   } finally {
     loading.value = false
   }
+}
+
+async function fetchPersona() {
+  try {
+    const res: any = await authApi.getPersona()
+    persona.value = res.data || { event_counts: {}, top_tags: [], events: [] }
+  } catch {
+    persona.value = { event_counts: {}, top_tags: [], events: [] }
+  }
+}
+
+function eventName(type: string) {
+  const map: Record<string, string> = {
+    profile_update: '资料更新',
+    data_query: '智能问数',
+    interview_start: '模拟面试',
+    interview_report: '面试报告',
+    resume_upload: '简历优化',
+    career_plan: '求职规划',
+    chat_message: '聊天交流',
+    agent_talk: '数字员工',
+  }
+  return map[type] || type || '用户行为'
+}
+
+function formatTime(t: string) {
+  if (!t) return ''
+  const d = new Date(t)
+  return Number.isNaN(d.getTime()) ? t : d.toLocaleString('zh-CN', { hour12: false })
 }
 
 function replayOnboarding() {
@@ -225,6 +279,18 @@ async function submitCrawl() {
 onMounted(async () => {
   if (!user.value) await authStore.fetchProfile()
   reset()
+  fetchPersona()
   fetchCrawl()
 })
 </script>
+
+<style scoped>
+.persona-card { margin-top:24px; }
+.tag-cloud { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+.timeline { display:flex; flex-direction:column; gap:12px; margin-top:14px; }
+.timeline-row { display:grid; grid-template-columns:12px 1fr; gap:10px; align-items:start; }
+.timeline-row .dot { width:8px; height:8px; margin-top:7px; background:var(--accent-sage); border-radius:50%; }
+.timeline-row .dot.pending { background:var(--warning); }
+.timeline-row p { margin:3px 0; color:var(--text-secondary); line-height:1.6; }
+.timeline-row small { color:var(--text-tertiary); }
+</style>

@@ -201,13 +201,37 @@ async def _run_llm_query(db: AsyncSession, question: str) -> dict[str, Any]:
 
 async def run_data_query(db: AsyncSession, question: str) -> dict[str, Any]:
     """智能问数入口：优先 LLM Text-to-SQL，失败则规则兜底。"""
+    async def with_rag(data: dict[str, Any]) -> dict[str, Any]:
+        from .knowledge_index_service import search_knowledge
+
+        rows = data.get("rows") or []
+        wants_policy = any(word in question for word in ("政策", "资讯", "补贴", "文件", "公告", "公示", "知识库"))
+        if rows and not wants_policy:
+            data["rag_hits"] = []
+            data["rag_fallback_used"] = False
+            return data
+        hits = await search_knowledge(
+            db,
+            question,
+            top_k=5,
+            source_types=["job", "article", "ods", "user_event"],
+        )
+        data["rag_hits"] = hits
+        data["rag_fallback_used"] = bool(hits) and (not rows or wants_policy)
+        if data["rag_fallback_used"]:
+            reason = "结构化问数没有查到结果" if not rows else "该问题同时适合参考知识库内容"
+            data["explanation"] = (
+                f"{data.get('explanation') or ''}\n\n{reason}，已补充 RAG 知识库命中供参考。"
+            ).strip()
+        return data
+
     if llm_service.is_provider_ready():
         if llm_service._active_provider() == "ollama":
             status = await llm_service.check_ollama_status()
             if not status.get("online"):
-                return await _run_rule_based_query(db, question)
+                return await with_rag(await _run_rule_based_query(db, question))
         try:
-            return await _run_llm_query(db, question)
+            return await with_rag(await _run_llm_query(db, question))
         except (SqlValidationError, Exception):
             pass
-    return await _run_rule_based_query(db, question)
+    return await with_rag(await _run_rule_based_query(db, question))

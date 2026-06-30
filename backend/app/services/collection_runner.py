@@ -10,9 +10,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy import delete, func
@@ -33,6 +34,27 @@ def _now() -> datetime:
 
 def _local_stat_date():
     return (_now() + timedelta(hours=8)).date()
+
+
+def _source_snapshot(source: DataSource) -> SimpleNamespace:
+    """Return a plain object for scraper use.
+
+    Scrapers may commit while running. Keeping an ORM DataSource instance alive
+    across those commits is fragile under AsyncSession because later attribute
+    access can attempt implicit IO and raise greenlet_spawn errors.
+    """
+    return SimpleNamespace(
+        id=source.id,
+        name=source.name,
+        url=source.url,
+        scraper_type=source.scraper_type,
+        frequency=source.frequency,
+        selector_config=dict(source.selector_config or {}),
+        headers=dict(source.headers or {}),
+        status=source.status,
+        last_run_at=source.last_run_at,
+        created_at=source.created_at,
+    )
 
 
 async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
@@ -203,11 +225,12 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     source_id = source.id
     source_name = source.name
     source_scraper_type = source.scraper_type
+    scraper_source = _source_snapshot(source)
     task = CollectionTask(source_id=source_id, status="running", started_at=_now())
     db.add(task)
-    await db.commit()
-    await db.refresh(task)
+    await db.flush()
     task_id = task.id
+    await db.commit()
 
     clean_stats: Optional[dict] = None
     alert: Optional[str] = None
@@ -215,21 +238,32 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     records_found = 0
     records_inserted = 0
     try:
-        scrape = await run_scraper(source, db)
+        scrape = await run_scraper(scraper_source, db)
         records_found = scrape.get("found", 0)
         records_inserted = scrape.get("inserted", 0)
-        task.records_found = records_found
-        task.records_inserted = records_inserted
 
         is_job = scrape.get("type") == "job" or source_scraper_type in _JOB_TYPES
         if is_job:
             clean_stats = await _auto_clean(db, source_id)
 
         status = "failed" if (scrape.get("blocked") or (scrape.get("error") and not scrape.get("inserted"))) else "success"
-        task.status = status
-        task.error_message = (scrape.get("error") or "")[:500]
-        task.finished_at = _now()
-        source.last_run_at = _now()
+        finished_at = _now()
+        await db.execute(
+            update(CollectionTask)
+            .where(CollectionTask.id == task_id)
+            .values(
+                status=status,
+                records_found=records_found,
+                records_inserted=records_inserted,
+                error_message=(scrape.get("error") or "")[:500],
+                finished_at=finished_at,
+            )
+        )
+        await db.execute(
+            update(DataSource)
+            .where(DataSource.id == source_id)
+            .values(last_run_at=finished_at)
+        )
         await _route_uncleaned_records(
             db,
             source_id=source_id,
@@ -245,11 +279,11 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     except Exception as exc:  # noqa: BLE001
         await db.rollback()
         status = "failed"
-        failed_task = await db.get(CollectionTask, task_id)
-        if failed_task is not None:
-            failed_task.status = status
-            failed_task.error_message = str(exc)[:500]
-            failed_task.finished_at = _now()
+        await db.execute(
+            update(CollectionTask)
+            .where(CollectionTask.id == task_id)
+            .values(status=status, error_message=str(exc)[:500], finished_at=_now())
+        )
         await db.commit()
 
     return {

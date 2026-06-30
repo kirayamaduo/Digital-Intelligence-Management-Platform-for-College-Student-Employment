@@ -312,6 +312,46 @@ def _attach_workflow_draft(plan: dict) -> dict:
     return plan
 
 
+async def _ensure_internal_cleaning_workflow(db: AsyncSession) -> WorkflowDefinition:
+    code = "clean_internal_job_pipeline_cleaning_workflow"
+    workflow = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == code))
+    definition = _workflow_definition_from_plan({
+        "recommended_toolkit": "internal_job_pipeline",
+        "title": "结构化岗位数据清洗与标准化流水线",
+        "summary": "从 ODS 原始岗位记录中抽样、标准化城市/学历/薪资/经验，去重后回流 DWD 岗位库和知识库。",
+    })
+    mermaid = _workflow_mermaid({"recommended_toolkit": "internal_job_pipeline"})
+    if workflow:
+        changed = False
+        if workflow.workflow_type != "data_cleaning":
+            workflow.workflow_type = "data_cleaning"
+            changed = True
+        if not workflow.definition:
+            workflow.definition = definition
+            changed = True
+        if not workflow.mermaid:
+            workflow.mermaid = mermaid
+            changed = True
+        if changed:
+            await db.flush()
+        return workflow
+    workflow = WorkflowDefinition(
+        code=code,
+        name="结构化岗位数据清洗与标准化流水线",
+        workflow_type="data_cleaning",
+        source="builtin",
+        version="1.0.0",
+        description="自动清洗 ODS 岗位记录，标准化字段、去重、入库并回流知识库。",
+        trigger_modes=["collect_then_auto_clean", "admin_manual", "batch"],
+        definition=definition,
+        mermaid=mermaid,
+        status="active",
+    )
+    db.add(workflow)
+    await db.flush()
+    return workflow
+
+
 def _data_juicer_yaml(req: CleaningPlanRequest) -> str:
     return f"""project_name: careerplan_cleaning
 dataset_path: {req.input_path}
@@ -668,6 +708,8 @@ async def list_cleaning_workflow_runs(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
+    await _ensure_internal_cleaning_workflow(db)
+    await db.commit()
     rows = (
         await db.execute(
             select(WorkflowRun, WorkflowDefinition)
@@ -685,6 +727,8 @@ async def cleaning_workflow_status(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
+    await _ensure_internal_cleaning_workflow(db)
+    await db.commit()
     pending_raw = await db.scalar(
         select(func.count(OddsCollectedRecord.id))
         .where(OddsCollectedRecord.processed == False, _job_raw_filter())
@@ -770,6 +814,8 @@ async def run_cleaning_workflow(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
+    await _ensure_internal_cleaning_workflow(db)
+    await db.commit()
     workflow = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == code))
     if not workflow or workflow.workflow_type != "data_cleaning":
         raise HTTPException(status_code=404, detail="清洗工作流不存在")
