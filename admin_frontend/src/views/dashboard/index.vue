@@ -77,10 +77,20 @@
 
         <div class="card vector-card">
           <div class="card-header">
-            <span class="card-title">向量数据库点云</span>
+            <span class="card-title">向量数据库星球</span>
             <span class="muted">{{ vectorCloudSummary }}</span>
           </div>
-          <div ref="vectorChartRef" class="chart-lg"></div>
+          <div ref="vectorSphereRef" class="vector-sphere-wrap" @mousemove="handleSphereMove" @mouseleave="hoveredNode = null">
+            <canvas ref="vectorCanvasRef" class="vector-sphere"></canvas>
+            <div class="sphere-core">
+              <strong>{{ vectorCloud.summary?.points ?? 0 }}</strong>
+              <span>Vector Nodes</span>
+            </div>
+            <div v-if="hoveredNode" class="sphere-tooltip" :style="{ left: `${hoveredNode.screenX + 12}px`, top: `${hoveredNode.screenY + 12}px` }">
+              <strong>{{ hoveredNode.label }}</strong>
+              <span>{{ hoveredNode.kind }} · dim {{ hoveredNode.dim || '-' }}</span>
+            </div>
+          </div>
           <div class="legend-row">
             <span v-for="item in vectorLegend" :key="item.kind">
               <i :style="{ background: colorForKind(item.kind) }"></i>{{ item.kind }} {{ item.count }}
@@ -133,10 +143,27 @@ const statsError = ref('')
 
 const trendChartRef = ref<HTMLDivElement>()
 const locationChartRef = ref<HTMLDivElement>()
-const vectorChartRef = ref<HTMLDivElement>()
+const vectorSphereRef = ref<HTMLDivElement>()
+const vectorCanvasRef = ref<HTMLCanvasElement>()
 let trendChart: echarts.ECharts | null = null
 let locationChart: echarts.ECharts | null = null
-let vectorChart: echarts.ECharts | null = null
+let sphereFrame = 0
+let sphereAngle = 0
+
+type SphereNode = {
+  theta: number
+  phi: number
+  radiusJitter: number
+  kind: string
+  label: string
+  dim: number
+  screenX?: number
+  screenY?: number
+  depth?: number
+}
+
+const sphereNodes = ref<SphereNode[]>([])
+const hoveredNode = ref<SphereNode | null>(null)
 
 const knowledge = computed(() => workflowStatus.value.knowledge || {})
 const vectorDb = computed(() => workflowStatus.value.vector_db || {})
@@ -206,6 +233,15 @@ function colorForKind(kind: string) {
   return palette[hash % palette.length]
 }
 
+function hashText(text: string) {
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i)
+    hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24)
+  }
+  return Math.abs(hash >>> 0)
+}
+
 function baseAxis() {
   return {
     axisLine: { lineStyle: { color: chartColors.border } },
@@ -243,34 +279,137 @@ function renderLocation(rows: any[] = []) {
   }, true)
 }
 
-function renderVectorCloud() {
-  if (!vectorChartRef.value) return
-  if (!vectorChart) vectorChart = echarts.init(vectorChartRef.value)
-  const groups: Record<string, any[]> = {}
-  for (const p of vectorCloud.value.points || []) {
-    const kind = p.kind || 'vector'
-    groups[kind] = groups[kind] || []
-    groups[kind].push([p.x, p.y, p.label, p.dim])
+function buildSphereNodes() {
+  const points = vectorCloud.value.points || []
+  const count = Math.max(points.length, 1)
+  const golden = Math.PI * (3 - Math.sqrt(5))
+  sphereNodes.value = points.map((p: any, index: number) => {
+    const seed = hashText(`${p.kind}-${p.label}-${index}`)
+    const y = 1 - (index / Math.max(count - 1, 1)) * 2
+    const radiusAtY = Math.sqrt(Math.max(0, 1 - y * y))
+    return {
+      theta: index * golden + (seed % 97) / 97,
+      phi: Math.acos(y),
+      radiusJitter: 0.92 + (seed % 17) / 100,
+      kind: p.kind || 'vector',
+      label: p.label || `${p.kind || 'vector'} #${index + 1}`,
+      dim: p.dim || 0,
+      screenX: 0,
+      screenY: 0,
+      depth: 0,
+    }
+  })
+}
+
+function drawSphere() {
+  const canvas = vectorCanvasRef.value
+  const wrap = vectorSphereRef.value
+  if (!canvas || !wrap) return
+  const rect = wrap.getBoundingClientRect()
+  const dpr = window.devicePixelRatio || 1
+  const width = Math.max(320, rect.width)
+  const height = Math.max(320, rect.height)
+  if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+    canvas.width = Math.floor(width * dpr)
+    canvas.height = Math.floor(height * dpr)
+    canvas.style.width = `${width}px`
+    canvas.style.height = `${height}px`
   }
-  vectorChart.setOption({
-    tooltip: {
-      formatter: (params: any) => {
-        const v = params.value || []
-        return `${params.seriesName}<br/>${v[2] || ''}<br/>dim ${v[3] || '-'}`
-      },
-    },
-    grid: { left: 18, right: 18, top: 18, bottom: 18 },
-    xAxis: { type: 'value', show: false },
-    yAxis: { type: 'value', show: false },
-    series: Object.entries(groups).map(([kind, data]) => ({
-      name: kind,
-      type: 'scatter',
-      symbolSize: 8,
-      data,
-      itemStyle: { color: colorForKind(kind), opacity: 0.72 },
-      emphasis: { scale: 1.8 },
-    })),
-  }, true)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+
+  const cx = width / 2
+  const cy = height / 2
+  const radius = Math.min(width, height) * 0.38
+  const angleY = sphereAngle
+  const angleX = -0.24
+  const cosY = Math.cos(angleY)
+  const sinY = Math.sin(angleY)
+  const cosX = Math.cos(angleX)
+  const sinX = Math.sin(angleX)
+
+  const gradient = ctx.createRadialGradient(cx - radius * 0.35, cy - radius * 0.35, radius * 0.05, cx, cy, radius * 1.08)
+  gradient.addColorStop(0, 'rgba(255,255,255,0.86)')
+  gradient.addColorStop(0.62, 'rgba(123,141,110,0.08)')
+  gradient.addColorStop(1, 'rgba(44,43,41,0.05)')
+  ctx.fillStyle = gradient
+  ctx.beginPath()
+  ctx.arc(cx, cy, radius * 1.02, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(90,89,86,0.22)'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  const projected = sphereNodes.value.map((node) => {
+    const r = radius * node.radiusJitter
+    const sx = Math.sin(node.phi) * Math.cos(node.theta)
+    const sy = Math.cos(node.phi)
+    const sz = Math.sin(node.phi) * Math.sin(node.theta)
+    const x1 = sx * cosY + sz * sinY
+    const z1 = -sx * sinY + sz * cosY
+    const y1 = sy * cosX - z1 * sinX
+    const z2 = sy * sinX + z1 * cosX
+    const scale = 0.72 + (z2 + 1) * 0.28
+    const screenX = cx + x1 * r * scale
+    const screenY = cy + y1 * r * scale
+    node.screenX = screenX
+    node.screenY = screenY
+    node.depth = z2
+    return { node, screenX, screenY, z: z2, scale }
+  }).sort((a, b) => a.z - b.z)
+
+  ctx.strokeStyle = 'rgba(90,123,154,0.08)'
+  ctx.lineWidth = 1
+  for (let i = 0; i < projected.length; i += 9) {
+    const a = projected[i]
+    const b = projected[(i + 17) % projected.length]
+    if (!a || !b || a.z < -0.15 || b.z < -0.15) continue
+    ctx.beginPath()
+    ctx.moveTo(a.screenX, a.screenY)
+    ctx.lineTo(b.screenX, b.screenY)
+    ctx.stroke()
+  }
+
+  for (const item of projected) {
+    const opacity = 0.25 + (item.z + 1) * 0.32
+    const size = 2.2 + item.scale * 3.4
+    ctx.globalAlpha = Math.min(0.95, opacity)
+    ctx.fillStyle = colorForKind(item.node.kind)
+    ctx.beginPath()
+    ctx.arc(item.screenX, item.screenY, size, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.globalAlpha = 1
+  sphereAngle += 0.004
+  sphereFrame = requestAnimationFrame(drawSphere)
+}
+
+function renderVectorCloud() {
+  buildSphereNodes()
+  cancelAnimationFrame(sphereFrame)
+  sphereFrame = requestAnimationFrame(drawSphere)
+}
+
+function handleSphereMove(event: MouseEvent) {
+  const wrap = vectorSphereRef.value
+  if (!wrap) return
+  const rect = wrap.getBoundingClientRect()
+  const x = event.clientX - rect.left
+  const y = event.clientY - rect.top
+  let nearest: SphereNode | null = null
+  let nearestDist = 999
+  for (const node of sphereNodes.value) {
+    const dx = (node.screenX || 0) - x
+    const dy = (node.screenY || 0) - y
+    const dist = Math.sqrt(dx * dx + dy * dy)
+    if (dist < nearestDist && dist < 18 && (node.depth || 0) > -0.35) {
+      nearest = node
+      nearestDist = dist
+    }
+  }
+  hoveredNode.value = nearest
 }
 
 async function fetchStats() {
@@ -338,7 +477,7 @@ async function sendBroadcast() {
 function resizeCharts() {
   trendChart?.resize()
   locationChart?.resize()
-  vectorChart?.resize()
+  drawSphere()
 }
 
 onMounted(async () => {
@@ -351,7 +490,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', resizeCharts)
   trendChart?.dispose()
   locationChart?.dispose()
-  vectorChart?.dispose()
+  cancelAnimationFrame(sphereFrame)
 })
 </script>
 
@@ -532,12 +671,81 @@ onUnmounted(() => {
   height: 280px;
 }
 
-.chart-lg {
-  height: 380px;
-}
-
 .vector-card {
   min-height: 500px;
+}
+
+.vector-sphere-wrap {
+  position: relative;
+  height: 400px;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  background:
+    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.88), rgba(245, 245, 240, 0.62) 54%, rgba(239, 238, 233, 0.42)),
+    linear-gradient(180deg, rgba(255,255,255,0.55), rgba(250,249,246,0.2));
+}
+
+.vector-sphere {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.sphere-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 118px;
+  height: 118px;
+  border: 1px solid rgba(90, 89, 86, 0.18);
+  border-radius: 50%;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  pointer-events: none;
+  background: rgba(250, 249, 246, 0.58);
+  box-shadow: inset 0 0 32px rgba(123, 141, 110, 0.08);
+}
+
+.sphere-core strong {
+  font-family: var(--font-serif);
+  font-size: 24px;
+  line-height: 1.1;
+}
+
+.sphere-core span {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.sphere-tooltip {
+  position: absolute;
+  z-index: 3;
+  max-width: 240px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  background: rgba(250, 249, 246, 0.96);
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(44, 43, 41, 0.08);
+}
+
+.sphere-tooltip strong,
+.sphere-tooltip span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sphere-tooltip strong {
+  font-size: 13px;
+}
+
+.sphere-tooltip span {
+  color: var(--text-tertiary);
+  font-size: 12px;
 }
 
 .legend-row {
