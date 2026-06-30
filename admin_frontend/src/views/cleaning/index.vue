@@ -18,6 +18,13 @@
       <div><span>运行</span><strong>{{ runRecords.length }}</strong><small>{{ lastRun ? statusText(lastRun.status) : '暂无记录' }}</small></div>
     </div>
 
+    <div class="automation-strip">
+      <span><strong>自动清洗</strong>{{ autoStatusText }}</span>
+      <span>关联工作流 {{ cleaningWorkflows.length }} 个</span>
+      <span>正在处理 {{ automationStatus.running_count || 0 }} 个</span>
+      <span>待复核 {{ automationStatus.pending_raw || 0 }} 条</span>
+    </div>
+
     <div class="workbench">
       <section class="card task-card">
         <div class="card-header compact-header">
@@ -49,15 +56,19 @@
 
         <div class="rules-inline">
           <div>
-            <strong>当前规则</strong>
-            <p>{{ enabledRules }} 条启用，影响字段标准化、去重和清洗质量。</p>
+            <strong>当前规则与工作流</strong>
+            <p>{{ enabledRules }} 条规则启用，{{ cleaningWorkflows.length }} 个清洗工作流可调用。</p>
           </div>
           <button class="btn btn-sm" @click="showRules = !showRules">{{ showRules ? '收起规则' : '管理规则' }}</button>
         </div>
         <div v-if="showRules" class="rule-panel">
           <div class="rule-toolbar">
-            <span class="muted">规则会随内置岗位清洗一起执行</span>
+            <span class="muted">工作流负责调度，规则负责字段处理</span>
             <button class="btn btn-sm btn-primary" @click="openRuleDialog">新建规则</button>
+          </div>
+          <div class="workflow-chip-list">
+            <span v-for="workflow in cleaningWorkflows" :key="workflow.code">{{ workflow.name || workflow.code }}</span>
+            <span v-if="!cleaningWorkflows.length">暂无已保存清洗工作流</span>
           </div>
           <div class="rule-list">
             <div v-for="rule in rules" :key="rule.id" class="rule-item" :class="{ disabled: !rule.enabled }">
@@ -229,6 +240,7 @@ const stats = ref<any>({ total_raw: 0, pending_raw: 0, total_cleaned: 0 })
 const rules = ref<any[]>([])
 const cleanedJobs = ref<any[]>([])
 const runRecords = ref<any[]>([])
+const automationStatus = ref<any>({ pending_raw: 0, running_count: 0, success_runs: 0, workflows: [] })
 const plan = ref<any>(null)
 const savedWorkflow = ref<any>(null)
 const lastRun = ref<any>(null)
@@ -267,6 +279,12 @@ const scenarios = [
 const tabs = [{ key: 'script', label: '脚本' }, { key: 'yaml', label: 'YAML' }, { key: 'toml', label: 'TOML' }]
 
 const enabledRules = computed(() => rules.value.filter(rule => rule.enabled).length)
+const cleaningWorkflows = computed(() => automationStatus.value.workflows || [])
+const autoStatusText = computed(() => {
+  if ((automationStatus.value.running_count || 0) > 0) return '正在运行'
+  if ((automationStatus.value.pending_raw || 0) > 0) return '有待处理数据'
+  return '空闲'
+})
 const workflowDraft = computed(() => plan.value?.workflow_draft || null)
 const normalizedStages = computed(() => {
   const stages = Array.isArray(plan.value?.stages) ? plan.value.stages : []
@@ -291,6 +309,12 @@ const selectedOutputSamples = computed(() => selectedRun.value?.output_payload?.
 async function fetchStats() { try { const res: any = await api.get('/api/v1/datacollection/cleaning/stats'); stats.value = res.data || stats.value } catch {} }
 async function fetchRules() { try { const res: any = await api.get('/api/v1/datacollection/cleaning/rules'); rules.value = res.data || [] } catch {} }
 async function fetchCleanedJobs() { try { const res: any = await api.get('/api/v1/datacollection/jobs?page_size=10'); cleanedJobs.value = res.data?.items || [] } catch {} }
+async function fetchAutomationStatus() {
+  try {
+    const res: any = await api.get('/api/v1/datacollection/cleaning/workflow/status')
+    automationStatus.value = res.data || automationStatus.value
+  } catch {}
+}
 async function fetchWorkflowRuns() {
   try {
     const res: any = await api.get('/api/v1/datacollection/cleaning/workflow/runs?limit=10')
@@ -298,7 +322,7 @@ async function fetchWorkflowRuns() {
     if (!lastRun.value && runRecords.value.length) lastRun.value = runRecords.value[0]
   } catch {}
 }
-function refreshAll() { fetchStats(); fetchRules(); fetchCleanedJobs(); fetchWorkflowRuns() }
+function refreshAll() { fetchStats(); fetchRules(); fetchCleanedJobs(); fetchWorkflowRuns(); fetchAutomationStatus() }
 function chooseScenario(key: string) { activeScenario.value = key; fillScenario(key) }
 function fillScenario(type: string) {
   if (type === 'jobs') {
@@ -408,6 +432,10 @@ onMounted(() => { fillScenario(activeScenario.value); refreshAll() })
 .status-rail > div:last-child { border-right: none; }
 .status-rail span, .status-rail small, .compact-table small, .sample-row small { display: block; color: var(--text-tertiary); font-size: 12px; }
 .status-rail strong { display: block; margin: 4px 0 0; font-size: 22px; }
+.automation-strip { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: -6px 0 16px; padding: 9px 12px; border: 1px solid var(--border-light); background: var(--bg-secondary); color: var(--text-secondary); font-size: 12px; }
+.automation-strip span { border-right: 1px solid var(--border-light); padding-right: 10px; }
+.automation-strip span:last-child { border-right: none; padding-right: 0; }
+.automation-strip strong { margin-right: 6px; color: var(--text-primary); }
 .workbench { display: grid; grid-template-columns: 0.85fr 1.15fr; gap: 16px; align-items: stretch; }
 .task-card, .plan-card { height: 100%; display: flex; flex-direction: column; }
 .plan-card .empty-state { flex: 1; }
@@ -425,6 +453,8 @@ onMounted(() => { fillScenario(activeScenario.value); refreshAll() })
 .rules-inline p { margin: 2px 0 0; font-size: 12px; }
 .rule-panel { margin-top: 10px; border: 1px solid var(--border-light); padding: 10px; max-height: 250px; overflow: auto; }
 .rule-toolbar { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-bottom: 8px; }
+.workflow-chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.workflow-chip-list span { border: 1px solid var(--border-light); background: var(--bg-secondary); padding: 4px 7px; color: var(--text-secondary); font-size: 12px; }
 .rule-list { display: grid; gap: 6px; }
 .rule-item { display: flex; justify-content: space-between; gap: 8px; padding: 8px; border-bottom: 1px solid var(--border-light); }
 .rule-item.disabled { opacity: 0.55; }

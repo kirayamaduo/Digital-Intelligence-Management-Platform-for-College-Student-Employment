@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,7 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import require_admin
 from ...db.database import get_db
-from ...models.models import CleaningRule, DwdJobPost, OddsCollectedRecord, WorkflowDefinition, WorkflowRun
+from ...models.models import (
+    CleaningRule,
+    CollectionTask,
+    DwdJobPost,
+    OddsCollectedRecord,
+    WorkflowDefinition,
+    WorkflowRun,
+)
 
 router = APIRouter(prefix="/api/v1/datacollection/cleaning", tags=["数据清洗"])
 
@@ -642,6 +649,84 @@ async def list_cleaning_workflow_runs(
         )
     ).all()
     return {"code": 200, "data": [_run_payload(run, workflow) for run, workflow in rows]}
+
+
+@router.get("/workflow/status")
+async def cleaning_workflow_status(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    pending_raw = await db.scalar(
+        select(func.count(OddsCollectedRecord.id)).where(OddsCollectedRecord.processed == False)
+    ) or 0
+    active_cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
+    running_runs = (
+        await db.execute(
+            select(WorkflowRun, WorkflowDefinition)
+            .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
+            .where(
+                WorkflowDefinition.workflow_type == "data_cleaning",
+                WorkflowRun.status == "running",
+                WorkflowRun.created_at >= active_cutoff,
+            )
+            .order_by(desc(WorkflowRun.created_at))
+            .limit(5)
+        )
+    ).all()
+    stale_running = await db.scalar(
+        select(func.count(WorkflowRun.id))
+        .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
+        .where(
+            WorkflowDefinition.workflow_type == "data_cleaning",
+            WorkflowRun.status == "running",
+            WorkflowRun.created_at < active_cutoff,
+        )
+    ) or 0
+    workflows = (
+        await db.execute(
+            select(WorkflowDefinition)
+            .where(WorkflowDefinition.workflow_type == "data_cleaning")
+            .order_by(desc(WorkflowDefinition.updated_at), desc(WorkflowDefinition.created_at))
+        )
+    ).scalars().all()
+    recent_tasks = (
+        await db.execute(select(CollectionTask).order_by(desc(CollectionTask.created_at)).limit(6))
+    ).scalars().all()
+    last_success = await db.scalar(
+        select(func.count(WorkflowRun.id))
+        .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
+        .where(
+            WorkflowDefinition.workflow_type == "data_cleaning",
+            WorkflowRun.status == "success",
+        )
+    ) or 0
+    return {
+        "code": 200,
+        "data": {
+            "pending_raw": pending_raw,
+            "running_count": len(running_runs),
+            "stale_running_count": stale_running,
+            "success_runs": last_success,
+            "workflows": [_workflow_payload(item) for item in workflows],
+            "running": [_run_payload(run, workflow) for run, workflow in running_runs],
+            "recent_collection_tasks": [
+                {
+                    "id": task.id,
+                    "status": task.status,
+                    "records_found": task.records_found or 0,
+                    "records_inserted": task.records_inserted or 0,
+                    "started_at": task.started_at,
+                    "finished_at": task.finished_at,
+                    "created_at": task.created_at,
+                }
+                for task in recent_tasks
+            ],
+            "policy": {
+                "mode": "collect_then_auto_clean",
+                "quality_gate": "错误率/重复率异常时进入清洗页复核，不应直接放大入库。",
+            },
+        },
+    }
 
 
 @router.post("/workflow/{code}/run")
