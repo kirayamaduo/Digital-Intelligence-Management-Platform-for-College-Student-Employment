@@ -265,7 +265,7 @@ async def _add_article_records(source: DataSource, db: AsyncSession, articles: l
             source_id=source.id,
             raw_content=f"Title: {title}\nURL: {url}\nSummary: {summary}",
             url=url,
-            processed=False,
+            processed=True,
         ))
         db.add(DwdCareerArticles(
             title=title,

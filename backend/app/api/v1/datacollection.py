@@ -1,7 +1,8 @@
 """数据采集与清洗 API 路由"""
+import json
 from datetime import datetime, timezone
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
 from typing import Optional
@@ -15,6 +16,31 @@ from ...schemas.schemas import DataSourceCreate, DataSourceUpdate, ApiResponse
 from ...core.security import require_admin
 
 router = APIRouter(prefix="/api/v1/datacollection", tags=["数据采集"])
+
+
+def _job_raw_filter():
+    return or_(
+        OddsCollectedRecord.raw_content.like('%"company"%'),
+        OddsCollectedRecord.raw_content.like('%"salary_text"%'),
+        OddsCollectedRecord.raw_content.like('%"salary"%'),
+        OddsCollectedRecord.raw_content.like('%"education"%'),
+    )
+
+
+def _raw_to_job_payload(item: OddsCollectedRecord) -> dict | None:
+    raw = (item.raw_content or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if raw.startswith("{") else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        return None
+    if not any(data.get(key) for key in ("company", "salary_text", "salary", "education", "experience")):
+        return None
+    data.setdefault("source_url", item.url or "")
+    return data
 
 
 GOVERNMENT_BROWSER_SOURCES = [
@@ -417,6 +443,12 @@ async def get_cleaning_stats(
     """获取数据清洗统计概览"""
     total_raw = (await db.execute(select(func.count(OddsCollectedRecord.id)))).scalar() or 0
     processed = (await db.execute(select(func.count(OddsCollectedRecord.id)).where(OddsCollectedRecord.processed == True))).scalar() or 0
+    pending_jobs = (
+        await db.execute(
+            select(func.count(OddsCollectedRecord.id))
+            .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+        )
+    ).scalar() or 0
     total_cleaned = (await db.execute(select(func.count(DwdJobPost.id)))).scalar() or 0
 
     city_dist = await db.execute(
@@ -434,7 +466,8 @@ async def get_cleaning_stats(
     return {"code": 200, "data": {
         "total_raw": total_raw,
         "processed": processed,
-        "pending_raw": max(total_raw - processed, 0),
+        "pending_raw": pending_jobs,
+        "pending_total_raw": max(total_raw - processed, 0),
         "total_cleaned": total_cleaned,
         "cities": cities,
         "categories": categories,
@@ -449,23 +482,23 @@ async def run_legacy_cleaning(
 ):
     """运行数据清洗管道"""
     from ...services.cleaner import batch_clean_and_save, format_salary_display
-    import json
 
     if body and body.records:
         input_records = body.records
     else:
         # 从ODS表读取未处理原始数据
         result = await db.execute(
-            select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(100)
+            select(OddsCollectedRecord)
+            .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+            .limit(100)
         )
         raw_items = result.scalars().all()
         input_records = []
         for item in raw_items:
-            try:
-                data = json.loads(item.raw_content) if item.raw_content.strip().startswith("{") else {"title": item.raw_content[:100]}
-            except:
-                data = {"title": item.raw_content[:100]}
-            data.setdefault("source_url", item.url or "")
+            data = _raw_to_job_payload(item)
+            if not data:
+                item.processed = True
+                continue
             input_records.append(data)
             item.processed = True
 

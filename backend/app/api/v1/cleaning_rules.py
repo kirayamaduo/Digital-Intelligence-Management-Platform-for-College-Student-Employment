@@ -10,7 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import require_admin
@@ -25,6 +25,31 @@ from ...models.models import (
 )
 
 router = APIRouter(prefix="/api/v1/datacollection/cleaning", tags=["数据清洗"])
+
+
+def _job_raw_filter():
+    return or_(
+        OddsCollectedRecord.raw_content.like('%"company"%'),
+        OddsCollectedRecord.raw_content.like('%"salary_text"%'),
+        OddsCollectedRecord.raw_content.like('%"salary"%'),
+        OddsCollectedRecord.raw_content.like('%"education"%'),
+    )
+
+
+def _raw_to_job_payload(item: OddsCollectedRecord) -> dict | None:
+    raw = (item.raw_content or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if raw.startswith("{") else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        return None
+    if not any(data.get(key) for key in ("company", "salary_text", "salary", "education", "experience")):
+        return None
+    data.setdefault("source_url", item.url or "")
+    return data
 
 
 class RuleCreate(BaseModel):
@@ -402,7 +427,9 @@ def _fallback_plan(req: CleaningPlanRequest) -> dict:
 
 async def _sample_records(db: AsyncSession, limit: int = 20) -> list[str]:
     result = await db.execute(
-        select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(limit)
+        select(OddsCollectedRecord)
+        .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+        .limit(limit)
     )
     return [(item.raw_content or "")[:500] for item in result.scalars().all()]
 
@@ -411,17 +438,18 @@ async def _run_internal_cleaning(db: AsyncSession) -> dict:
     from ...services.rules_engine import batch_clean_with_rules, format_salary_display
 
     result = await db.execute(
-        select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(100)
+        select(OddsCollectedRecord)
+        .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+        .limit(100)
     )
     raw_items = result.scalars().all()
     input_records = []
     input_samples = []
     for item in raw_items:
-        try:
-            data = json.loads(item.raw_content) if item.raw_content.strip().startswith("{") else {"title": item.raw_content[:100]}
-        except Exception:
-            data = {"title": item.raw_content[:100]}
-        data.setdefault("source_url", item.url or "")
+        data = _raw_to_job_payload(item)
+        if not data:
+            item.processed = True
+            continue
         input_records.append(data)
         if len(input_samples) < 8:
             input_samples.append({
@@ -657,7 +685,8 @@ async def cleaning_workflow_status(
     admin: dict = Depends(require_admin),
 ):
     pending_raw = await db.scalar(
-        select(func.count(OddsCollectedRecord.id)).where(OddsCollectedRecord.processed == False)
+        select(func.count(OddsCollectedRecord.id))
+        .where(OddsCollectedRecord.processed == False, _job_raw_filter())
     ) or 0
     active_cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
     running_runs = (
@@ -861,16 +890,17 @@ async def ai_cleaning_assistant(
         from ...services.rules_engine import batch_clean_with_rules
 
         result = await db.execute(
-            select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(100)
+            select(OddsCollectedRecord)
+            .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+            .limit(100)
         )
         raw_items = result.scalars().all()
         input_records = []
         for item in raw_items:
-            try:
-                data = json.loads(item.raw_content) if item.raw_content.strip().startswith("{") else {"title": item.raw_content[:100]}
-            except Exception:
-                data = {"title": item.raw_content[:100]}
-            data.setdefault("source_url", item.url or "")
+            data = _raw_to_job_payload(item)
+            if not data:
+                item.processed = True
+                continue
             input_records.append(data)
             item.processed = True
 
@@ -914,16 +944,17 @@ async def run_rule_cleaning(
         input_records = body.records
     else:
         result = await db.execute(
-            select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(100)
+            select(OddsCollectedRecord)
+            .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+            .limit(100)
         )
         raw_items = result.scalars().all()
         input_records = []
         for item in raw_items:
-            try:
-                data = json.loads(item.raw_content) if item.raw_content.strip().startswith("{") else {"title": item.raw_content[:100]}
-            except Exception:
-                data = {"title": item.raw_content[:100]}
-            data.setdefault("source_url", item.url or "")
+            data = _raw_to_job_payload(item)
+            if not data:
+                item.processed = True
+                continue
             input_records.append(data)
             item.processed = True
 

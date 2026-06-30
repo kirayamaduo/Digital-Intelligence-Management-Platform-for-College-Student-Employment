@@ -22,7 +22,7 @@
       <span><strong>自动清洗</strong>{{ autoStatusText }}</span>
       <span>关联工作流 {{ cleaningWorkflows.length }} 个</span>
       <span>正在处理 {{ automationStatus.running_count || 0 }} 个</span>
-      <span>待复核 {{ automationStatus.pending_raw || 0 }} 条</span>
+      <span>待清洗 {{ automationStatus.pending_raw || 0 }} 条</span>
     </div>
 
     <div class="workbench">
