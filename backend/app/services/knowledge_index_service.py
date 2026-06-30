@@ -387,6 +387,46 @@ async def search_knowledge(
     ]
 
 
+POLICY_EXCLUDE_SOURCES = {"github", "arxiv"}
+POLICY_EXCLUDE_TAGS = {"技术趋势", "开源项目", "github", "arxiv", "周刊"}
+POLICY_MIN_SCORE = 0.05
+
+
+def _is_policy_chunk(hit: dict[str, Any]) -> bool:
+    meta = hit.get("metadata") or {}
+    source = str(meta.get("source") or "").strip().lower()
+    if any(bad in source for bad in POLICY_EXCLUDE_SOURCES):
+        return False
+    for tag in meta.get("tags") or []:
+        if str(tag).strip().lower() in POLICY_EXCLUDE_TAGS:
+            return False
+    return True
+
+
+async def search_policy(
+    db: AsyncSession,
+    query: str,
+    *,
+    top_k: int = 4,
+    min_score: float = POLICY_MIN_SCORE,
+) -> list[dict[str, Any]]:
+    """Policy-specific RAG retrieval with article-only scope, noise filtering, and doc dedupe."""
+    raw = await search_knowledge(db, query, top_k=max(top_k * 8, 24), source_types=["article"])
+    results: list[dict[str, Any]] = []
+    seen_docs: set[int] = set()
+    for hit in raw:
+        if hit["score"] < min_score or not _is_policy_chunk(hit):
+            continue
+        doc_id = hit["source_id"]
+        if doc_id in seen_docs:
+            continue
+        seen_docs.add(doc_id)
+        results.append(hit)
+        if len(results) >= top_k:
+            break
+    return results
+
+
 async def knowledge_stats(db: AsyncSession) -> dict[str, Any]:
     total_chunks = await db.scalar(select(func.count(KnowledgeChunk.id))) or 0
     total_vectors = await db.scalar(select(func.count(KnowledgeVector.id))) or 0

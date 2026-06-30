@@ -489,7 +489,9 @@ class LLMService:
             "1. 只生成SELECT查询\n"
             "2. 必须添加LIMIT 50限制\n"
             "3. 只能查询上述白名单表\n"
-            "4. SQLite 语法\n\n"
+            "4. SQLite 语法\n"
+            "5. category 不要用口语分类（如「软件开发」）做精确等号匹配；应 title LIKE 或 category IN 实际枚举值\n"
+            "6. 城市用 city LIKE '%城市名%'\n\n"
             f"用户问题：{question}\n\n"
             "只返回SQL语句，不要解释。"
         )

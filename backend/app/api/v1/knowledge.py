@@ -23,6 +23,23 @@ class AskRequest(BaseModel):
     top_k: int = Field(4, ge=1, le=8)
 
 
+def _build_sources(hits: list[dict]) -> list[dict]:
+    sources = []
+    for hit in hits:
+        meta = hit.get("metadata") or {}
+        institution = (meta.get("source") or "").strip()
+        sources.append({
+            "doc_title": hit["title"],
+            "title": hit["title"],
+            "source": institution or "平台收录",
+            "source_type": hit["source_type"],
+            "source_id": hit["source_id"],
+            "source_url": hit["source_url"],
+            "score": hit["score"],
+        })
+    return sources
+
+
 @router.post("/ask", response_model=ApiResponse)
 async def policy_ask(
     body: AskRequest,
@@ -31,11 +48,11 @@ async def policy_ask(
 ):
     """政策问答：基于知识库检索增强生成答案，并返回引用来源。"""
     from ...ai.llm_service import llm_service
-    from ...services.knowledge_index_service import search_knowledge
+    from ...services.knowledge_index_service import search_policy
 
-    hits = await search_knowledge(db, body.question.strip(), top_k=body.top_k)
+    hits = await search_policy(db, body.question.strip(), top_k=body.top_k)
     if not hits:
-        return ApiResponse(data={"answer": "知识库中暂未检索到相关资料。", "sources": [], "used_rag": False})
+        return ApiResponse(data={"answer": "知识库中暂未检索到相关政策资料。", "sources": [], "used_rag": False})
     context = "\n\n".join(
         f"[资料{i + 1}] {hit['title']}\n{hit['content']}"
         for i, hit in enumerate(hits)
@@ -47,16 +64,7 @@ async def policy_ask(
     )
     return ApiResponse(data={
         "answer": answer,
-        "sources": [
-            {
-                "title": hit["title"],
-                "source_type": hit["source_type"],
-                "source_id": hit["source_id"],
-                "source_url": hit["source_url"],
-                "score": hit["score"],
-            }
-            for hit in hits
-        ],
+        "sources": _build_sources(hits),
         "used_rag": True,
     })
 
@@ -71,19 +79,10 @@ async def policy_ask_stream(
 
     async def event_stream():
         async with async_session_factory() as db:
-            from ...services.knowledge_index_service import search_knowledge
+            from ...services.knowledge_index_service import search_policy
 
-            chunks = await search_knowledge(db, question, top_k=body.top_k)
-            sources = [
-                {
-                    "title": hit["title"],
-                    "source_type": hit["source_type"],
-                    "source_id": hit["source_id"],
-                    "source_url": hit["source_url"],
-                    "score": hit["score"],
-                }
-                for hit in chunks
-            ]
+            chunks = await search_policy(db, question, top_k=body.top_k)
+            sources = _build_sources(chunks)
             used_rag = bool(chunks)
             yield sse("sources", {"sources": sources, "used_rag": used_rag})
 

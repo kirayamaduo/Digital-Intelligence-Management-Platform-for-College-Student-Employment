@@ -108,3 +108,15 @@ dws_location_stats（地域岗位统计）:
   id INTEGER, stat_date DATE, city TEXT, job_count INTEGER,
   longitude REAL, latitude REAL, created_at DATETIME
 """.strip()
+
+
+def build_enriched_schema(stats: dict[str, list[str]], extra_hints: str = "") -> str:
+    """Append live dimension values and query hints to the static Text-to-SQL schema."""
+    parts = [SCHEMA_INFO, ""]
+    if stats.get("categories"):
+        parts.append(f"category 当前样本取值（含条数）：{', '.join(stats['categories'])}")
+    if stats.get("cities"):
+        parts.append(f"city 当前样本取值（含条数）：{', '.join(stats['cities'])}")
+    if extra_hints:
+        parts.append(extra_hints)
+    return "\n".join(parts)

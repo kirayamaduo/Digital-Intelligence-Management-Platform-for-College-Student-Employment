@@ -135,6 +135,52 @@ def classify_job(title: str) -> str:
     return "其他"
 
 
+JOB_ROLE_KEYWORDS = (
+    "工程师", "开发", "程序员", "架构师", "设计师", "设计", "经理", "主管", "总监",
+    "专员", "助理", "顾问", "分析师", "研究员", "科学家", "运营", "市场", "销售",
+    "客服", "测试", "运维", "实习", "招聘", "招考", "诚聘", "急聘", "岗位", "职位",
+    "教师", "讲师", "编辑", "策划", "财务", "会计", "审计", "律师", "医师", "护士",
+    "文员", "美工", "翻译", "采购", "行政", "人事", "产品",
+    "engineer", "developer", "programmer", "architect", "designer", "manager",
+    "director", "analyst", "scientist", "researcher", "intern", "hiring", "recruit",
+    "specialist", "consultant", "lead", "devops", "sre", "qa", "sales", "marketing",
+    "accountant", "operations", "officer", "assistant", "editor",
+)
+_REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_NON_JOB_SOURCE_WORDS = ("github", "趋势", "trending", "arxiv", "论文", "周刊", "weekly")
+
+
+def looks_like_job(
+    title: str,
+    category: str = "",
+    salary_min: Optional[float] = None,
+    salary_max: Optional[float] = None,
+    experience: str = "",
+    education: str = "",
+    company: str = "",
+    source: str = "",
+) -> bool:
+    """Return whether a cleaned record should enter the job warehouse."""
+    title = (title or "").strip()
+    if not title:
+        return False
+    src_blob = f"{company} {source}".lower()
+    if any(w in src_blob for w in _NON_JOB_SOURCE_WORDS) and salary_min is None and salary_max is None:
+        return False
+    if _REPO_PATTERN.match(title) and salary_min is None and salary_max is None:
+        return False
+    if salary_min is not None or salary_max is not None:
+        return True
+    role_blob = f"{title} {category}".lower()
+    if any(kw.lower() in role_blob for kw in JOB_ROLE_KEYWORDS):
+        return True
+    if experience and experience not in ("", "不限", "应届/不限", "无"):
+        return True
+    if education and education not in ("", "不限"):
+        return True
+    return False
+
+
 def extract_experience(text: str) -> str:
     """提取经验要求"""
     if not text:
@@ -252,7 +298,7 @@ async def batch_clean_and_save(
     from ..models.models import DwdJobPost
     from .knowledge_index_service import index_document, job_text
     
-    stats = {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "fingerprints": set()}
+    stats = {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "rejected_non_job": 0, "errors": 0, "fingerprints": set()}
     
     for record in raw_records:
         stats["total"] += 1
@@ -268,6 +314,19 @@ async def batch_clean_and_save(
                 source=record.get("source", ""),
                 source_url=record.get("source_url", ""),
             )
+
+            if not looks_like_job(
+                cleaned["title"],
+                category=cleaned.get("category", ""),
+                salary_min=cleaned.get("salary_min"),
+                salary_max=cleaned.get("salary_max"),
+                experience=cleaned.get("experience", ""),
+                education=cleaned.get("education", ""),
+                company=cleaned.get("company", ""),
+                source=cleaned.get("source", ""),
+            ):
+                stats["rejected_non_job"] += 1
+                continue
             
             # 查重
             if cleaned["fingerprint"] in stats["fingerprints"]:
