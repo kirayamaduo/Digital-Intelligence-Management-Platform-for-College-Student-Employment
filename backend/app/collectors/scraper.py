@@ -523,6 +523,133 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
     return {"found": len(jobs), "inserted": len(jobs), "via": via, "type": "job"}
 
 
+async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
+    """Render a public page with a normal headless browser.
+
+    This is intentionally not a stealth/anti-captcha bypass. It is for public
+    government/news pages where content is loaded by JavaScript but remains open.
+    """
+    try:
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.async_api import async_playwright
+    except Exception:
+        return {
+            "html": "",
+            "status": None,
+            "error": "Browser Harness 未安装：请执行 pip install -r requirements.txt && playwright install chromium",
+            "missing_runtime": True,
+        }
+
+    browser = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--disable-dev-shm-usage", "--no-sandbox"],
+            )
+            context = await browser.new_context(
+                user_agent=settings.DEFAULT_USER_AGENT,
+                locale="zh-CN",
+                viewport={"width": 1366, "height": 900},
+            )
+            page = await context.new_page()
+            response = None
+            try:
+                response = await page.goto(
+                    url,
+                    wait_until="networkidle",
+                    timeout=max(settings.SCRAPER_TIMEOUT * 1000, 15000),
+                )
+            except PlaywrightTimeoutError:
+                response = await page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=max(settings.SCRAPER_TIMEOUT * 1000, 15000),
+                )
+            await page.wait_for_timeout(wait_ms)
+            html = await page.content()
+            title = await page.title()
+            await context.close()
+            await browser.close()
+            return {
+                "html": html,
+                "title": title,
+                "status": response.status if response else None,
+                "error": None,
+            }
+    except Exception as e:
+        if browser:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        message = str(e) or repr(e)
+        return {"html": "", "status": None, "error": f"浏览器渲染失败：{type(e).__name__}: {message[:180]}"}
+
+
+async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
+    """Browser-rendered crawler for public policy/news pages."""
+    rendered = await _fetch_page_with_browser(source.url)
+    if rendered.get("error"):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "error": rendered["error"],
+            "rendered": True,
+            "type": "article",
+            "source": source.name,
+        }
+    html = rendered.get("html") or ""
+    if _looks_blocked(html):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "blocked": True,
+            "error": "页面渲染后仍疑似为空壳、登录页或验证码页，已停止入库",
+            "rendered": True,
+            "type": "article",
+            "source": source.name,
+        }
+    articles = await parse_policy_articles(html, source.name, source.url)
+    result = await _add_article_records(source, db, articles)
+    result.update({"rendered": True, "source": source.name, "status": rendered.get("status")})
+    return result
+
+
+async def _scrape_browser_jobs(source: DataSource, db: AsyncSession) -> dict:
+    """Browser-rendered crawler for public job pages that need JS rendering."""
+    rendered = await _fetch_page_with_browser(source.url)
+    if rendered.get("error"):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "error": rendered["error"],
+            "rendered": True,
+            "type": "job",
+            "source": source.name,
+        }
+    html = rendered.get("html") or ""
+    if _looks_blocked(html):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "blocked": True,
+            "error": "页面渲染后仍疑似为空壳、登录页或验证码页，已停止入库",
+            "rendered": True,
+            "type": "job",
+            "source": source.name,
+        }
+    text = BeautifulSoup(html, "html.parser").get_text(separator="\n", strip=True)
+    jobs = await _extract_jobs_via_llm(text, source.name, source.url)
+    via = "llm"
+    if not jobs:
+        jobs = _regex_fallback_jobs(text, source.name, source.url)
+        via = "regex"
+    result = await _add_job_records(source, db, jobs, source.url)
+    result.update({"rendered": True, "via": via, "source": source.name, "status": rendered.get("status")})
+    return result
+
+
 async def _scrape_v2ex_jobs(source: DataSource, db: AsyncSession) -> dict:
     """从 V2EX 酷工作频道爬取真实招聘帖子（静态 HTML，可抓）。"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
@@ -602,6 +729,10 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
         return await _scrape_v2ex_jobs(source, db)
     if "github.com/trending" in url:
         return await _scrape_github_trending(source, db)
+    if source.scraper_type in ("browser", "browser_public", "browser_harness"):
+        return await _scrape_browser_public(source, db)
+    if source.scraper_type == "browser_job":
+        return await _scrape_browser_jobs(source, db)
     if source.scraper_type in ("job", "real_job"):
         return await _real_scrape_jobs(source, db)
 

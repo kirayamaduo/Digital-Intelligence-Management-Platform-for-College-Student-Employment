@@ -17,6 +17,58 @@ from ...core.security import require_admin
 router = APIRouter(prefix="/api/v1/datacollection", tags=["数据采集"])
 
 
+GOVERNMENT_BROWSER_SOURCES = [
+    {
+        "name": "中国政府网-政策",
+        "url": "https://www.gov.cn/zhengce/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "教育部-新闻发布",
+        "url": "https://www.moe.gov.cn/jyb_xwfb/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "人社部-公告公示",
+        "url": "https://www.mohrss.gov.cn/SYrlzyhshbzb/zwgk/gggs/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "北京市政府-政策文件",
+        "url": "https://www.beijing.gov.cn/zhengce/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "上海市政府-政务公开",
+        "url": "https://www.shanghai.gov.cn/nw12344/index.html",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "广东省政府-政府信息公开",
+        "url": "https://www.gd.gov.cn/gkmlpt/index",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "浙江省政府-政策文件",
+        "url": "https://www.zj.gov.cn/col/col1229631348/index.html",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+    {
+        "name": "江苏省政府-最新公报",
+        "url": "https://www.jiangsu.gov.cn/col/col64797/index.html",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+    },
+]
+
+
 # ----- 数据源管理 ----- (保持不变)
 
 @router.get("/sources")
@@ -57,6 +109,40 @@ async def create_source(
     await db.commit()
     await db.refresh(ds)
     return {"code": 200, "message": "数据源创建成功", "data": {"id": ds.id}}
+
+
+@router.post("/sources/seed-government-browser")
+async def seed_government_browser_sources(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """幂等导入公开政府网站测试源，用于浏览器渲染采集验证。"""
+    created = []
+    skipped = []
+    for item in GOVERNMENT_BROWSER_SOURCES:
+        exists = await db.execute(select(DataSource).where(DataSource.url == item["url"]))
+        if exists.scalar_one_or_none():
+            skipped.append(item)
+            continue
+        ds = DataSource(
+            name=item["name"],
+            url=item["url"],
+            scraper_type=item["scraper_type"],
+            frequency=item["frequency"],
+            status="active",
+        )
+        db.add(ds)
+        created.append(item)
+    await db.commit()
+    return {
+        "code": 200,
+        "message": f"已导入 {len(created)} 个政府公开站点，跳过 {len(skipped)} 个已存在站点",
+        "data": {
+            "created": created,
+            "skipped": skipped,
+            "total": len(GOVERNMENT_BROWSER_SOURCES),
+        },
+    }
 
 
 @router.put("/sources/{source_id}")
