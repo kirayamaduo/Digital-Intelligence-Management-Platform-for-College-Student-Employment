@@ -261,6 +261,7 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
             "total": clean_stats.get("total", 0),
             "cleaned": clean_stats.get("cleaned", 0),
             "duplicates_skipped": clean_stats.get("duplicates_skipped", 0),
+            "rejected_non_job": clean_stats.get("rejected_non_job", 0),
             "errors": clean_stats.get("errors", 0),
         } if clean_stats else None,
         "alert": alert,

@@ -112,7 +112,7 @@ SEED_SOURCES = [
     ("Python.org Jobs",    "https://www.python.org/jobs/",                                    "job",      "daily"),
     ("Hacker News 招聘线索", "https://hn.algolia.com/api/v1/search_by_date?tags=story&query=Who%20is%20hiring%3F&hitsPerPage=30", "api", "daily"),
     ("V2EX 酷工作频道",     "https://www.v2ex.com/go/jobs",                                   "job",      "daily"),
-    ("GitHub 趋势(中文)",    "https://github.com/trending?since=weekly&spoken_language_code=zh","job",     "daily"),
+    ("GitHub 趋势(中文)",    "https://github.com/trending?since=weekly&spoken_language_code=zh","static",  "daily"),
     ("arXiv AI 最新论文",   "https://export.arxiv.org/api/query?search_query=cat:cs.AI&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending", "api", "daily"),
 ]
 
