@@ -193,18 +193,18 @@
           <div>
             <h4>清洗前样本</h4>
             <div v-for="(item, index) in selectedInputSamples" :key="index" class="sample-row">
-              <strong>{{ item.title || '-' }}</strong>
-              <p>{{ item.company || '-' }} · {{ item.city || '-' }} · {{ item.salary_text || '-' }}</p>
-              <small>{{ item.raw_preview || item.source_url || '' }}</small>
+              <strong>{{ displayText(item.title) }}</strong>
+              <p>{{ displayText(item.company) }} · {{ displayText(item.city) }} · {{ displayText(item.salary_text) }}</p>
+              <small>{{ displayText(item.raw_preview, item.source_url) }}</small>
             </div>
             <div v-if="!selectedInputSamples.length" class="empty-cell">旧记录没有保存清洗前样本，新运行会自动记录。</div>
           </div>
           <div>
             <h4>清洗后样本</h4>
             <div v-for="(item, index) in selectedOutputSamples" :key="index" class="sample-row">
-              <strong>{{ item.title || '-' }}</strong>
-              <p>{{ item.company || '-' }} · {{ item.city || '-' }} · {{ item.category || '-' }}</p>
-              <small>{{ item.education || '-' }} · {{ item.salary_display || '' }}</small>
+              <strong>{{ displayText(item.title) }}</strong>
+              <p>{{ displayText(item.company) }} · {{ displayText(item.city) }} · {{ displayText(item.category) }}</p>
+              <small>{{ displayText(item.education) }} · {{ displayText(item.salary_display) }}</small>
             </div>
             <div v-if="!selectedOutputSamples.length" class="empty-cell">暂无清洗后样本。</div>
           </div>
@@ -368,6 +368,17 @@ function resultText(item: any) { const summary = item.admin_summary || {}; retur
 function fieldLabel(field: string) { return ({ title: '标题', company: '公司', salary_text: '薪资', city: '城市', education: '学历', experience: '经验' } as any)[field] || field }
 function ruleTypeLabel(type: string) { return ({ replace: '替换', regex: '正则', map: '映射', remove: '移除' } as any)[type] || type }
 function formatDate(value: string) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
+function displayText(value: any, fallback = '-') {
+  const text = String(value || '').trim()
+  if (!text) return fallback || '-'
+  const questionMarks = (text.match(/\?/g) || []).length
+  const replacementMarks = (text.match(/�/g) || []).length
+  const brokenRatio = (questionMarks + replacementMarks) / Math.max(text.length, 1)
+  if ((questionMarks >= 4 && brokenRatio > 0.12) || replacementMarks >= 2) {
+    return fallback && fallback !== text ? fallback : '历史样本编码异常，请重新运行生成可读样本'
+  }
+  return text
+}
 onMounted(() => { fillScenario(activeScenario.value); refreshAll() })
 </script>
 
@@ -380,7 +391,9 @@ onMounted(() => { fillScenario(activeScenario.value); refreshAll() })
 .status-rail > div:last-child { border-right: none; }
 .status-rail span, .status-rail small, .compact-table small, .sample-row small { display: block; color: var(--text-tertiary); font-size: 12px; }
 .status-rail strong { display: block; margin: 4px 0 0; font-size: 22px; }
-.workbench { display: grid; grid-template-columns: 0.85fr 1.15fr; gap: 16px; align-items: start; }
+.workbench { display: grid; grid-template-columns: 0.85fr 1.15fr; gap: 16px; align-items: stretch; }
+.task-card, .plan-card { height: 100%; display: flex; flex-direction: column; }
+.plan-card .empty-state { flex: 1; }
 .compact-header { margin-bottom: 14px; padding-bottom: 12px; }
 .scenario-list { display: grid; gap: 8px; margin-bottom: 14px; }
 .scenario-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--border-light); background: var(--bg-primary); padding: 10px 12px; cursor: pointer; }
