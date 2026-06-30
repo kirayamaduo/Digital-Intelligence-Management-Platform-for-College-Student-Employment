@@ -687,8 +687,52 @@ def _context_for_llm(context: dict[str, Any], node: dict[str, Any]) -> str:
     )
 
 
+def _resume_content(resume: Resume) -> dict[str, Any]:
+    raw = getattr(resume, "content", None)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _resume_content_text(content: dict[str, Any]) -> str:
+    if not content:
+        return ""
+    lines: list[str] = []
+    basics = content.get("basics") if isinstance(content.get("basics"), dict) else {}
+    if basics:
+        lines.append(
+            "Basics: "
+            + " | ".join(
+                str(basics.get(key) or "").strip()
+                for key in ("name", "headline", "city", "email", "phone")
+                if str(basics.get(key) or "").strip()
+            )
+        )
+    for section in content.get("sections") or []:
+        if not isinstance(section, dict):
+            continue
+        title = str(section.get("title") or section.get("name") or "Section").strip()
+        items = section.get("items") if isinstance(section.get("items"), list) else []
+        rendered_items: list[str] = []
+        for item in items:
+            if isinstance(item, dict):
+                rendered_items.append(
+                    " / ".join(str(v).strip() for v in item.values() if str(v).strip())
+                )
+            elif str(item).strip():
+                rendered_items.append(str(item).strip())
+        if rendered_items:
+            lines.append(f"{title}:\n" + "\n".join(f"- {item}" for item in rendered_items[:8] if item))
+    return "\n\n".join(line for line in lines if line.strip())
+
+
 def _resume_text(resume: Resume) -> str:
-    parts = [
+    content_text = _resume_content_text(_resume_content(resume))
+    legacy_parts = [
         f"Resume title: {resume.title}",
         f"Intent: {resume.intended_position} ({resume.intended_city})",
         f"Education:\n{resume.education}",
@@ -697,6 +741,7 @@ def _resume_text(resume: Resume) -> str:
         f"Skills:\n{resume.skill_text}",
         f"Self evaluation:\n{resume.self_evaluation}",
     ]
+    parts = [content_text] + [part for part in legacy_parts if part.strip()]
     return "\n\n".join(part for part in parts if part.strip())
 
 
@@ -704,6 +749,7 @@ def _resume_payload(resume: Resume) -> dict[str, Any]:
     return {
         "id": resume.id,
         "title": resume.title,
+        "content": _resume_content(resume),
         "intended_position": resume.intended_position,
         "intended_city": resume.intended_city,
         "education": resume.education,

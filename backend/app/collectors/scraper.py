@@ -768,7 +768,11 @@ async def _scrape_v2ex_jobs(source: DataSource, db: AsyncSession) -> dict:
 
 
 async def _scrape_github_trending(source: DataSource, db: AsyncSession) -> dict:
-    """从 GitHub Trending 获取热门开源项目，作为技术趋势资讯入库（非招聘岗位）。"""
+    """从 GitHub Trending 获取热门开源项目，作为「技术趋势」资讯入库（非招聘岗位）。
+
+    GitHub 趋势是开源项目/工具/教程，不是招聘岗位，因此归入资讯（DwdCareerArticles），
+    避免被当成岗位污染岗位库。
+    """
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "text/html"}
     try:
         async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:

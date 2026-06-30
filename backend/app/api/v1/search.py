@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...ai import vector_store
 from ...ai.llm_service import llm_service
 from ...core.security import get_current_user
 from ...db.database import async_session_factory, get_db
@@ -24,6 +23,7 @@ from ...models.models import (
     Resume,
 )
 from ...schemas.schemas import ApiResponse
+from ...services.knowledge_index_service import search_knowledge
 from .stream_utils import SSE_HEADERS, sse
 
 router = APIRouter(prefix="/api/v1/search", tags=["全站搜索"])
@@ -162,52 +162,42 @@ async def _search_articles(db: AsyncSession, query: str, limit: int) -> list[Sea
 
 
 async def _search_knowledge(db: AsyncSession, query: str, limit: int) -> list[SearchItem]:
-    raw_hits = await vector_store.search(db, "kb_chunk", query, top_k=limit)
-    compact_query = "".join(query.split())
-    min_score = 0.16 if len(compact_query) <= 4 else 0.24
-    hits = [(ref_id, score) for ref_id, score in raw_hits if score >= min_score]
+    hits = await search_knowledge(db, query, top_k=limit, source_types=["job", "article", "ods", "user_event"])
     if not hits:
-        stmt = (
-            select(KnowledgeChunk)
-            .where(_where_like(KnowledgeChunk.doc_title, KnowledgeChunk.content, query=query))
-            .limit(limit)
-        )
-        rows = (await db.execute(stmt)).scalars().all()
-        return [
-            SearchItem(
-                type="knowledge",
-                type_label="知识片段",
-                id=c.id,
-                title=c.doc_title,
-                subtitle=c.source or "知识库",
-                summary=(c.content or "")[:180],
-                url="/policy",
-                external_url=c.source_url or "",
-                score=0.9 + _contains_score(f"{c.doc_title} {c.content}", query),
-                meta={"chunk_index": c.chunk_index},
+        rows = (
+            await db.execute(
+                select(KnowledgeChunk)
+                .where(_where_like(KnowledgeChunk.title, KnowledgeChunk.content, query=query))
+                .limit(limit)
             )
+        ).scalars().all()
+        hits = [
+            {
+                "chunk_id": c.id,
+                "source_type": c.source_type,
+                "title": c.title,
+                "content": c.content,
+                "source_url": c.source_url,
+                "score": 0.9 + _contains_score(f"{c.title} {c.content}", query),
+                "metadata": {"chunk_index": c.chunk_index, **(c.metadata_json or {})},
+            }
             for c in rows
         ]
-    ids = [ref_id for ref_id, _ in hits]
-    score_map = {ref_id: score for ref_id, score in hits}
-    rows = (await db.execute(select(KnowledgeChunk).where(KnowledgeChunk.id.in_(ids)))).scalars().all()
-    rows.sort(key=lambda c: score_map.get(c.id, 0), reverse=True)
     return [
         SearchItem(
             type="knowledge",
-            type_label="知识片段",
-            id=c.id,
-            title=c.doc_title,
-            subtitle=c.source or "知识库",
-            summary=(c.content or "")[:180],
+            type_label="????",
+            id=int(item.get("chunk_id") or 0),
+            title=item.get("title") or "????",
+            subtitle=item.get("source_type") or "???",
+            summary=(item.get("content") or "")[:180],
             url="/policy",
-            external_url=c.source_url or "",
-            score=0.8 + score_map.get(c.id, 0),
-            meta={"chunk_index": c.chunk_index},
+            external_url=item.get("source_url") or "",
+            score=0.8 + float(item.get("score") or 0),
+            meta=item.get("metadata") or {},
         )
-        for c in rows
+        for item in hits
     ]
-
 
 async def _search_rooms_agents(db: AsyncSession, query: str, limit: int) -> list[SearchItem]:
     rooms = (await db.execute(

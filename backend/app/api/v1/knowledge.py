@@ -6,7 +6,7 @@
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import get_current_user, require_admin
@@ -24,6 +24,7 @@ class AskRequest(BaseModel):
 
 
 def _build_sources(hits: list[dict]) -> list[dict]:
+    """统一构造引用来源结构，兼容前端字段（doc_title/source）与历史字段（title/source_type）。"""
     sources = []
     for hit in hits:
         meta = hit.get("metadata") or {}
@@ -139,22 +140,34 @@ async def kb_chunks(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    rows = (await db.execute(
-        select(KnowledgeChunk)
-        .order_by(KnowledgeChunk.source_id, KnowledgeChunk.chunk_index)
-        .limit(limit)
-        .offset(offset)
-    )).scalars().all()
+    column_rows = (await db.execute(text("PRAGMA table_info(knowledge_chunks)"))).all()
+    columns = {row[1] for row in column_rows}
+    title_col = "title" if "title" in columns else "doc_title" if "doc_title" in columns else "''"
+    source_col = "source" if "source" in columns else "source_type"
+    rows = (await db.execute(text(f"""
+        SELECT
+            id,
+            {title_col} AS title,
+            source_type,
+            source_id,
+            {source_col} AS source,
+            source_url,
+            chunk_index,
+            content
+        FROM knowledge_chunks
+        ORDER BY source_id, chunk_index
+        LIMIT :limit OFFSET :offset
+    """), {"limit": limit, "offset": offset})).mappings().all()
     data = [
         {
-            "id": c.id,
-            "doc_title": c.title,
-            "source": c.source_type,
-            "source_type": c.source_type,
-            "source_id": c.source_id,
-            "source_url": c.source_url,
-            "chunk_index": c.chunk_index,
-            "content": c.content,
+            "id": c["id"],
+            "doc_title": c["title"],
+            "source": c["source"],
+            "source_type": c["source_type"],
+            "source_id": c["source_id"],
+            "source_url": c["source_url"],
+            "chunk_index": c["chunk_index"],
+            "content": c["content"],
         }
         for c in rows
     ]

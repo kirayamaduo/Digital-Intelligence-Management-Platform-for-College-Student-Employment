@@ -67,6 +67,48 @@ def _ensure_columns(sync_conn):
         except Exception as exc:  # noqa: BLE001
             print(f"[init_db] add users.skills 跳过: {exc}")
 
+    # resumes.content：灵活结构化简历内容（JSON 文本）
+    try:
+        resume_cols = {c["name"] for c in insp.get_columns("resumes")}
+    except Exception:
+        resume_cols = set()
+    if resume_cols and "content" not in resume_cols:
+        try:
+            sync_conn.execute(text("ALTER TABLE resumes ADD COLUMN content TEXT"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add resumes.content 跳过: {exc}")
+
+    # knowledge_chunks：旧版本表结构（doc_title/source）升级到新模型所需列。
+    # 旧 DB 的该表由更早的 create_all 建立，001 迁移因「表已存在」跳过未升级。
+    try:
+        kc_cols = {c["name"] for c in insp.get_columns("knowledge_chunks")}
+    except Exception:
+        kc_cols = set()
+    if kc_cols:
+        kc_additions = {
+            "title": "VARCHAR(300) DEFAULT ''",
+            "source_url": "VARCHAR(500) DEFAULT ''",
+            "content_hash": "VARCHAR(64) DEFAULT ''",
+            "metadata": "JSON",
+            "indexed_at": "DATETIME",
+            "updated_at": "DATETIME",
+        }
+        for col, ddl in kc_additions.items():
+            if col not in kc_cols:
+                try:
+                    sync_conn.execute(text(f"ALTER TABLE knowledge_chunks ADD COLUMN {col} {ddl}"))
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[init_db] add knowledge_chunks.{col} 跳过: {exc}")
+        # 把旧列 doc_title 的值回填到新列 title
+        if "doc_title" in kc_cols and "title" not in kc_cols:
+            try:
+                sync_conn.execute(text(
+                    "UPDATE knowledge_chunks SET title = doc_title "
+                    "WHERE (title IS NULL OR title = '') AND doc_title IS NOT NULL"
+                ))
+            except Exception as exc:  # noqa: BLE001
+                print(f"[init_db] backfill knowledge_chunks.title 跳过: {exc}")
+
 
 async def init_db():
     """创建所有表，并补齐新增列"""

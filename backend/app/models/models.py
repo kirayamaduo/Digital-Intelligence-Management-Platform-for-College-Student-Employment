@@ -411,12 +411,15 @@ class Resume(Base):
     intended_position = Column(String(100), default="")
     intended_city = Column(String(50), default="")
 
-    # 正文分段（自由文本，便于编辑与 AI 解析）
+    # 正文分段（自由文本，便于编辑与 AI 解析）—— 兼容旧数据，派生自 content
     education = Column(Text, default="")
     experience = Column(Text, default="")
     projects = Column(Text, default="")
     skill_text = Column(Text, default="")
     self_evaluation = Column(Text, default="")
+
+    # 灵活结构化内容（JSON 字符串）：basics + 自定义板块/字段，编辑器/预览/PDF 的数据源
+    content = Column(Text, default="")
 
     # 简历顾问 AI 结果（最近一次）
     ai_score = Column(Integer, nullable=True)

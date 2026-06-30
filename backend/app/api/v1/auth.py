@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import (
@@ -13,46 +13,47 @@ from ...core.security import (
     hash_password,
     verify_password,
 )
+from ...core.config import settings
 from ...db.database import get_db
-from ...models.models import LoginLog, SystemSetting, User, UserEvent, UserRole, UserStatus
+from ...models.models import LoginLog, User, UserRole, UserStatus
 from ...schemas.schemas import (
     ApiResponse,
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
+    SendEmailCodeRequest,
     TokenResponse,
     UserOut,
 )
+from ...services import email_service
 
 router = APIRouter(prefix="/api/v1/auth", tags=["认证"])
 
 
-def _persona_key(user_id: int) -> str:
-    return f"persona_matrix:user:{user_id}"
+@router.post("/send-email-code", response_model=ApiResponse)
+async def send_email_code(req: SendEmailCodeRequest, db: AsyncSession = Depends(get_db)):
+    """发送注册邮箱验证码到真实邮箱"""
+    email = str(req.email).strip().lower()
 
+    # 邮箱已注册则无需再发
+    result = await db.execute(select(User).where(User.email == email))
+    if result.scalar_one_or_none():
+        return ApiResponse(code=400, message="该邮箱已被注册")
 
-def _top_persona_tags(value: dict, user: User) -> list[dict]:
-    final_persona = value.get("final_persona") if isinstance(value.get("final_persona"), dict) else {}
-    tags = value.get("tags") if isinstance(value.get("tags"), dict) else {}
-    tag_items = [
-        {"key": key, **tag}
-        for key, tag in tags.items()
-        if isinstance(tag, dict)
-    ]
-    if not tag_items:
-        for key, fallback in {
-            "major": user.major,
-            "target_position": user.target_position,
-            "target_city": user.target_city,
-            "current_stage": user.current_stage,
-        }.items():
-            if fallback:
-                tag_items.append({"key": f"profile.{key}", "value": fallback, "score": 50, "source": "profile"})
-        for skill in (user.skills or [])[:8] if isinstance(user.skills, list) else []:
-            tag_items.append({"key": f"profile.skill.{skill}", "value": str(skill), "score": 50, "source": "profile"})
-    tag_items = sorted(tag_items, key=lambda item: float(item.get("score") or 0), reverse=True)
-    meta = final_persona.get("meta") if isinstance(final_persona.get("meta"), dict) else {}
-    return tag_items[:12], meta
+    if not settings.smtp_enabled:
+        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
+
+    remain = email_service.cooldown_remaining(email)
+    if remain > 0:
+        return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
+
+    code = email_service.generate_and_store(email)
+    try:
+        await email_service.send_code_email(email, code)
+    except Exception as exc:  # noqa: BLE001
+        return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
+
+    return ApiResponse(message="验证码已发送，请查收邮箱（注意垃圾箱）")
 
 
 @router.post("/login", response_model=ApiResponse)
@@ -92,23 +93,30 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 @router.post("/register", response_model=ApiResponse)
 async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    """用户注册"""
+    """用户注册（需通过真实邮箱验证码校验）"""
+    email = str(req.email).strip().lower()
+
     # 检查用户名
     result = await db.execute(select(User).where(User.username == req.username))
     if result.scalar_one_or_none():
         return ApiResponse(code=400, message="用户名已存在")
 
     # 检查邮箱
-    result = await db.execute(select(User).where(User.email == req.email))
+    result = await db.execute(select(User).where(User.email == email))
     if result.scalar_one_or_none():
         return ApiResponse(code=400, message="邮箱已被注册")
 
+    # 校验邮箱验证码
+    if settings.smtp_enabled and not email_service.verify_code(email, req.code):
+        return ApiResponse(code=400, message="验证码错误或已过期")
+
     user = User(
         username=req.username,
-        email=req.email,
+        email=email,
         hashed_password=hash_password(req.password),
         nickname=req.nickname or req.username,
         role=UserRole.USER,
+        is_verified=True,
     )
     db.add(user)
     await db.commit()
@@ -182,57 +190,6 @@ async def get_me(
     )
 
 
-@router.get("/me/persona", response_model=ApiResponse)
-async def get_my_persona(
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """当前用户查看自己的画像演化摘要。"""
-    user_id = int(current_user["sub"])
-    user = await db.get(User, user_id)
-    if not user:
-        return ApiResponse(code=404, message="用户不存在")
-
-    setting = await db.get(SystemSetting, _persona_key(user_id))
-    value = setting.value if setting and isinstance(setting.value, dict) else {}
-    tags, meta = _top_persona_tags(value, user)
-    events = (
-        await db.execute(
-            select(UserEvent)
-            .where(UserEvent.user_id == user_id)
-            .order_by(UserEvent.created_at.desc(), UserEvent.id.desc())
-            .limit(12)
-        )
-    ).scalars().all()
-    total = await db.scalar(select(func.count(UserEvent.id)).where(UserEvent.user_id == user_id)) or 0
-    pending = await db.scalar(
-        select(func.count(UserEvent.id)).where(
-            UserEvent.user_id == user_id,
-            UserEvent.processed == False,  # noqa: E712
-        )
-    ) or 0
-    final_persona = value.get("final_persona") if isinstance(value.get("final_persona"), dict) else {}
-    return ApiResponse(data={
-        "has_generated": bool(value.get("final_persona")),
-        "updated_at": value.get("updated_at") or final_persona.get("generated_at"),
-        "tag_count": meta.get("tag_count") or len(tags),
-        "average_confidence": meta.get("average_confidence") or (50 if tags else 0),
-        "top_tags": tags,
-        "event_counts": {"total": total, "pending": pending, "processed": max(total - pending, 0)},
-        "events": [
-            {
-                "id": event.id,
-                "event_type": event.event_type,
-                "source": event.source,
-                "content": (event.content or "")[:180],
-                "processed": event.processed,
-                "created_at": event.created_at,
-            }
-            for event in events
-        ],
-    })
-
-
 from pydantic import BaseModel
 from typing import Optional
 
@@ -263,41 +220,6 @@ async def update_me(
     for key, value in body.model_dump(exclude_none=True).items():
         setattr(user, key, value)
     user.updated_at = datetime.now(timezone.utc)
-
-    try:
-        from ...services.user_event_service import record_user_event
-        profile_parts = []
-        if user.major:
-            profile_parts.append(f"专业: {user.major}")
-        if user.target_position:
-            profile_parts.append(f"目标岗位: {user.target_position}")
-        if user.target_city:
-            profile_parts.append(f"目标城市: {user.target_city}")
-        if user.current_stage:
-            profile_parts.append(f"当前阶段: {user.current_stage}")
-        if user.skills:
-            profile_parts.append(f"技能: {', '.join(str(s) for s in user.skills)}")
-        await record_user_event(
-            db,
-            user_id=user.id,
-            event_type="profile_update",
-            content="\n".join(profile_parts),
-            source="auth.me",
-            source_id=user.id,
-            metadata={"profile": body.model_dump(exclude_none=True), "rag_candidate": False},
-            immediate=True,
-            auto_process=True,
-        )
-    except Exception as exc:  # noqa: BLE001
-        print(f"[user-event] profile_update skip: {exc}")
-
     await db.commit()
-
-    # 同步用户画像向量（混合推荐用）
-    try:
-        from ...ai import vector_store
-        await vector_store.upsert(db, "user", user.id, vector_store.user_profile_text(user))
-    except Exception as exc:  # noqa: BLE001
-        print(f"[vector] user upsert skip: {exc}")
 
     return ApiResponse(message="更新成功")

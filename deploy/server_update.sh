@@ -10,6 +10,9 @@ set -euo pipefail
 APP_DIR="$HOME/career-platform"
 BACKEND_PORT=9100      # 后端内部端口（仅本机）
 PUBLIC_PORT=9178       # nginx 对外端口（需在云安全组放行）
+HTTPS_PORT=9443        # nginx HTTPS 端口（自签证书，语音/摄像头等需安全上下文；需在云安全组放行）
+CERT_DIR=/etc/ssl/career-platform
+PUBLIC_IP="${PUBLIC_IP:-43.138.240.228}"
 PIP_MIRROR="https://pypi.tuna.tsinghua.edu.cn/simple"
 SERVICE=career-platform
 
@@ -24,6 +27,18 @@ if ! swapon --show | grep -q swapfile && [ ! -f /swapfile ]; then
   sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
   sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
   grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
+# ---------- 0.5 系统依赖（WeasyPrint 渲染 PDF 所需 + 中文字体）----------
+# 幂等：仅当缺少关键库时才 apt 安装
+if ! ldconfig -p 2>/dev/null | grep -q 'libpango-1.0' || ! fc-list 2>/dev/null | grep -qi 'Noto Sans CJK'; then
+  echo "==> 安装 WeasyPrint 系统依赖与中文字体"
+  sudo apt-get update -y || true
+  sudo apt-get install -y \
+    libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 \
+    libcairo2 libgdk-pixbuf-2.0-0 libffi-dev libharfbuzz0b \
+    fonts-noto-cjk || true
+  sudo fc-cache -f >/dev/null 2>&1 || true
 fi
 
 # ---------- 1. 后端 ----------
@@ -90,11 +105,21 @@ EOF
   sudo systemctl enable ${SERVICE}
 fi
 
-# ---------- 4. nginx（每次写入，确保配置随代码更新）----------
-echo "==> 写入 nginx 站点 (端口 ${PUBLIC_PORT})"
-sudo tee /etc/nginx/sites-available/career-platform >/dev/null <<EOF
-server {
-    listen ${PUBLIC_PORT};
+# ---------- 4. 自签 HTTPS 证书（仅首次；语音/摄像头需安全上下文）----------
+if [ ! -f "$CERT_DIR/selfsigned.crt" ]; then
+  echo "==> 生成自签 HTTPS 证书 (CN/SAN=$PUBLIC_IP)"
+  sudo mkdir -p "$CERT_DIR"
+  sudo openssl req -x509 -nodes -newkey rsa:2048 -days 825 \
+    -keyout "$CERT_DIR/selfsigned.key" \
+    -out "$CERT_DIR/selfsigned.crt" \
+    -subj "/CN=$PUBLIC_IP" \
+    -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 || true
+fi
+
+# ---------- 5. nginx（每次写入，确保配置随代码更新）----------
+echo "==> 写入 nginx 站点 (HTTP ${PUBLIC_PORT} + HTTPS ${HTTPS_PORT})"
+_career_server_body() {
+cat <<EOF
     server_name _;
     client_max_body_size 20m;
 
@@ -119,9 +144,6 @@ server {
     location = /health {
         proxy_pass http://127.0.0.1:${BACKEND_PORT}/health;
         proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
     }
 
     location /ws/ {
@@ -135,8 +157,21 @@ server {
 
     location /docs { proxy_pass http://127.0.0.1:${BACKEND_PORT}/docs; proxy_set_header Host \$host; }
     location /openapi.json { proxy_pass http://127.0.0.1:${BACKEND_PORT}/openapi.json; }
-}
 EOF
+}
+
+{
+  echo "server {"
+  echo "    listen ${PUBLIC_PORT};"
+  _career_server_body
+  echo "}"
+  echo "server {"
+  echo "    listen ${HTTPS_PORT} ssl;"
+  echo "    ssl_certificate     $CERT_DIR/selfsigned.crt;"
+  echo "    ssl_certificate_key $CERT_DIR/selfsigned.key;"
+  _career_server_body
+  echo "}"
+} | sudo tee /etc/nginx/sites-available/career-platform >/dev/null
 sudo ln -sf /etc/nginx/sites-available/career-platform /etc/nginx/sites-enabled/career-platform
 chmod o+x "$HOME"
 

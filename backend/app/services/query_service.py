@@ -22,6 +22,7 @@ from .query_intent import (
     run_avg_salary_query,
     run_category_distribution_query,
 )
+from .knowledge_index_service import search_knowledge
 from .sql_executor import SqlValidationError, build_enriched_schema, execute_readonly_sql
 
 
@@ -46,7 +47,48 @@ def _with_defaults(data: dict[str, Any]) -> dict[str, Any]:
     data.setdefault("match_note", "")
     data.setdefault("matched_count", len(data.get("rows") or []))
     data.setdefault("hints", None)
+    data.setdefault("rag_hits", [])
+    data.setdefault("rag_fallback_used", False)
     return data
+
+
+def _knowledge_rows(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "title": item.get("title") or "知识片段",
+            "source_type": item.get("source_type") or "",
+            "score": item.get("score"),
+            "content": (item.get("content") or "")[:220],
+            "source_url": item.get("source_url") or "",
+        }
+        for item in hits
+    ]
+
+
+async def _attach_rag_fallback(db: AsyncSession, question: str, data: dict[str, Any]) -> dict[str, Any]:
+    if data.get("rag_hits"):
+        return _with_defaults(data)
+    hits = await search_knowledge(
+        db,
+        question,
+        top_k=5,
+        source_types=["job", "article", "ods", "user_event"],
+    )
+    data["rag_hits"] = hits
+    if is_empty_result(data.get("columns") or [], data.get("rows") or []) and hits:
+        data.update({
+            "generated_sql": data.get("generated_sql") or "-- SQL 无直接结果，已切换到知识库检索",
+            "columns": ["title", "source_type", "score", "content", "source_url"],
+            "rows": _knowledge_rows(hits),
+            "chart_type": "table",
+            "query_mode": "rag_fallback",
+            "rag_fallback_used": True,
+            "match_mode": "knowledge",
+            "matched_count": len(hits),
+            "match_note": "结构化问数没有直接命中，已自动改用知识库片段补充回答。",
+            "explanation": "结构化数据暂未返回可用结果，系统已从岗位、政策、采集原文和用户事件知识库中检索到相关片段，供继续判断。",
+        })
+    return _with_defaults(data)
 
 
 async def _explain_with_llm(
@@ -169,14 +211,14 @@ async def _retry_relaxed_query(db: AsyncSession, question: str) -> dict[str, Any
 
 async def _attach_hints_if_empty(db: AsyncSession, question: str, data: dict[str, Any]) -> dict[str, Any]:
     if not is_empty_result(data.get("columns") or [], data.get("rows") or []):
-        return data
+        return await _attach_rag_fallback(db, question, data)
     city = extract_city(question)
     hints = await fetch_data_hints(db, city)
     data["hints"] = hints
     if hints.get("city_categories") and not data.get("match_note"):
         cats = "、".join(f"{c['category']}({c['count']})" for c in hints["city_categories"][:5])
         data["match_note"] = f"当前样本中该条件无匹配。{hints.get('city', '')}可用类别：{cats}。"
-    return data
+    return await _attach_rag_fallback(db, question, data)
 
 
 async def _run_rule_based_query(db: AsyncSession, question: str) -> dict[str, Any]:
@@ -404,35 +446,11 @@ async def run_data_query(db: AsyncSession, question: str) -> dict[str, Any]:
     if not q:
         raise ValueError("问题不能为空")
 
-    async def with_rag(data: dict[str, Any]) -> dict[str, Any]:
-        from .knowledge_index_service import search_knowledge
-
-        rows = data.get("rows") or []
-        wants_policy = any(word in q for word in ("政策", "资讯", "补贴", "文件", "公告", "公示", "知识库"))
-        if rows and not wants_policy:
-            data["rag_hits"] = []
-            data["rag_fallback_used"] = False
-            return data
-        hits = await search_knowledge(
-            db,
-            q,
-            top_k=5,
-            source_types=["job", "article", "ods", "user_event"],
-        )
-        data["rag_hits"] = hits
-        data["rag_fallback_used"] = bool(hits) and (not rows or wants_policy)
-        if data["rag_fallback_used"]:
-            reason = "结构化问数没有查到结果" if not rows else "该问题同时适合参考知识库内容"
-            data["explanation"] = (
-                f"{data.get('explanation') or ''}\n\n{reason}，已补充 RAG 知识库命中供参考。"
-            ).strip()
-        return data
-
     template, intent_matched = await _try_template_query(db, q)
     if intent_matched and template is not None:
         if is_empty_result(template["columns"], template["rows"]):
-            return await with_rag(await _attach_hints_if_empty(db, q, template))
-        return await with_rag(template)
+            return await _attach_hints_if_empty(db, q, template)
+        return template
 
     stats = await fetch_schema_stats(db)
     schema_info = build_enriched_schema(stats, QUERY_SQL_HINTS)
@@ -442,9 +460,9 @@ async def run_data_query(db: AsyncSession, question: str) -> dict[str, Any]:
             status = await llm_service.check_ollama_status()
             if not status.get("online"):
                 data = await _run_rule_based_query(db, q)
-                return await with_rag(await _attach_hints_if_empty(db, q, data))
+                return await _attach_hints_if_empty(db, q, data)
         try:
-            return await with_rag(await _run_llm_query(db, q, schema_info))
+            return await _run_llm_query(db, q, schema_info)
         except (SqlValidationError, Exception):
             pass
 
@@ -452,5 +470,5 @@ async def run_data_query(db: AsyncSession, question: str) -> dict[str, Any]:
     if is_empty_result(data.get("columns") or [], data.get("rows") or []):
         relaxed = await _retry_relaxed_query(db, q)
         if relaxed:
-            return await with_rag(relaxed)
-    return await with_rag(await _attach_hints_if_empty(db, q, data))
+            return relaxed
+    return await _attach_hints_if_empty(db, q, data)

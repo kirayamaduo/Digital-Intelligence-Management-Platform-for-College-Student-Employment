@@ -20,7 +20,7 @@ export const useAuthStore = defineStore('auth', () => {
     return res.data
   }
 
-  async function register(data: { username: string; email: string; password: string; nickname?: string }) {
+  async function register(data: { username: string; email: string; password: string; nickname?: string; code: string }) {
     const res: any = await authApi.register(data)
     if (res.code !== 200) throw new Error(res.message || '注册失败')
     _saveTokens(res.data)

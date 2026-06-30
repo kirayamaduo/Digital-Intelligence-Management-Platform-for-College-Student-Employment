@@ -135,17 +135,22 @@ def classify_job(title: str) -> str:
     return "其他"
 
 
+# ---- 「是否岗位」识别：岗位角色关键词（中英文） ----
 JOB_ROLE_KEYWORDS = (
+    # 中文岗位/职能
     "工程师", "开发", "程序员", "架构师", "设计师", "设计", "经理", "主管", "总监",
     "专员", "助理", "顾问", "分析师", "研究员", "科学家", "运营", "市场", "销售",
     "客服", "测试", "运维", "实习", "招聘", "招考", "诚聘", "急聘", "岗位", "职位",
     "教师", "讲师", "编辑", "策划", "财务", "会计", "审计", "律师", "医师", "护士",
     "文员", "美工", "翻译", "采购", "行政", "人事", "产品",
+    # 英文岗位/职能
     "engineer", "developer", "programmer", "architect", "designer", "manager",
     "director", "analyst", "scientist", "researcher", "intern", "hiring", "recruit",
     "specialist", "consultant", "lead", "devops", "sre", "qa", "sales", "marketing",
     "accountant", "operations", "officer", "assistant", "editor",
 )
+
+# 明显「非岗位」信号：开源仓库 owner/repo 形态 + 资讯/趋势类来源名
 _REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _NON_JOB_SOURCE_WORDS = ("github", "趋势", "trending", "arxiv", "论文", "周刊", "weekly")
 
@@ -160,15 +165,24 @@ def looks_like_job(
     company: str = "",
     source: str = "",
 ) -> bool:
-    """Return whether a cleaned record should enter the job warehouse."""
+    """判断一条清洗后的记录是否真的是「招聘岗位」。
+
+    采集源（如 GitHub Trending、arXiv）可能产出开源项目、论文、教程等非岗位内容，
+    这些不应进入岗位库。规则：先排除明显非岗位信号，再要求至少命中一个岗位信号。
+    """
     title = (title or "").strip()
     if not title:
         return False
+
+    # 1) 明显非岗位：资讯/趋势类来源（GitHub/arXiv/周刊等）不会产出真实薪资岗位，
+    #    只要无薪资即判为非岗位（避免「开发框架」这类描述里的角色词造成误判）。
     src_blob = f"{company} {source}".lower()
     if any(w in src_blob for w in _NON_JOB_SOURCE_WORDS) and salary_min is None and salary_max is None:
         return False
     if _REPO_PATTERN.match(title) and salary_min is None and salary_max is None:
         return False
+
+    # 2) 岗位正向信号：薪资 / 角色关键词 / 明确经验门槛
     if salary_min is not None or salary_max is not None:
         return True
     role_blob = f"{title} {category}".lower()
@@ -315,6 +329,7 @@ async def batch_clean_and_save(
                 source_url=record.get("source_url", ""),
             )
 
+            # 岗位识别门禁：非招聘岗位（开源项目/教程/论文/资讯等）不入岗位库
             if not looks_like_job(
                 cleaned["title"],
                 category=cleaned.get("category", ""),
@@ -327,7 +342,7 @@ async def batch_clean_and_save(
             ):
                 stats["rejected_non_job"] += 1
                 continue
-            
+
             # 查重
             if cleaned["fingerprint"] in stats["fingerprints"]:
                 stats["duplicates_skipped"] += 1

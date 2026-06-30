@@ -48,26 +48,28 @@
       <div class="card-header">
         <span class="card-title">查询结果</span>
         <span class="tag tag-success">只读查询 · 已自动 LIMIT</span>
-        <span v-if="result.query_mode" class="tag" :class="result.query_mode === 'llm' ? 'tag-info' : 'tag-warning'" style="margin-left:8px;">
-          {{ result.query_mode === 'llm' ? 'LLM Text-to-SQL' : '规则兜底' }}
+        <span v-if="result.query_mode" class="tag" :class="queryModeClass" style="margin-left:8px;">
+          {{ queryModeLabel }}
         </span>
+        <span v-if="result.match_mode === 'relaxed'" class="tag tag-warning" style="margin-left:8px;">近似匹配</span>
         <span v-if="result.replay" class="tag tag-warning" style="margin-left:8px;">历史回看 · 当时前 5 行预览</span>
       </div>
 
+      <div v-if="result.match_note" class="notice info" style="margin-bottom:12px;">{{ result.match_note }}</div>
+
       <div class="sql-block">{{ result.generated_sql }}</div>
       <div class="ai-markdown" style="color:var(--text-primary);margin-bottom:12px;" v-html="renderAi(result.explanation || '')"></div>
-
-      <div v-if="result.rag_hits?.length" class="rag-panel">
-        <div class="rag-head">
-          <span>知识库参考</span>
-          <span class="tag" :class="result.rag_fallback_used ? 'tag-info' : 'tag-success'">
-            {{ result.rag_fallback_used ? '已补充 RAG' : '辅助命中' }}
-          </span>
+      <div v-if="result.rag_hits?.length" class="knowledge-strip">
+        <div class="knowledge-title">
+          知识库补充
+          <span v-if="result.rag_fallback_used" class="tag tag-warning">已启用 fallback</span>
         </div>
-        <div v-for="hit in result.rag_hits.slice(0, 5)" :key="`${hit.source_type}-${hit.source_id}-${hit.chunk_index}`" class="rag-hit">
-          <strong>{{ hit.title || '知识片段' }}</strong>
-          <p>{{ hit.content || hit.preview || '' }}</p>
-          <small>{{ hit.source_type || 'knowledge' }} · {{ Math.round((hit.score || 0) * 100) }}%</small>
+        <div class="knowledge-list">
+          <div v-for="hit in result.rag_hits.slice(0, 3)" :key="hit.chunk_id || hit.title" class="knowledge-item">
+            <strong>{{ hit.title || '知识片段' }}</strong>
+            <span>{{ hit.source_type }} · {{ Math.round((hit.score || 0) * 100) }}%</span>
+            <p>{{ (hit.content || '').slice(0, 120) }}</p>
+          </div>
         </div>
       </div>
 
@@ -90,7 +92,20 @@
         <div v-else class="state-panel">
           <div class="state-icon">0</div>
           <div class="state-title">本次查询没有结果</div>
-          <div class="state-copy">可以去掉城市、薪资或时间限制后再问一次，或换成“分布 / 趋势 / Top N”这类问题。</div>
+          <div class="state-copy">{{ emptyStateCopy }}</div>
+          <div v-if="result.hints?.city_categories?.length" class="hint-grid">
+            <div class="hint-title">{{ result.hints.city }} 样本中可用岗位类别：</div>
+            <button
+              v-for="c in result.hints.city_categories"
+              :key="c.category"
+              class="prompt-chip"
+              @click="applyHint(`${result.hints.city}${c.category}岗位平均薪资是多少？`)"
+            >{{ c.category }} ({{ c.count }})</button>
+          </div>
+          <div v-if="result.hints?.suggestions?.length" class="hint-grid" style="margin-top:12px;">
+            <div class="hint-title">也可以试试：</div>
+            <button v-for="s in result.hints.suggestions" :key="s" class="prompt-chip" @click="applyHint(s)">{{ s }}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -124,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted, computed } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
 import { chartBaseOption, chartColors } from '../../utils/chartTheme'
@@ -135,8 +150,33 @@ const samples = [
   '最近一周的采集趋势怎样？',
   '薪资最高的岗位有哪些？',
   '成都软件开发岗位平均薪资是多少？',
-  '政策资讯里和应届生补贴相关的内容有哪些？',
+  '成都各岗位类别数量分布',
 ]
+
+const queryModeLabel = computed(() => {
+  const mode = result.value?.query_mode
+  if (mode === 'llm') return 'LLM Text-to-SQL'
+  if (mode === 'template') return '模板查询'
+  if (mode === 'relaxed') return '放宽重试'
+  return '规则兜底'
+})
+
+const queryModeClass = computed(() => {
+  const mode = result.value?.query_mode
+  if (mode === 'llm') return 'tag-info'
+  if (mode === 'template') return 'tag-success'
+  return 'tag-warning'
+})
+
+const emptyStateCopy = computed(() => {
+  if (result.value?.match_note) return result.value.match_note
+  return '可以去掉城市、薪资或时间限制后再问一次，或换成“分布 / 趋势 / Top N”这类问题。'
+})
+
+function applyHint(text: string) {
+  question.value = text
+  ask()
+}
 
 const question = ref('')
 const loading = ref(false)
@@ -180,24 +220,38 @@ function renderChart() {
   if (!chartRef.value || !result.value) return
   const { columns, rows, chart_type } = result.value
   const xKey = columns[0]
-  const seriesKeys = columns.slice(1).filter((k: string) => typeof rows[0]?.[k] === 'number')
+  const numericKeys = columns.slice(1).filter((k: string) => typeof rows[0]?.[k] === 'number')
+  const isCountKey = (k: string) => /count|数量|条数/i.test(k)
+  const valueKeys = numericKeys.filter((k: string) => !isCountKey(k))
+  const countKeys = numericKeys.filter((k: string) => isCountKey(k))
+  // 当同时存在数值（如薪资）与计数列时，计数放次坐标轴，避免量级悬殊导致柱子过小
+  const useDualAxis = valueKeys.length > 0 && countKeys.length > 0
+  const seriesKeys = useDualAxis ? [...valueKeys, ...countKeys] : numericKeys
   const palette = [chartColors.vermilion, chartColors.sage, chartColors.info, chartColors.gold]
+  const axisLabelStyle = { color: chartColors.textTertiary }
+  const yAxes: any[] = [
+    { type: 'value', name: useDualAxis ? '薪资(K)' : '', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } }, axisLabel: axisLabelStyle },
+  ]
+  if (useDualAxis) {
+    yAxes.push({ type: 'value', name: '数量', axisLine: { show: false }, splitLine: { show: false }, axisLabel: axisLabelStyle })
+  }
   if (!chart) chart = echarts.init(chartRef.value)
   chart.setOption({
     ...chartBaseOption(),
     legend: { data: seriesKeys, textStyle: { color: chartColors.textSecondary } },
-    xAxis: { type: 'category', data: rows.map((r: any) => r[xKey]), axisLine: { lineStyle: { color: chartColors.border } }, axisLabel: { color: chartColors.textTertiary } },
-    yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } }, axisLabel: { color: chartColors.textTertiary } },
+    xAxis: { type: 'category', data: rows.map((r: any) => r[xKey]), axisLine: { lineStyle: { color: chartColors.border } }, axisLabel: axisLabelStyle },
+    yAxis: yAxes,
     series: seriesKeys.map((k: string, i: number) => ({
       name: k,
       type: chart_type === 'bar' ? 'bar' : 'line',
       smooth: chart_type === 'line',
+      yAxisIndex: useDualAxis && isCountKey(k) ? 1 : 0,
       data: rows.map((r: any) => r[k]),
       itemStyle: { color: palette[i % palette.length] },
       lineStyle: { color: palette[i % palette.length] },
       barWidth: '40%',
     })),
-  })
+  }, true)
 }
 
 async function openLog(id: number) {
@@ -243,10 +297,51 @@ onUnmounted(() => chart?.dispose())
 <style scoped>
 .log-row { cursor: pointer; transition: background 0.15s; }
 .log-row:hover { background: var(--bg-secondary, #f7f7f5); }
-.rag-panel { border: 1px solid var(--border-color, #e5e1d8); background: var(--bg-secondary, #f7f7f5); padding: 14px; margin: 12px 0 16px; }
-.rag-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; font-weight:600; }
-.rag-hit { padding:10px 0; border-top:1px solid var(--border-light, #eee9df); }
-.rag-hit:first-of-type { border-top:0; padding-top:0; }
-.rag-hit p { margin:6px 0; color:var(--text-secondary); line-height:1.7; }
-.rag-hit small { color:var(--text-tertiary); }
+.hint-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.hint-title { width: 100%; font-size: 13px; color: var(--text-secondary, #666); }
+.knowledge-strip {
+  border: 1px solid var(--border-light, #ebe7df);
+  background: var(--bg-secondary, #f7f7f5);
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.knowledge-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+.knowledge-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.knowledge-item {
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-light, #ebe7df);
+  padding: 10px;
+  min-width: 0;
+}
+.knowledge-item strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.knowledge-item span {
+  display: block;
+  color: var(--text-tertiary, #888);
+  font-size: 12px;
+  margin: 4px 0;
+}
+.knowledge-item p {
+  margin: 0;
+  color: var(--text-secondary, #666);
+  font-size: 13px;
+  line-height: 1.6;
+}
+@media (max-width: 900px) {
+  .knowledge-list { grid-template-columns: 1fr; }
+}
 </style>

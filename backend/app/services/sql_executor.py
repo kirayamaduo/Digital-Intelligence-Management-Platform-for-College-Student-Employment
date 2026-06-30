@@ -111,7 +111,7 @@ dws_location_stats（地域岗位统计）:
 
 
 def build_enriched_schema(stats: dict[str, list[str]], extra_hints: str = "") -> str:
-    """Append live dimension values and query hints to the static Text-to-SQL schema."""
+    """在静态 schema 上附加库内实际取值与查询规则，供 Text-to-SQL 使用。"""
     parts = [SCHEMA_INFO, ""]
     if stats.get("categories"):
         parts.append(f"category 当前样本取值（含条数）：{', '.join(stats['categories'])}")
