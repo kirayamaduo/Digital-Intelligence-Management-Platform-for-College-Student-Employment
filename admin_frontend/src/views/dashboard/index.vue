@@ -91,10 +91,6 @@
             @pointerleave="handleSpherePointerLeave"
           >
             <canvas ref="vectorCanvasRef" class="vector-sphere"></canvas>
-            <div class="sphere-core">
-              <strong>{{ vectorCloud.summary?.points ?? 0 }}</strong>
-              <span>Vector Nodes</span>
-            </div>
             <div v-if="hoveredNode" class="sphere-tooltip" :style="{ left: `${hoveredNode.screenX + 12}px`, top: `${hoveredNode.screenY + 12}px` }">
               <strong>{{ hoveredNode.label }}</strong>
               <span>{{ hoveredNode.kind }} · dim {{ hoveredNode.dim || '-' }}</span>
@@ -325,8 +321,6 @@ function drawSphere() {
   if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
     canvas.width = Math.floor(width * dpr)
     canvas.height = Math.floor(height * dpr)
-    canvas.style.width = `${width}px`
-    canvas.style.height = `${height}px`
   }
   const ctx = canvas.getContext('2d')
   if (!ctx) return
@@ -449,7 +443,7 @@ function handleSpherePointerMove(event: PointerEvent) {
     const dx = event.clientX - dragLastX
     const dy = event.clientY - dragLastY
     sphereAngle += dx * 0.008
-    sphereTilt = Math.max(-0.95, Math.min(0.95, sphereTilt + dy * 0.005))
+    sphereTilt = Math.max(-0.95, Math.min(0.95, sphereTilt - dy * 0.005))
     dragLastX = event.clientX
     dragLastY = event.clientY
     hoveredNode.value = null
@@ -771,35 +765,6 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.sphere-core {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 118px;
-  height: 118px;
-  border: 1px solid rgba(90, 89, 86, 0.18);
-  border-radius: 50%;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  pointer-events: none;
-  background: rgba(250, 249, 246, 0.58);
-  box-shadow: inset 0 0 32px rgba(123, 141, 110, 0.08);
-}
-
-.sphere-core strong {
-  font-family: var(--font-serif);
-  font-size: 24px;
-  line-height: 1.1;
-}
-
-.sphere-core span {
-  color: var(--text-tertiary);
-  font-size: 11px;
-  letter-spacing: 0.08em;
 }
 
 .sphere-tooltip {
