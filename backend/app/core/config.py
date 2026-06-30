@@ -47,6 +47,19 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "qwen2.5:7b"
     OLLAMA_EMBEDDING_MODEL: Optional[str] = "nomic-embed-text"
 
+    # 邮箱 / SMTP（用于注册邮箱验证码）
+    SMTP_HOST: str = "smtp.qq.com"
+    SMTP_PORT: int = 465  # 465=SSL, 587=STARTTLS
+    SMTP_USER: Optional[str] = None      # 发件邮箱，如 3218778592@qq.com
+    SMTP_PASSWORD: Optional[str] = None  # QQ 邮箱授权码（非登录密码）
+    SMTP_FROM_NAME: str = "数智职导"
+    EMAIL_CODE_TTL: int = 300            # 验证码有效期（秒）
+    EMAIL_CODE_COOLDOWN: int = 60        # 同一邮箱重复发送的最短间隔（秒）
+
+    @property
+    def smtp_enabled(self) -> bool:
+        return bool(self.SMTP_USER and self.SMTP_PASSWORD)
+
     # Scraper
     DEFAULT_USER_AGENT: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     SCRAPER_TIMEOUT: int = 30

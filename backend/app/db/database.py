@@ -67,6 +67,17 @@ def _ensure_columns(sync_conn):
         except Exception as exc:  # noqa: BLE001
             print(f"[init_db] add users.skills 跳过: {exc}")
 
+    # resumes.content：灵活结构化简历内容（JSON 文本）
+    try:
+        resume_cols = {c["name"] for c in insp.get_columns("resumes")}
+    except Exception:
+        resume_cols = set()
+    if resume_cols and "content" not in resume_cols:
+        try:
+            sync_conn.execute(text("ALTER TABLE resumes ADD COLUMN content TEXT"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add resumes.content 跳过: {exc}")
+
 
 async def init_db():
     """创建所有表，并补齐新增列"""

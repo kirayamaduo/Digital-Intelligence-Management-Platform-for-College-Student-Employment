@@ -26,6 +26,18 @@ if ! swapon --show | grep -q swapfile && [ ! -f /swapfile ]; then
   grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 
+# ---------- 0.5 系统依赖（WeasyPrint 渲染 PDF 所需 + 中文字体）----------
+# 幂等：仅当缺少关键库时才 apt 安装
+if ! ldconfig -p 2>/dev/null | grep -q 'libpango-1.0' || ! fc-list 2>/dev/null | grep -qi 'Noto Sans CJK'; then
+  echo "==> 安装 WeasyPrint 系统依赖与中文字体"
+  sudo apt-get update -y || true
+  sudo apt-get install -y \
+    libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 \
+    libcairo2 libgdk-pixbuf-2.0-0 libffi-dev libharfbuzz0b \
+    fonts-noto-cjk || true
+  sudo fc-cache -f >/dev/null 2>&1 || true
+fi
+
 # ---------- 1. 后端 ----------
 echo "==> 后端依赖"
 cd "$APP_DIR/backend"
