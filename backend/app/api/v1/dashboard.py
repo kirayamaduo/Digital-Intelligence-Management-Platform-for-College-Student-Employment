@@ -19,11 +19,28 @@ from ...models.models import (
     DwsSourceDailyStats,
     OddsCollectedRecord,
     LoginLog,
+    VectorRecord,
+    KnowledgeChunk,
+    KnowledgeVector,
 )
 from ...schemas.schemas import DashboardStats, CollectionTrend, LocationStat, ApiResponse
 from ...core.security import require_admin
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["仪表盘"])
+
+
+def _project_vector(vector: list[float] | None, seed: int) -> tuple[float, float]:
+    values = vector or []
+    if not values:
+        return 0.0, 0.0
+    x = 0.0
+    y = 0.0
+    for i, value in enumerate(values[:256]):
+        weight_x = ((i * 37 + seed * 17) % 23 - 11) / 11
+        weight_y = ((i * 53 + seed * 19) % 29 - 14) / 14
+        x += float(value or 0) * weight_x
+        y += float(value or 0) * weight_y
+    return round(x, 4), round(y, 4)
 
 
 def _local_today() -> date:
@@ -321,3 +338,68 @@ async def get_location_stats(
         for item in _aggregate_dimension(rows, _normalize_city, "未知", 20)
     ]
     return ApiResponse(data=[s.model_dump() for s in stats])
+
+
+@router.get("/vector-cloud", response_model=ApiResponse)
+async def get_vector_cloud(
+    limit: int = 240,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """Sample vectors for a lightweight 2D scatter visualization."""
+    safe_limit = max(20, min(limit, 500))
+    vector_rows = (
+        await db.execute(
+            select(VectorRecord)
+            .where(VectorRecord.dim > 0)
+            .order_by(VectorRecord.updated_at.desc(), VectorRecord.id.desc())
+            .limit(safe_limit)
+        )
+    ).scalars().all()
+    knowledge_rows = (
+        await db.execute(
+            select(KnowledgeVector, KnowledgeChunk)
+            .join(KnowledgeChunk, KnowledgeChunk.id == KnowledgeVector.chunk_id)
+            .where(KnowledgeVector.dim > 0)
+            .order_by(KnowledgeVector.updated_at.desc(), KnowledgeVector.id.desc())
+            .limit(safe_limit)
+        )
+    ).all()
+
+    points = []
+    for rec in vector_rows:
+        x, y = _project_vector(rec.vector, rec.id)
+        points.append({
+            "x": x,
+            "y": y,
+            "kind": rec.ref_type or "vector",
+            "label": f"{rec.ref_type} #{rec.ref_id}",
+            "dim": rec.dim or 0,
+            "source": "vector_db",
+        })
+    for kv, chunk in knowledge_rows:
+        x, y = _project_vector(kv.vector, kv.id + 1009)
+        points.append({
+            "x": x,
+            "y": y,
+            "kind": f"kb:{chunk.source_type or 'chunk'}",
+            "label": chunk.title or f"知识切片 #{chunk.id}",
+            "dim": kv.dim or 0,
+            "source": "knowledge",
+        })
+
+    by_kind: dict[str, int] = {}
+    sample = points[: safe_limit * 2]
+    for point in sample:
+        by_kind[point["kind"]] = by_kind.get(point["kind"], 0) + 1
+
+    return ApiResponse(data={
+        "points": sample,
+        "summary": {
+            "points": len(sample),
+            "by_kind": [
+                {"kind": kind, "count": count}
+                for kind, count in sorted(by_kind.items(), key=lambda item: item[1], reverse=True)
+            ],
+        },
+    })

@@ -1,88 +1,310 @@
 <template>
-  <div class="dashboard-page">
-    <!-- 统计卡片 -->
-    <div class="stat-grid">
-      <div v-for="stat in stats" :key="stat.label" class="card stat-card" style="text-align:center;padding:24px">
-        <div class="stat-value">{{ stat.value }}</div>
-        <div class="stat-label">{{ stat.label }}</div>
+  <div class="dashboard-page page-container">
+    <section class="overview-hero">
+      <div>
+        <p class="eyebrow">运营驾驶舱</p>
+        <h2>就业数据与 AI 中台总览</h2>
+        <p class="hero-copy">从数据采集、清洗入库、画像加工、知识库向量化到用户触达，集中查看业务闭环是否顺畅。</p>
       </div>
-    </div>
+      <div class="hero-health">
+        <span class="health-dot" :class="overallHealth"></span>
+        <strong>{{ overallHealthText }}</strong>
+        <small>{{ healthNote }}</small>
+      </div>
+    </section>
+
+    <section class="metric-grid">
+      <div v-for="item in primaryMetrics" :key="item.label" class="metric-card">
+        <span>{{ item.label }}</span>
+        <strong>{{ item.value }}</strong>
+        <small>{{ item.note }}</small>
+      </div>
+    </section>
     <p v-if="statsError" class="stats-error">{{ statsError }}</p>
 
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;">
-      <!-- 采集趋势图 -->
-      <div class="card">
-        <div class="card-header">
-          <span class="card-title">近30天采集趋势</span>
+    <section class="dashboard-layout">
+      <div class="left-column">
+        <div class="card loop-card">
+          <div class="card-header">
+            <span class="card-title">业务闭环</span>
+            <button class="btn btn-sm" @click="refreshAll">刷新</button>
+          </div>
+          <div class="loop-list">
+            <div v-for="step in loopSteps" :key="step.title" class="loop-item">
+              <div class="loop-icon" :class="step.status"></div>
+              <div>
+                <strong>{{ step.title }}</strong>
+                <p>{{ step.desc }}</p>
+              </div>
+              <span>{{ step.value }}</span>
+            </div>
+          </div>
         </div>
-        <div ref="trendChartRef" style="height:300px;"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">近 30 天采集运行</span>
+            <span class="muted">成功 / 失败</span>
+          </div>
+          <div ref="trendChartRef" class="chart-md"></div>
+        </div>
       </div>
-      <!-- 地域分布图 -->
+
+      <div class="right-column">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">AI 基础设施</span>
+            <span class="status-pill" :class="infraStatus">{{ infraStatusText }}</span>
+          </div>
+          <div class="infra-grid">
+            <div>
+              <span>知识库覆盖</span>
+              <strong>{{ knowledgeCoverage }}%</strong>
+              <small>{{ knowledgeVectorsText }}</small>
+            </div>
+            <div>
+              <span>画像事件</span>
+              <strong>{{ personaProcessedText }}</strong>
+              <small>{{ personaPendingText }}</small>
+            </div>
+            <div>
+              <span>通用向量</span>
+              <strong>{{ vectorDb.total_records ?? 0 }}</strong>
+              <small>{{ vectorHealthText }}</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="card vector-card">
+          <div class="card-header">
+            <span class="card-title">向量数据库点云</span>
+            <span class="muted">{{ vectorCloudSummary }}</span>
+          </div>
+          <div ref="vectorChartRef" class="chart-lg"></div>
+          <div class="legend-row">
+            <span v-for="item in vectorLegend" :key="item.kind">
+              <i :style="{ background: colorForKind(item.kind) }"></i>{{ item.kind }} {{ item.count }}
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="lower-grid">
       <div class="card">
         <div class="card-header">
           <span class="card-title">岗位地域分布</span>
+          <span class="muted">DWD 明细层</span>
         </div>
-        <div ref="locationChartRef" style="height:300px;"></div>
+        <div ref="locationChartRef" class="chart-md"></div>
       </div>
-    </div>
 
-    <!-- 全站公告广播 -->
-    <div class="card">
-      <div class="card-header">
-        <span class="card-title">发布全站公告</span>
-        <span class="muted" style="font-size:12px;">将以站内消息推送给所有用户</span>
+      <div class="card broadcast-card">
+        <div class="card-header">
+          <span class="card-title">发布全站公告</span>
+          <span class="muted">站内消息</span>
+        </div>
+        <div class="broadcast-form">
+          <input v-model="bc.title" class="form-input" placeholder="公告标题" />
+          <input v-model="bc.link" class="form-input" placeholder="跳转路径（可选），如 /home" />
+          <textarea v-model="bc.content" class="form-input" rows="3" placeholder="公告内容（可选）"></textarea>
+          <button class="btn btn-primary" @click="sendBroadcast" :disabled="bcLoading || !bc.title.trim()">
+            {{ bcLoading ? '发送中…' : '发布公告' }}
+          </button>
+          <p v-if="bcMsg" :class="bcOk ? 'msg-ok' : 'msg-error'">{{ bcMsg }}</p>
+        </div>
       </div>
-      <div class="row" style="flex-wrap:nowrap;gap:12px;align-items:flex-start;">
-        <input v-model="bc.title" class="form-input" style="flex:1;" placeholder="公告标题，如：系统将于今晚维护" />
-        <input v-model="bc.link" class="form-input" style="flex:1;" placeholder="跳转路径（可选），如 /home" />
-        <button class="btn btn-primary" @click="sendBroadcast" :disabled="bcLoading || !bc.title.trim()">{{ bcLoading ? '发送中…' : '发布' }}</button>
-      </div>
-      <textarea v-model="bc.content" class="form-input" rows="2" style="margin-top:10px;" placeholder="公告内容（可选）"></textarea>
-      <p v-if="bcMsg" :style="{ color: bcOk ? 'var(--success)' : 'var(--danger)' }" style="margin-top:8px;font-size:13px;">{{ bcMsg }}</p>
-    </div>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
-import { chartColors } from '../../utils/chartTheme'
+import { chartColors, chartPalette } from '../../utils/chartTheme'
 
-const stats = ref([
-  { label: '总用户数', value: '-' },
-  { label: '今日活跃', value: '-' },
-  { label: '岗位数据', value: '-' },
-  { label: '政策文章', value: '-' },
-  { label: '聊天消息', value: '-' },
-  { label: '待审核', value: '-' },
-  { label: '数字员工', value: '-' },
-  { label: '活跃采集', value: '-' },
-])
+type Metric = { label: string; value: string | number; note: string }
+
+const dashboardStats = ref<any>({})
+const workflowStatus = ref<any>({ persona: {}, knowledge: {}, vector_db: {} })
+const vectorCloud = ref<any>({ points: [], summary: { by_kind: [] } })
 const statsError = ref('')
 
 const trendChartRef = ref<HTMLDivElement>()
 const locationChartRef = ref<HTMLDivElement>()
+const vectorChartRef = ref<HTMLDivElement>()
 let trendChart: echarts.ECharts | null = null
 let locationChart: echarts.ECharts | null = null
+let vectorChart: echarts.ECharts | null = null
+
+const knowledge = computed(() => workflowStatus.value.knowledge || {})
+const vectorDb = computed(() => workflowStatus.value.vector_db || {})
+const persona = computed(() => workflowStatus.value.persona || {})
+
+const knowledgeCoverage = computed(() => Number(knowledge.value.coverage_percent || 0).toFixed(1))
+const knowledgeVectorsText = computed(() => `${knowledge.value.total_vectors ?? 0}/${knowledge.value.total_chunks ?? 0} 个知识块`)
+const personaProcessedText = computed(() => `${persona.value.processed_events ?? 0}/${persona.value.total_events ?? 0}`)
+const personaPendingText = computed(() => `待处理 ${persona.value.pending_events ?? 0}，失败 ${persona.value.failed_events ?? 0}`)
+const vectorHealthText = computed(() => `空向量 ${vectorDb.value.empty_records ?? 0}，维度 ${vectorDb.value.expected_hash_dim ?? '-'}`)
+
+const infraStatus = computed(() => {
+  if (knowledge.value.health === 'healthy' && vectorDb.value.health === 'healthy') return 'healthy'
+  if (knowledge.value.health === 'empty' && vectorDb.value.health === 'empty') return 'empty'
+  return 'warning'
+})
+const infraStatusText = computed(() => ({ healthy: '运行正常', warning: '需要关注', empty: '暂无索引' } as any)[infraStatus.value])
+const overallHealth = computed(() => infraStatus.value)
+const overallHealthText = computed(() => infraStatusText.value)
+const healthNote = computed(() => {
+  if (infraStatus.value === 'healthy') return '画像、知识库与向量索引均有可用数据'
+  if (infraStatus.value === 'empty') return '还没有形成可用 AI 索引'
+  return '存在待向量化或空向量记录'
+})
+
+const primaryMetrics = computed<Metric[]>(() => [
+  { label: '用户规模', value: dashboardStats.value.total_users ?? '-', note: `今日活跃 ${dashboardStats.value.active_users_today ?? 0}` },
+  { label: '岗位明细', value: dashboardStats.value.total_jobs ?? '-', note: '清洗后 DWD 岗位' },
+  { label: '政策资讯', value: dashboardStats.value.total_articles ?? '-', note: '可进入知识库' },
+  { label: '数字员工', value: dashboardStats.value.total_agents ?? '-', note: '可绑定工作流' },
+])
+
+const loopSteps = computed(() => [
+  {
+    title: '采集到仓库',
+    desc: `${dashboardStats.value.active_collections ?? 0} 个启用数据源，岗位与政策分流入库`,
+    value: `${dashboardStats.value.total_jobs ?? 0} 岗位`,
+    status: (dashboardStats.value.total_jobs || 0) > 0 ? 'healthy' : 'empty',
+  },
+  {
+    title: '用户行为到画像',
+    desc: '聊天、问数、搜索等事件进入画像处理队列',
+    value: personaProcessedText.value,
+    status: (persona.value.pending_events || 0) ? 'warning' : ((persona.value.total_events || 0) ? 'healthy' : 'empty'),
+  },
+  {
+    title: '知识库到 RAG',
+    desc: '政策、岗位、原始记录切片并生成向量',
+    value: `${knowledgeCoverage.value}%`,
+    status: knowledge.value.health || 'empty',
+  },
+  {
+    title: '触达与治理',
+    desc: '消息、审核、公告与运营动作形成反馈',
+    value: `${dashboardStats.value.pending_moderation ?? 0} 待审`,
+    status: (dashboardStats.value.pending_moderation || 0) ? 'warning' : 'healthy',
+  },
+])
+
+const vectorLegend = computed(() => vectorCloud.value.summary?.by_kind || [])
+const vectorCloudSummary = computed(() => `${vectorCloud.value.summary?.points ?? 0} 个采样点`)
+
+function colorForKind(kind: string) {
+  const palette = chartPalette()
+  let hash = 0
+  for (const ch of kind) hash += ch.charCodeAt(0)
+  return palette[hash % palette.length]
+}
+
+function baseAxis() {
+  return {
+    axisLine: { lineStyle: { color: chartColors.border } },
+    axisTick: { show: false },
+    axisLabel: { color: chartColors.textTertiary },
+    splitLine: { lineStyle: { color: chartColors.borderLight } },
+  }
+}
+
+function renderTrend(rows: any[] = []) {
+  if (!trendChartRef.value) return
+  if (!trendChart) trendChart = echarts.init(trendChartRef.value)
+  trendChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['成功', '失败'], textStyle: { color: chartColors.textSecondary } },
+    grid: { left: 32, right: 20, top: 42, bottom: 28, containLabel: true },
+    xAxis: { type: 'category', data: rows.map((d) => d.date?.slice(5) || d.date), ...baseAxis() },
+    yAxis: { type: 'value', ...baseAxis() },
+    series: [
+      { name: '成功', data: rows.map((d) => d.success || 0), type: 'line', smooth: true, symbolSize: 5, lineStyle: { color: chartColors.success }, itemStyle: { color: chartColors.success } },
+      { name: '失败', data: rows.map((d) => d.fail || 0), type: 'line', smooth: true, symbolSize: 5, lineStyle: { color: chartColors.vermilion }, itemStyle: { color: chartColors.vermilion } },
+    ],
+  }, true)
+}
+
+function renderLocation(rows: any[] = []) {
+  if (!locationChartRef.value) return
+  if (!locationChart) locationChart = echarts.init(locationChartRef.value)
+  locationChart.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: { left: 32, right: 16, top: 24, bottom: 30, containLabel: true },
+    xAxis: { type: 'category', data: rows.map((d) => d.city), ...baseAxis() },
+    yAxis: { type: 'value', ...baseAxis() },
+    series: [{ type: 'bar', data: rows.map((d) => d.count || 0), itemStyle: { color: chartColors.info }, barWidth: '44%' }],
+  }, true)
+}
+
+function renderVectorCloud() {
+  if (!vectorChartRef.value) return
+  if (!vectorChart) vectorChart = echarts.init(vectorChartRef.value)
+  const groups: Record<string, any[]> = {}
+  for (const p of vectorCloud.value.points || []) {
+    const kind = p.kind || 'vector'
+    groups[kind] = groups[kind] || []
+    groups[kind].push([p.x, p.y, p.label, p.dim])
+  }
+  vectorChart.setOption({
+    tooltip: {
+      formatter: (params: any) => {
+        const v = params.value || []
+        return `${params.seriesName}<br/>${v[2] || ''}<br/>dim ${v[3] || '-'}`
+      },
+    },
+    grid: { left: 18, right: 18, top: 18, bottom: 18 },
+    xAxis: { type: 'value', show: false },
+    yAxis: { type: 'value', show: false },
+    series: Object.entries(groups).map(([kind, data]) => ({
+      name: kind,
+      type: 'scatter',
+      symbolSize: 8,
+      data,
+      itemStyle: { color: colorForKind(kind), opacity: 0.72 },
+      emphasis: { scale: 1.8 },
+    })),
+  }, true)
+}
 
 async function fetchStats() {
+  const res: any = await api.get('/api/v1/dashboard/stats')
+  dashboardStats.value = res.data || {}
+}
+
+async function fetchWorkflowStatus() {
+  const res: any = await api.get('/api/v1/admin/workflows/status')
+  workflowStatus.value = res.data || { persona: {}, knowledge: {}, vector_db: {} }
+}
+
+async function fetchTrend() {
+  const res: any = await api.get('/api/v1/dashboard/collection-trend')
+  renderTrend(res.data || [])
+}
+
+async function fetchLocationStats() {
+  const res: any = await api.get('/api/v1/dashboard/location-stats')
+  renderLocation(res.data || [])
+}
+
+async function fetchVectorCloud() {
+  const res: any = await api.get('/api/v1/dashboard/vector-cloud', { params: { limit: 240 } })
+  vectorCloud.value = res.data || { points: [], summary: { by_kind: [] } }
+  renderVectorCloud()
+}
+
+async function refreshAll() {
   try {
     statsError.value = ''
-    const res: any = await api.get('/api/v1/dashboard/stats')
-    const d = res.data
-    stats.value = [
-      { label: '总用户数', value: d.total_users },
-      { label: '今日活跃', value: d.active_users_today },
-      { label: '岗位数据', value: d.total_jobs },
-      { label: '政策文章', value: d.total_articles },
-      { label: '聊天消息', value: d.total_chat_messages },
-      { label: '待审核', value: d.pending_moderation },
-      { label: '数字员工', value: d.total_agents },
-      { label: '活跃采集', value: d.active_collections },
-    ]
+    await Promise.all([fetchStats(), fetchWorkflowStatus(), fetchTrend(), fetchLocationStats(), fetchVectorCloud()])
   } catch (e) {
-    statsError.value = '概览统计接口暂不可用，当前卡片未使用前端假数据。'
+    statsError.value = '概览接口暂不可用，页面未使用前端假数据。'
   }
 }
 
@@ -113,75 +335,276 @@ async function sendBroadcast() {
   }
 }
 
-async function fetchTrend() {
-  try {
-    const res: any = await api.get('/api/v1/dashboard/collection-trend')
-    if (trendChart && res.data?.length) {
-      trendChart.setOption({
-        xAxis: { data: res.data.map((d: any) => d.date) },
-        series: [
-          { name: '成功', data: res.data.map((d: any) => d.success), type: 'line' },
-          { name: '失败', data: res.data.map((d: any) => d.fail), type: 'line' },
-        ]
-      })
-    }
-  } catch {}
+function resizeCharts() {
+  trendChart?.resize()
+  locationChart?.resize()
+  vectorChart?.resize()
 }
 
-async function fetchLocationStats() {
-  try {
-    const res: any = await api.get('/api/v1/dashboard/location-stats')
-    if (locationChart && res.data?.length) {
-      locationChart.setOption({
-        xAxis: { data: res.data.map((d: any) => d.city) },
-        series: [{ data: res.data.map((d: any) => d.count), type: 'bar' }]
-      })
-    }
-  } catch {}
-}
-
-onMounted(() => {
-  fetchStats()
-  
-  if (trendChartRef.value) {
-    trendChart = echarts.init(trendChartRef.value)
-    trendChart.setOption({
-      tooltip: { trigger: 'axis' },
-      legend: { data: ['成功', '失败'] },
-      grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
-      xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: chartColors.border } } },
-      yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } } },
-      series: [
-        { name: '成功', type: 'line', smooth: true, data: [], lineStyle: { color: chartColors.success }, itemStyle: { color: chartColors.success } },
-        { name: '失败', type: 'line', smooth: true, data: [], lineStyle: { color: chartColors.vermilion }, itemStyle: { color: chartColors.vermilion } },
-      ],
-    })
-    fetchTrend()
-  }
-
-  if (locationChartRef.value) {
-    locationChart = echarts.init(locationChartRef.value)
-    locationChart.setOption({
-      tooltip: { trigger: 'axis' },
-      grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
-      xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: chartColors.border } } },
-      yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } } },
-      series: [{ type: 'bar', data: [], itemStyle: { color: chartColors.info }, barWidth: '40%' }],
-    })
-    fetchLocationStats()
-  }
+onMounted(async () => {
+  await nextTick()
+  await refreshAll()
+  window.addEventListener('resize', resizeCharts)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', resizeCharts)
   trendChart?.dispose()
   locationChart?.dispose()
+  vectorChart?.dispose()
 })
 </script>
 
 <style scoped>
-.stats-error {
-  margin: -6px 0 18px;
+.dashboard-page {
+  max-width: 1480px;
+}
+
+.overview-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 24px;
+  align-items: end;
+  padding: 8px 0 24px;
+  border-bottom: 1px solid var(--border-light);
+  margin-bottom: 24px;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--accent-vermilion);
+  letter-spacing: 0.12em;
+}
+
+.hero-copy {
+  max-width: 760px;
+  margin: 0;
+}
+
+.hero-health {
+  border: 1px solid var(--border-color);
+  padding: 18px;
+  display: grid;
+  gap: 4px;
+  background: var(--bg-secondary);
+}
+
+.hero-health strong {
+  font-family: var(--font-serif);
+  font-size: 20px;
+}
+
+.hero-health small,
+.metric-card small,
+.infra-grid small,
+.loop-item p,
+.muted {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.health-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.health-dot.healthy,
+.status-pill.healthy,
+.loop-icon.healthy {
+  background: var(--success);
+}
+
+.health-dot.warning,
+.status-pill.warning,
+.loop-icon.warning {
+  background: var(--warning);
+}
+
+.health-dot.empty,
+.status-pill.empty,
+.loop-icon.empty {
+  background: var(--text-placeholder);
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.metric-card {
+  border: 1px solid var(--border-color);
+  padding: 18px 20px;
+  background: var(--bg-primary);
+  display: grid;
+  gap: 4px;
+}
+
+.metric-card span,
+.infra-grid span {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.metric-card strong,
+.infra-grid strong {
+  font-family: var(--font-serif);
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.dashboard-layout {
+  display: grid;
+  grid-template-columns: minmax(420px, 0.92fr) minmax(520px, 1.08fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.left-column,
+.right-column {
+  min-width: 0;
+}
+
+.loop-list {
+  display: grid;
+  gap: 14px;
+}
+
+.loop-item {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.loop-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.loop-item strong {
+  font-size: 14px;
+}
+
+.loop-item p {
+  margin: 2px 0 0;
+}
+
+.loop-item span:last-child {
+  font-family: var(--font-serif);
+  color: var(--text-primary);
+}
+
+.loop-icon {
+  width: 10px;
+  height: 10px;
+  margin-top: 9px;
+  border-radius: 50%;
+}
+
+.status-pill {
+  color: var(--bg-primary);
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 10px;
+}
+
+.infra-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.infra-grid > div {
+  border-left: 2px solid var(--border-color);
+  padding-left: 14px;
+  display: grid;
+  gap: 4px;
+}
+
+.chart-md {
+  height: 280px;
+}
+
+.chart-lg {
+  height: 380px;
+}
+
+.vector-card {
+  min-height: 500px;
+}
+
+.legend-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-light);
+}
+
+.legend-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.legend-row i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.lower-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 20px;
+  align-items: start;
+}
+
+.broadcast-form {
+  display: grid;
+  gap: 10px;
+}
+
+.broadcast-form .btn {
+  justify-content: center;
+}
+
+.stats-error,
+.msg-error {
   color: var(--danger);
   font-size: 13px;
+}
+
+.msg-ok {
+  color: var(--success);
+  font-size: 13px;
+}
+
+@media (max-width: 1180px) {
+  .overview-hero,
+  .dashboard-layout,
+  .lower-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .metric-grid,
+  .infra-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
