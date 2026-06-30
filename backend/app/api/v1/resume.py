@@ -19,6 +19,9 @@ from ...db.database import get_db
 from ...models.models import Resume, DwdJobPost
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
+from ...services.knowledge_index_service import search_knowledge
+from ...services.user_event_service import record_user_event
+from ...services.workflow_service import record_business_workflow_run
 
 router = APIRouter(prefix="/api/v1/resume", tags=["简历"])
 
@@ -200,6 +203,13 @@ async def optimize_resume(
     if not job_ctx and body.target_position:
         job_ctx = f"目标岗位方向：{body.target_position}"
 
+    rag_query = " ".join([target_label, r.intended_city or "", r.skill_text or "", r.projects or ""]).strip()
+    rag_hits = await search_knowledge(db, rag_query or target_label, top_k=4, source_types=["job", "article", "ods", "user_event"])
+    rag_context = "\n".join(
+        f"- {item.get('title') or '知识片段'}：{(item.get('content') or item.get('text') or '')[:260]}"
+        for item in rag_hits
+    )
+
     prompt = (
         "你是资深简历优化顾问。请根据以下【简历】与【目标岗位】，输出 JSON：\n"
         '{"score": 0-100 的整数(简历与目标岗位的匹配度), '
@@ -210,7 +220,8 @@ async def optimize_resume(
         "建议要具体、可操作（例如如何用 STAR 量化项目、补哪些关键词、突出哪些技能）。"
         "只输出 JSON，不要多余文字。\n\n"
         f"【简历】\n{_resume_text(r)}\n\n"
-        f"【目标岗位】\n{job_ctx or '未指定具体岗位，请按通用求职标准评估。'}"
+        f"【目标岗位】\n{job_ctx or '未指定具体岗位，请按通用求职标准评估。'}\n\n"
+        f"【RAG 知识库命中】\n{rag_context or '暂无命中，请基于简历与岗位上下文谨慎分析。'}"
     )
 
     raw = await llm_service.chat(
@@ -242,6 +253,32 @@ async def optimize_resume(
     r.ai_feedback = json.dumps(result, ensure_ascii=False)
     r.ai_target_job = target_label[:200]
     r.last_optimized_at = datetime.now(timezone.utc)
+    await record_user_event(
+        db,
+        user_id=int(current_user["sub"]),
+        event_type="resume_upload",
+        content=f"简历优化：{target_label}\n{_resume_text(r)}",
+        source="resume",
+        source_id=r.id,
+        metadata={
+            "target": target_label,
+            "score": result["score"],
+            "rag_candidate": True,
+            "rag_hit_count": len(rag_hits),
+        },
+        auto_process=True,
+        commit=False,
+    )
+    await record_business_workflow_run(
+        db,
+        code="resume_optimization_workflow_v1",
+        user_id=int(current_user["sub"]),
+        trigger_mode="user_action",
+        input_payload={"resume_id": r.id, "target": target_label, "target_job_id": body.target_job_id},
+        output_payload={"result": result, "rag_hits": rag_hits[:4]},
+        admin_summary={"business_module": "resume", "rag_hit_count": len(rag_hits), "score": result["score"]},
+        commit=False,
+    )
     await db.commit()
 
     return ApiResponse(data={"target": target_label, **result})

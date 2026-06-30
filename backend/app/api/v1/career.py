@@ -23,6 +23,9 @@ from ...models.models import (
     User,
 )
 from ...schemas.schemas import ApiResponse
+from ...services.knowledge_index_service import search_knowledge
+from ...services.user_event_service import record_user_event
+from ...services.workflow_service import record_business_workflow_run
 from .applications import STATUS_LABELS
 from .stream_utils import SSE_HEADERS, sse
 
@@ -305,6 +308,14 @@ async def build_copilot_payload(db: AsyncSession, user_id: int) -> dict[str, Any
     interview = _interview_summary(sessions)
     readiness = _readiness_score(profile_score, resume, app_summary, interview, len(assessments))
     applied_ids = {a.job_id for a in apps}
+    rag_query = " ".join([
+        user.major or "",
+        user.target_city or "",
+        user.target_position or "",
+        " ".join(map(str, (user.skills or [])[:5])) if isinstance(user.skills, list) else "",
+        "求职规划 简历 投递 面试",
+    ]).strip()
+    rag_hits = await search_knowledge(db, rag_query, top_k=5, source_types=["job", "article", "ods", "user_event"])
 
     return {
         "readiness_score": readiness,
@@ -330,6 +341,7 @@ async def build_copilot_payload(db: AsyncSession, user_id: int) -> dict[str, Any
         "journey": _journey(profile_score, resume, app_summary, interview),
         "next_actions": _next_actions(user, profile_score, resume, app_summary, interview, len(assessments)),
         "recommended_jobs": await _recommended_jobs(db, user, applied_ids),
+        "rag_hits": rag_hits,
     }
 
 
@@ -338,6 +350,10 @@ def _plan_prompt(payload: dict[str, Any], focus: str = "") -> str:
     jobs = "\n".join(
         f"- {j['title']}｜{j['company']}｜{j['city']}｜{j.get('salary') or '薪资未标注'}"
         for j in payload.get("recommended_jobs", [])[:5]
+    )
+    rag = "\n".join(
+        f"- {item.get('title')}: {(item.get('content') or '')[:240]}"
+        for item in payload.get("rag_hits", [])[:5]
     )
     return (
         "你是大学生就业平台里的 Career Copilot。请基于用户当前求职闭环状态，生成今天可执行的行动计划。"
@@ -351,7 +367,8 @@ def _plan_prompt(payload: dict[str, Any], focus: str = "") -> str:
         f"面试：{payload.get('interviews')}\n"
         f"测评：{payload.get('assessment')}\n\n"
         f"系统建议动作：\n{actions or '无'}\n\n"
-        f"可选岗位：\n{jobs or '无'}"
+        f"可选岗位：\n{jobs or '无'}\n\n"
+        f"RAG 知识库命中：\n{rag or '无'}"
     )
 
 
@@ -390,6 +407,31 @@ async def career_plan_stream(
             ):
                 answer_parts.append(chunk)
                 yield sse("delta", {"text": chunk})
-            yield sse("done", {"answer": "".join(answer_parts)})
+            answer = "".join(answer_parts)
+            await record_user_event(
+                db,
+                user_id=user_id,
+                event_type="career_plan",
+                source="career",
+                title="Career Copilot 生成求职计划",
+                content=(body.focus or answer[:220] or "求职计划生成"),
+                metadata={"rag_candidate": True, "rag_hit_count": len(payload.get("rag_hits") or [])},
+            )
+            await record_business_workflow_run(
+                db,
+                code="career_copilot_workflow_v1",
+                user_id=user_id,
+                trigger_type="user_request",
+                trigger_payload={"focus": body.focus},
+                input_payload={
+                    "readiness_score": payload.get("readiness_score"),
+                    "profile": payload.get("profile"),
+                    "next_actions": payload.get("next_actions"),
+                },
+                output_payload={"answer": answer, "rag_hits": (payload.get("rag_hits") or [])[:5]},
+                admin_summary={"business_module": "career", "rag_hit_count": len(payload.get("rag_hits") or [])},
+            )
+            await db.commit()
+            yield sse("done", {"answer": answer})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)

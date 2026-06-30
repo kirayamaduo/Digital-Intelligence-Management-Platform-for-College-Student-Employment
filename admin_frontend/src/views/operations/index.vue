@@ -27,6 +27,46 @@
 
     <section class="ops-layout">
       <div class="card">
+        <div class="card-header"><span class="card-title">最近用户行为</span></div>
+        <table class="data-table compact-table">
+          <thead><tr><th>用户</th><th>事件</th><th>来源</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="row in recent.events" :key="row.id">
+              <td>{{ row.user }}</td>
+              <td>
+                <strong>{{ eventName(row.event_type) }}</strong>
+                <div class="muted">{{ row.content || '-' }}</div>
+              </td>
+              <td>{{ row.source || '-' }}</td>
+              <td><span class="tag">{{ row.processed ? '已入画像' : row.process_error ? '异常' : '待处理' }}</span></td>
+            </tr>
+            <tr v-if="!recent.events.length"><td colspan="4" class="empty-cell">暂无用户行为事件</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><span class="card-title">最近工作流运行</span></div>
+        <table class="data-table compact-table">
+          <thead><tr><th>工作流</th><th>用户</th><th>触发</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="row in recent.workflow_runs" :key="row.id">
+              <td>
+                <strong>{{ row.workflow }}</strong>
+                <div class="muted">{{ row.workflow_code }}</div>
+              </td>
+              <td>{{ row.user || '-' }}</td>
+              <td>{{ row.trigger_mode }}</td>
+              <td><span class="tag">{{ row.status }}</span></td>
+            </tr>
+            <tr v-if="!recent.workflow_runs.length"><td colspan="4" class="empty-cell">暂无工作流运行</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="ops-layout">
+      <div class="card">
         <div class="card-header"><span class="card-title">最近投递</span></div>
         <table class="data-table compact-table">
           <thead><tr><th>用户</th><th>岗位</th><th>状态</th><th>简历</th></tr></thead>
@@ -141,6 +181,8 @@ const recent = ref<any>({
   crawl_requests: [],
   interviews: [],
   assessments: [],
+  events: [],
+  workflow_runs: [],
 })
 
 const summaryCards = computed(() => [
@@ -156,7 +198,7 @@ async function fetchData() {
   loading.value = true
   try {
     const res: any = await api.get('/api/v1/admin/user-operations')
-    const d = res.data || {}
+    const d = res.data || res || {}
     summary.value = d.summary || {}
     breakdowns.value = d.breakdowns || { applications: [], favorites: [], events: [] }
     health.value = d.health || []
@@ -184,6 +226,26 @@ function shortUrl(url: string) {
 function directionText(items: any[]) {
   if (!Array.isArray(items) || !items.length) return '暂无方向'
   return items.map((x: any) => x.name || x.title || x.key || x).slice(0, 3).join(' · ')
+}
+function eventName(type: string) {
+  const map: Record<string, string> = {
+    chat_message: '聊天',
+    agent_talk: '数字员工',
+    profile_update: '资料更新',
+    resume_upload: '简历',
+    search_query: '搜索',
+    data_query: '问数',
+    job_search: '岗位搜索',
+    article_search: '资讯搜索',
+    job_view: '查看岗位',
+    article_view: '查看资讯',
+    job_favorite: '收藏岗位',
+    job_apply_click: '投递',
+    career_assessment: '职业测评',
+    interview_start: '模拟面试',
+    interview_report: '面试报告',
+  }
+  return map[type] || type || '-'
 }
 
 onMounted(fetchData)

@@ -545,6 +545,7 @@ async def get_user_operations(
         User,
         UserEvent,
         UserFeedback,
+        WorkflowDefinition,
         WorkflowRun,
     )
 
@@ -637,6 +638,23 @@ async def get_user_operations(
             select(CareerAssessment, User)
             .join(User, User.id == CareerAssessment.user_id)
             .order_by(CareerAssessment.created_at.desc(), CareerAssessment.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_events = (
+        await db.execute(
+            select(UserEvent, User)
+            .join(User, User.id == UserEvent.user_id)
+            .order_by(UserEvent.created_at.desc(), UserEvent.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_workflow_runs = (
+        await db.execute(
+            select(WorkflowRun, WorkflowDefinition, User)
+            .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
+            .outerjoin(User, User.id == WorkflowRun.user_id)
+            .order_by(WorkflowRun.created_at.desc(), WorkflowRun.id.desc())
             .limit(limit)
         )
     ).all()
@@ -755,6 +773,32 @@ async def get_user_operations(
                         "created_at": dt(row.created_at),
                     }
                     for row, user in recent_assessments
+                ],
+                "events": [
+                    {
+                        "id": row.id,
+                        "user": user.nickname or user.username,
+                        "event_type": row.event_type,
+                        "source": row.source,
+                        "content": row.content,
+                        "processed": row.processed,
+                        "process_error": row.process_error,
+                        "created_at": dt(row.created_at),
+                    }
+                    for row, user in recent_events
+                ],
+                "workflow_runs": [
+                    {
+                        "id": run.id,
+                        "workflow": workflow.name,
+                        "workflow_code": workflow.code,
+                        "user": (user.nickname or user.username) if user else "-",
+                        "trigger_mode": run.trigger_mode,
+                        "status": run.status,
+                        "admin_summary": run.admin_summary or {},
+                        "created_at": dt(run.created_at),
+                    }
+                    for run, workflow, user in recent_workflow_runs
                 ],
             },
         },

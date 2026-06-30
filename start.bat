@@ -140,7 +140,7 @@ if not exist "node_modules" (
 echo   Freeing admin frontend port %ADMIN_PORT%...
 call :free_port %ADMIN_PORT% Admin
 if errorlevel 1 goto :fail
-start "CareerPlan-Admin" cmd /k "cd /d ""%ADMIN%"" && npx vite --host %ADMIN_HOST% --port %ADMIN_PORT%"
+start "CareerPlan-Admin" cmd /k "cd /d ""%ADMIN%"" && set ""VITE_API_PROXY_TARGET=http://localhost:%API_PORT%"" && npx vite --host %ADMIN_HOST% --port %ADMIN_PORT%"
 timeout /t 4 /nobreak >nul
 
 REM ---- 3. User Frontend ----
@@ -158,7 +158,7 @@ if not exist "node_modules" (
 echo   Freeing user frontend port %USER_PORT%...
 call :free_port %USER_PORT% User
 if errorlevel 1 goto :fail
-start "CareerPlan-User" cmd /k "cd /d ""%USER%"" && npx vite --host %USER_HOST% --port %USER_PORT%"
+start "CareerPlan-User" cmd /k "cd /d ""%USER%"" && set ""VITE_API_PROXY_TARGET=http://localhost:%API_PORT%"" && npx vite --host %USER_HOST% --port %USER_PORT%"
 timeout /t 4 /nobreak >nul
 
 echo.

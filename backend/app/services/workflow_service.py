@@ -152,6 +152,29 @@ DEFAULT_WORKFLOW_SPECS = [
     },
 ]
 
+AI_BUSINESS_WORKFLOW_SPECS = {
+    "resume_optimization_workflow_v1": {
+        "name": "简历优化顾问闭环",
+        "workflow_type": "agentic_business",
+        "description": "复用用户画像、RAG 知识库和真实岗位上下文，为用户简历生成优化建议，并沉淀画像事件与工作流运行记录。",
+    },
+    "interview_coaching_workflow_v1": {
+        "name": "模拟面试辅导闭环",
+        "workflow_type": "agentic_business",
+        "description": "复用岗位上下文、用户画像和知识库证据生成模拟面试问题与复盘报告，并沉淀行为事件。",
+    },
+    "career_assessment_workflow_v1": {
+        "name": "职业测评解读闭环",
+        "workflow_type": "agentic_business",
+        "description": "复用职业画像、岗位分布和知识库资料解读测评结果，形成后续推荐与画像事件。",
+    },
+    "career_copilot_workflow_v1": {
+        "name": "求职 Copilot 规划闭环",
+        "workflow_type": "agentic_business",
+        "description": "复用画像、投递、简历、面试和 RAG 证据生成求职行动计划，并记录可审计工作流运行。",
+    },
+}
+
 
 def _workflow_to_dict(workflow: WorkflowDefinition, workflow_agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
@@ -230,6 +253,88 @@ async def list_workflows(db: AsyncSession) -> list[dict[str, Any]]:
 
 async def get_workflow_by_code(db: AsyncSession, code: str) -> WorkflowDefinition | None:
     return await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == code))
+
+
+async def ensure_business_workflow(db: AsyncSession, code: str) -> WorkflowDefinition:
+    """Ensure an observable workflow definition exists for user-facing AI business modules."""
+    workflow = await get_workflow_by_code(db, code)
+    if workflow:
+        return workflow
+    spec = AI_BUSINESS_WORKFLOW_SPECS.get(code, {
+        "name": code,
+        "workflow_type": "agentic_business",
+        "description": "User-facing AI business workflow.",
+    })
+    workflow = WorkflowDefinition(
+        code=code,
+        name=spec["name"],
+        workflow_type=spec["workflow_type"],
+        source="builtin",
+        version="1.0.0",
+        description=spec["description"],
+        trigger_modes=["user_action", "agent_panel", "admin_manual"],
+        definition={
+            "nodes": [
+                {"id": "event", "name": "业务事件", "type": "trigger", "action": "trigger"},
+                {"id": "persona", "name": "读取用户画像", "type": "service", "action": "load_persona"},
+                {"id": "rag", "name": "检索知识库", "type": "service", "action": "rag_search"},
+                {"id": "ai", "name": "AI 业务处理", "type": "llm", "action": "llm"},
+                {"id": "sink", "name": "事件沉淀", "type": "service", "action": "record_event"},
+            ],
+        },
+        mermaid=(
+            'flowchart LR\n'
+            '  A["用户业务动作"] --> B["读取画像"]\n'
+            '  B --> C["RAG 检索"]\n'
+            '  C --> D["AI 处理"]\n'
+            '  D --> E["事件沉淀"]\n'
+            '  E --> F["管理员可观测"]'
+        ),
+        status="active",
+    )
+    db.add(workflow)
+    await db.flush()
+    return workflow
+
+
+async def record_business_workflow_run(
+    db: AsyncSession,
+    *,
+    code: str,
+    user_id: int,
+    trigger_mode: str,
+    input_payload: dict[str, Any],
+    output_payload: dict[str, Any],
+    admin_summary: dict[str, Any] | None = None,
+    status: str = "success",
+    commit: bool = False,
+) -> WorkflowRun:
+    """Record a concrete workflow run for AI modules that execute specialized logic."""
+    workflow = await ensure_business_workflow(db, code)
+    now = datetime.now(timezone.utc)
+    summary = {
+        "workflow_code": code,
+        "trigger_mode": trigger_mode,
+        "rag_hit_count": int((admin_summary or {}).get("rag_hit_count") or 0),
+        "business_module": (admin_summary or {}).get("business_module") or code,
+        **(admin_summary or {}),
+    }
+    run = WorkflowRun(
+        workflow_id=workflow.id,
+        user_id=user_id,
+        trigger_mode=trigger_mode,
+        input_payload=input_payload,
+        status=status,
+        output_payload=output_payload,
+        admin_summary=summary,
+        started_at=now,
+        finished_at=now,
+    )
+    db.add(run)
+    await db.flush()
+    if commit:
+        await db.commit()
+    return run
 
 
 async def recent_workflow_runs(db: AsyncSession, limit: int = 20) -> list[dict[str, Any]]:
