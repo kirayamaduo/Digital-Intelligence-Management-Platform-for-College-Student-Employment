@@ -4,7 +4,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
-import re
 from ...db.database import get_db
 from ...models.models import ChatRoom, ChatRoomMember, ChatMessage, User as UserModel
 from ...schemas.schemas import ApiResponse
@@ -272,14 +271,6 @@ async def get_room_messages(
         .limit(page_size)
     )
     msg_result = await db.execute(msg_stmt)
-    def get_ai_agent_name(content: str) -> str:
-        match = re.match(r"^\[([^\]]+)\]", content or "")
-        return match.group(1) if match else ""
-
-    def get_mentioned_agent_name(content: str) -> str:
-        match = re.match(r"^@(\S+)", content or "")
-        return match.group(1) if match else ""
-
     messages = []
     rows = msg_result.all()
     rows.sort(key=lambda row: row.ChatMessage.id)
@@ -297,20 +288,6 @@ async def get_room_messages(
             else None,
             "display_order": msg.ChatMessage.id * 10,
         })
-
-    # Legacy data from the previous WebSocket flow can have the AI reply inserted
-    # immediately before its @ mention. Keep DB ids intact, but fix display order.
-    for idx in range(len(messages) - 1):
-        current = messages[idx]
-        next_msg = messages[idx + 1]
-        if current["user_id"] != 0 or not str(next_msg["content"]).startswith("@"):
-            continue
-        ai_agent = get_ai_agent_name(current["content"])
-        mentioned_agent = get_mentioned_agent_name(next_msg["content"])
-        if ai_agent and mentioned_agent and ai_agent != mentioned_agent:
-            continue
-        current["display_order"] = next_msg["id"] * 10 + 1
-        next_msg["display_order"] = current["id"] * 10
 
     messages.sort(key=lambda item: item["display_order"])
 

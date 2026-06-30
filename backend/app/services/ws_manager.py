@@ -21,7 +21,8 @@ class ConnectionManager:
 
     def disconnect(self, websocket: WebSocket, room_id: int):
         if room_id in self.active_connections:
-            self.active_connections[room_id].remove(websocket)
+            if websocket in self.active_connections[room_id]:
+                self.active_connections[room_id].remove(websocket)
             if not self.active_connections[room_id]:
                 del self.active_connections[room_id]
 
