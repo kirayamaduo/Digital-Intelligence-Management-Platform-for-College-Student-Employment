@@ -2,163 +2,158 @@
   <div class="cleaning-page page-container">
     <div class="page-head">
       <div>
-        <h2 class="section-title">数据清洗工作台</h2>
-        <p class="page-subtitle">结构化岗位数据走内置 ODS→DWD 管道；海量非结构化和多模态数据由清洗 Agent 生成可执行配置与脚本。</p>
+        <h2 class="section-title">数据清洗</h2>
+        <p class="page-subtitle">从业务目标出发生成清洗方案。技术配置和脚本保留在高级信息里，日常使用只需要选择场景、确认方案、执行或交付。</p>
       </div>
       <div class="head-actions">
-        <button class="btn" @click="refreshAll">刷新</button>
-        <button class="btn btn-primary" @click="runPipeline">运行内置岗位管道</button>
+        <button class="btn" @click="refreshAll">刷新状态</button>
+        <button class="btn btn-primary" @click="runPipeline">清洗岗位数据</button>
       </div>
     </div>
 
-    <div class="stat-grid">
-      <div class="card stat-card">
-        <div class="stat-value">{{ stats.total_raw }}</div>
-        <div class="stat-label">原始记录 ODS</div>
-        <div class="stat-desc">待处理 {{ stats.pending_raw || 0 }}</div>
+    <div class="health-strip">
+      <div>
+        <span class="health-label">待清洗原始数据</span>
+        <strong>{{ stats.pending_raw || 0 }}</strong>
+        <small>共 {{ stats.total_raw || 0 }} 条</small>
       </div>
-      <div class="card stat-card">
-        <div class="stat-value">{{ stats.total_cleaned }}</div>
-        <div class="stat-label">清洗后 DWD</div>
-        <div class="stat-desc">{{ stats.cities?.length || 0 }} 个城市</div>
+      <div>
+        <span class="health-label">已整理入库</span>
+        <strong>{{ stats.total_cleaned || 0 }}</strong>
+        <small>岗位、知识库可继续消费</small>
       </div>
-      <div class="card stat-card">
-        <div class="stat-value">{{ enabledRules }}/{{ rules.length }}</div>
-        <div class="stat-label">启用规则</div>
-        <div class="stat-desc">结构化字段标准化</div>
+      <div>
+        <span class="health-label">清洗规则</span>
+        <strong>{{ enabledRules }}/{{ rules.length }}</strong>
+        <small>用于字段标准化</small>
       </div>
-      <div class="card stat-card">
-        <div class="stat-value">{{ installedToolCount }}</div>
-        <div class="stat-label">外部框架可用</div>
-        <div class="stat-desc">Data-Juicer / Dolma / TextDedup</div>
-      </div>
-    </div>
-
-    <div class="toolkit-grid">
-      <div v-for="tool in toolkits" :key="tool.id" class="toolkit-card" :class="{ active: plan?.recommended_toolkit === tool.id }">
-        <div class="toolkit-title">
-          <strong>{{ tool.name }}</strong>
-          <span class="tag" :class="toolStatusClass(tool)">{{ toolStatusText(tool) }}</span>
-        </div>
-        <p>{{ tool.best_for }}</p>
-        <div class="toolkit-meta">
-          <span>{{ tool.scale }}</span>
-          <span>{{ tool.modalities?.join(' / ') }}</span>
-        </div>
+      <div>
+        <span class="health-label">外部清洗能力</span>
+        <strong>{{ externalReadyText }}</strong>
+        <small>只在大规模任务时启用</small>
       </div>
     </div>
 
-    <div class="workspace-grid">
-      <section class="card builder-card">
-        <div class="card-header">
-          <span class="card-title">清洗 Agent 方案生成</span>
-        </div>
-        <div class="form-group">
-          <label class="form-label">业务目标</label>
-          <textarea v-model="planForm.objective" class="form-input" rows="4"
-            placeholder="例如：清洗网页抓取的就业政策文本，过滤噪声、去重、识别中文、保留可进入 RAG 的高质量段落。"></textarea>
-        </div>
-        <div class="form-grid">
-          <div class="form-group">
-            <label class="form-label">数据类型</label>
-            <select v-model="planForm.data_type" class="form-input">
-              <option value="auto">自动判断</option>
-              <option value="structured">结构化岗位数据</option>
-              <option value="unstructured">非结构化文本</option>
-              <option value="web">网页语料</option>
-              <option value="multimodal">多模态数据</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">规模</label>
-            <select v-model="planForm.scale" class="form-input">
-              <option value="small">小批量</option>
-              <option value="medium">中等规模</option>
-              <option value="large">大规模</option>
-              <option value="very_large">TB 级以上</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-grid">
-          <div class="form-group">
-            <label class="form-label">输入路径</label>
-            <input v-model="planForm.input_path" class="form-input" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">输出路径</label>
-            <input v-model="planForm.output_path" class="form-input" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label class="form-label">约束</label>
-          <input v-model="planForm.constraints" class="form-input" placeholder="例如：保留中文、不要丢政策时间、需要记录过滤原因、产物导入知识库" />
-        </div>
-        <div class="quick-row">
-          <button class="btn btn-sm" @click="fillScenario('jobs')">岗位 ODS</button>
-          <button class="btn btn-sm" @click="fillScenario('rag')">RAG 文档</button>
-          <button class="btn btn-sm" @click="fillScenario('web')">网页语料</button>
-          <button class="btn btn-sm" @click="fillScenario('dedup')">专项去重</button>
-        </div>
-        <button class="btn btn-primary generate-btn" :disabled="planning || !planForm.objective.trim()" @click="generatePlan">
-          {{ planning ? '生成中...' : '生成清洗方案、配置与脚本' }}
+    <section class="card scenario-card">
+      <div class="card-header">
+        <span class="card-title">选择要处理的数据</span>
+      </div>
+      <div class="scenario-grid">
+        <button v-for="item in scenarios" :key="item.key" class="scenario-tile"
+          :class="{ active: activeScenario === item.key }"
+          @click="chooseScenario(item.key)">
+          <span>{{ item.title }}</span>
+          <strong>{{ item.action }}</strong>
+          <small>{{ item.desc }}</small>
         </button>
-        <div v-if="planMessage" class="message">{{ planMessage }}</div>
+      </div>
+    </section>
+
+    <div class="main-grid">
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">清洗需求</span>
+        </div>
+        <div class="form-group">
+          <label class="form-label">你希望清洗后得到什么</label>
+          <textarea v-model="planForm.objective" class="form-input" rows="5"
+            placeholder="例如：把政策公告清洗成适合知识库检索的段落，去掉导航、广告、重复内容，并保留来源链接和发布时间。"></textarea>
+        </div>
+        <div class="soft-options">
+          <label>
+            <span>数据规模</span>
+            <select v-model="planForm.scale" class="form-input">
+              <option value="small">少量，先试跑</option>
+              <option value="medium">日常批量</option>
+              <option value="large">大量文档</option>
+              <option value="very_large">超大规模</option>
+            </select>
+          </label>
+          <label>
+            <span>清洗结果</span>
+            <select v-model="resultTarget" class="form-input" @change="syncTarget">
+              <option value="job_dwd">进入岗位库</option>
+              <option value="rag">进入知识库</option>
+              <option value="dedup">生成去重结果</option>
+              <option value="export">导出清洗文件</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="form-label">特别要求</label>
+          <input v-model="planForm.constraints" class="form-input" placeholder="例如：不要误删政策条款；需要记录过滤原因；先抽样审核再全量处理。" />
+        </div>
+        <button class="btn btn-primary full-btn" :disabled="planning || !planForm.objective.trim()" @click="generatePlan">
+          {{ planning ? '正在生成方案...' : '生成清洗方案' }}
+        </button>
+        <div v-if="planMessage" class="inline-message">{{ planMessage }}</div>
       </section>
 
-      <section class="card result-card">
+      <section class="card">
         <div class="card-header">
-          <span class="card-title">方案草稿</span>
-          <button v-if="plan" class="btn btn-sm" @click="copyActiveArtifact">复制当前内容</button>
+          <span class="card-title">执行方案</span>
+          <button v-if="plan" class="btn btn-sm" @click="showAdvanced = !showAdvanced">
+            {{ showAdvanced ? '收起高级信息' : '查看高级信息' }}
+          </button>
         </div>
-        <div v-if="!plan" class="empty-panel">
-          先描述业务目标，清洗 Agent 会给出推荐框架、执行阶段、质量门禁和脚本草稿。
+        <div v-if="!plan" class="empty-plan">
+          选择场景后生成方案。这里会展示普通管理员能看懂的执行步骤、检查点和下一步动作。
         </div>
         <template v-else>
-          <div class="plan-summary">
-            <span class="tag tag-info">{{ toolkitName(plan.recommended_toolkit) }}</span>
-            <strong>{{ plan.title }}</strong>
-            <p>{{ plan.summary }}</p>
+          <div class="plan-header">
+            <span class="status-pill">{{ businessToolkitName(plan.recommended_toolkit) }}</span>
+            <div>
+              <strong>{{ plan.title || '清洗方案草稿' }}</strong>
+              <p>{{ plan.summary }}</p>
+            </div>
           </div>
-          <div class="tabs">
-            <button v-for="tab in tabs" :key="tab.key" class="tab-btn" :class="{ active: activeTab === tab.key }" @click="activeTab = tab.key">
-              {{ tab.label }}
-            </button>
-          </div>
-          <div v-if="activeTab === 'stages'" class="stage-list">
-            <div v-for="(stage, index) in plan.stages || []" :key="index" class="stage-item">
+
+          <div class="step-list">
+            <div v-for="(step, index) in normalizedStages" :key="index" class="step-item">
               <span>{{ index + 1 }}</span>
               <div>
-                <strong>{{ stage.name }}</strong>
-                <p>{{ stage.output || stage.description }}</p>
+                <strong>{{ step.name }}</strong>
+                <p>{{ step.output }}</p>
               </div>
             </div>
-            <div class="quality-box">
-              <strong>质量门禁</strong>
-              <ul>
-                <li v-for="gate in plan.quality_gates || []" :key="gate">{{ gate }}</li>
-              </ul>
-            </div>
           </div>
-          <pre v-else class="artifact"><code>{{ activeArtifact }}</code></pre>
+
+          <div class="check-panel">
+            <strong>上线前确认</strong>
+            <ul>
+              <li v-for="gate in normalizedGates" :key="gate">{{ gate }}</li>
+            </ul>
+          </div>
+
+          <div class="action-row">
+            <button class="btn btn-primary" v-if="canRunInternalPlan" @click="runPipeline">按此方案清洗岗位数据</button>
+            <button class="btn" @click="copyPlanSummary">复制方案摘要</button>
+            <button class="btn" @click="copyActiveArtifact">复制交付文件</button>
+          </div>
+
+          <div v-if="showAdvanced" class="advanced-box">
+            <div class="tabs">
+              <button v-for="tab in tabs" :key="tab.key" class="tab-btn" :class="{ active: activeTab === tab.key }" @click="activeTab = tab.key">
+                {{ tab.label }}
+              </button>
+            </div>
+            <pre class="artifact"><code>{{ activeArtifact }}</code></pre>
+          </div>
         </template>
       </section>
     </div>
 
-    <div class="lower-grid">
+    <div class="secondary-grid">
       <section class="card">
         <div class="card-header">
-          <span class="card-title">结构化规则</span>
+          <span class="card-title">清洗规则</span>
           <button class="btn btn-sm btn-primary" @click="openRuleDialog">+ 新建规则</button>
         </div>
         <div class="rule-list">
           <div v-for="rule in rules" :key="rule.id" class="rule-item" :class="{ disabled: !rule.enabled }">
             <div>
-              <div class="rule-title">
-                <span class="tag">{{ rule.field }}</span>
-                <span class="tag tag-info">{{ rule.rule_type }}</span>
-                <strong>{{ rule.name }}</strong>
-              </div>
-              <p>{{ rule.description || rule.pattern || mappingPreview(rule.mapping) || '未填写说明' }}</p>
+              <strong>{{ rule.name }}</strong>
+              <p>{{ fieldLabel(rule.field) }} · {{ ruleTypeLabel(rule.rule_type) }} · {{ rule.description || rule.pattern || mappingPreview(rule.mapping) || '未填写说明' }}</p>
             </div>
             <div class="rule-actions">
               <button class="btn btn-text btn-xs" @click="toggleRule(rule)">{{ rule.enabled ? '禁用' : '启用' }}</button>
@@ -166,29 +161,28 @@
               <button class="btn btn-text btn-xs danger" @click="deleteRule(rule)">删除</button>
             </div>
           </div>
-          <div v-if="!rules.length" class="empty-panel small">暂无规则。结构化岗位数据可先用内置管道，再按异常样本补规则。</div>
+          <div v-if="!rules.length" class="empty-small">暂无规则。先跑一轮清洗，再根据异常样本补充规则。</div>
         </div>
       </section>
 
       <section class="card">
         <div class="card-header">
-          <span class="card-title">清洗数据预览</span>
+          <span class="card-title">最近清洗结果</span>
           <button class="btn btn-sm" @click="fetchCleanedJobs">刷新</button>
         </div>
-        <table class="data-table">
+        <table class="data-table compact-table">
           <thead>
-            <tr><th>标题</th><th>公司</th><th>薪资</th><th>城市</th><th>分类</th></tr>
+            <tr><th>标题</th><th>公司</th><th>城市</th><th>分类</th></tr>
           </thead>
           <tbody>
             <tr v-for="job in cleanedJobs" :key="job.id">
               <td>{{ job.title }}</td>
               <td>{{ job.company || '-' }}</td>
-              <td><span class="tag tag-success">{{ job.salary_display || salaryText(job) }}</span></td>
-              <td>{{ job.city }}</td>
-              <td><span class="tag tag-info">{{ job.category }}</span></td>
+              <td>{{ job.city || '-' }}</td>
+              <td><span class="tag tag-info">{{ job.category || '-' }}</span></td>
             </tr>
             <tr v-if="!cleanedJobs.length">
-              <td colspan="5" class="empty-cell">暂无 DWD 数据。可先运行采集或内置岗位管道。</td>
+              <td colspan="4" class="empty-cell">暂无清洗结果。</td>
             </tr>
           </tbody>
         </table>
@@ -206,9 +200,9 @@
             <label class="form-label">规则名称</label>
             <input v-model="ruleForm.name" class="form-input" required placeholder="例如：成都城市标准化" />
           </div>
-          <div class="form-grid">
-            <div class="form-group">
-              <label class="form-label">作用字段</label>
+          <div class="soft-options">
+            <label>
+              <span>字段</span>
               <select v-model="ruleForm.field" class="form-input">
                 <option value="title">标题</option>
                 <option value="company">公司</option>
@@ -217,35 +211,34 @@
                 <option value="education">学历</option>
                 <option value="experience">经验</option>
               </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">规则类型</label>
+            </label>
+            <label>
+              <span>处理方式</span>
               <select v-model="ruleForm.rule_type" class="form-input">
                 <option value="replace">替换</option>
-                <option value="regex">正则</option>
+                <option value="regex">按正则替换</option>
                 <option value="map">映射表</option>
                 <option value="remove">移除</option>
               </select>
-            </div>
+            </label>
           </div>
           <div v-if="ruleForm.rule_type === 'map'" class="form-group">
             <label class="form-label">映射表 JSON</label>
-            <textarea v-model="ruleForm.mappingText" class="form-input code-input" rows="4"
-              placeholder='{"成都市":"成都","四川成都":"成都"}'></textarea>
+            <textarea v-model="ruleForm.mappingText" class="form-input code-input" rows="4" placeholder='{"成都市":"成都","四川成都":"成都"}'></textarea>
           </div>
-          <div v-else class="form-grid">
-            <div class="form-group">
-              <label class="form-label">匹配模式</label>
+          <div v-else class="soft-options">
+            <label>
+              <span>匹配内容</span>
               <input v-model="ruleForm.pattern" class="form-input" placeholder="例如：成都市|四川成都" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">替换为</label>
+            </label>
+            <label>
+              <span>替换为</span>
               <input v-model="ruleForm.replacement" class="form-input" placeholder="例如：成都" />
-            </div>
+            </label>
           </div>
           <div class="form-group">
             <label class="form-label">说明</label>
-            <input v-model="ruleForm.description" class="form-input" placeholder="规则作用说明..." />
+            <input v-model="ruleForm.description" class="form-input" placeholder="这条规则解决什么问题" />
           </div>
           <div class="dialog-actions">
             <button type="button" class="btn" @click="showAddRule = false">取消</button>
@@ -258,7 +251,7 @@
     <div v-if="pipelineResult" class="dialog-overlay" @click.self="pipelineResult = null">
       <div class="card result-dialog">
         <div class="card-header">
-          <span class="card-title">内置管道运行结果</span>
+          <span class="card-title">清洗完成</span>
           <button class="btn btn-text" @click="pipelineResult = null">关闭</button>
         </div>
         <div class="result-stats">
@@ -267,7 +260,7 @@
           <div><strong>{{ pipelineResult.duplicates_skipped }}</strong><span>去重</span></div>
           <div><strong>{{ pipelineResult.errors }}</strong><span>错误</span></div>
         </div>
-        <button class="btn btn-primary full-btn" @click="pipelineResult = null">确认</button>
+        <button class="btn btn-primary full-btn" @click="pipelineResult = null">知道了</button>
       </div>
     </div>
   </div>
@@ -283,21 +276,24 @@ const cleanedJobs = ref<any[]>([])
 const toolkits = ref<any[]>([])
 const environment = ref<Record<string, boolean>>({})
 const plan = ref<any>(null)
-const activeTab = ref('stages')
+const activeTab = ref('script')
+const activeScenario = ref('rag')
+const resultTarget = ref('rag')
 const planning = ref(false)
 const planMessage = ref('')
+const showAdvanced = ref(false)
 const showAddRule = ref(false)
 const editingRule = ref<any>(null)
 const pipelineResult = ref<any>(null)
 
 const planForm = ref({
   objective: '',
-  data_type: 'auto',
-  scale: 'medium',
+  data_type: 'unstructured',
+  scale: 'large',
   modalities: ['text'],
   source_format: 'jsonl',
-  input_path: 'data/raw/input.jsonl',
-  output_path: 'data/cleaned/output.jsonl',
+  input_path: 'data/raw/policies.jsonl',
+  output_path: 'data/cleaned/policies_for_rag.jsonl',
   constraints: '',
 })
 
@@ -311,22 +307,70 @@ const ruleForm = ref({
   description: '',
 })
 
+const scenarios = [
+  {
+    key: 'jobs',
+    title: '岗位数据',
+    action: '整理入岗位库',
+    desc: '清洗招聘岗位、薪资、城市、学历等字段。',
+  },
+  {
+    key: 'rag',
+    title: '知识库资料',
+    action: '整理成可检索文档',
+    desc: '清洗政策、公告、网页正文，进入 RAG。',
+  },
+  {
+    key: 'dedup',
+    title: '重复内容',
+    action: '合并和去重',
+    desc: '减少重复召回、重复政策和相似段落。',
+  },
+  {
+    key: 'web',
+    title: '大批量网页',
+    action: '先出执行方案',
+    desc: '适合海量网页、文档、多来源数据治理。',
+  },
+]
+
 const tabs = [
-  { key: 'stages', label: '阶段' },
-  { key: 'yaml', label: 'YAML' },
-  { key: 'toml', label: 'TOML' },
-  { key: 'script', label: '脚本' },
+  { key: 'script', label: '交付脚本' },
+  { key: 'yaml', label: '配置 YAML' },
+  { key: 'toml', label: '去重配置' },
 ]
 
 const enabledRules = computed(() => rules.value.filter(r => r.enabled).length)
-const installedToolCount = computed(() => Object.values(environment.value).filter(Boolean).length)
+const externalReadyText = computed(() => {
+  const count = Object.entries(environment.value).filter(([key, ready]) => key !== 'ray' && key !== 'pyspark' && ready).length
+  return count ? `${count} 项` : '按需接入'
+})
+const normalizedStages = computed(() => {
+  const stages = Array.isArray(plan.value?.stages) ? plan.value.stages : []
+  if (stages.length) {
+    return stages.map((item: any) => ({
+      name: item.name || item.title || '执行步骤',
+      output: item.output || item.description || item.owner || '完成该阶段产物',
+    }))
+  }
+  return [
+    { name: '抽样检查', output: '先看样本质量和常见脏数据。' },
+    { name: '生成方案', output: '生成规则、配置或脚本草稿。' },
+    { name: '小批试跑', output: '确认误删率、去重率和保留字段。' },
+    { name: '全量处理', output: '通过后再全量执行并回流业务系统。' },
+  ]
+})
+const normalizedGates = computed(() => {
+  const gates = Array.isArray(plan.value?.quality_gates) ? plan.value.quality_gates : []
+  return gates.length ? gates : ['先用样本试跑', '保留来源和过滤原因', '人工确认后再全量执行']
+})
 const activeArtifact = computed(() => {
   if (!plan.value) return ''
-  if (activeTab.value === 'yaml') return plan.value.yaml_config || '当前方案不需要 YAML 配置。'
-  if (activeTab.value === 'toml') return plan.value.toml_config || '当前方案不需要 TOML 配置。'
-  if (activeTab.value === 'script') return plan.value.runner_script || '当前方案暂无脚本。'
-  return JSON.stringify(plan.value.stages || [], null, 2)
+  if (activeTab.value === 'yaml') return plan.value.yaml_config || '该方案暂无 YAML 配置。'
+  if (activeTab.value === 'toml') return plan.value.toml_config || '该方案暂无 TOML 配置。'
+  return plan.value.runner_script || '该方案暂无脚本。'
 })
+const canRunInternalPlan = computed(() => plan.value?.recommended_toolkit === 'internal_job_pipeline')
 
 async function fetchStats() {
   try {
@@ -344,7 +388,7 @@ async function fetchRules() {
 
 async function fetchCleanedJobs() {
   try {
-    const res: any = await api.get('/api/v1/datacollection/jobs?page_size=12')
+    const res: any = await api.get('/api/v1/datacollection/jobs?page_size=10')
     cleanedJobs.value = res.data?.items || []
   } catch {}
 }
@@ -364,48 +408,64 @@ function refreshAll() {
   fetchToolkits()
 }
 
+function chooseScenario(key: string) {
+  activeScenario.value = key
+  fillScenario(key)
+}
+
 function fillScenario(type: string) {
   if (type === 'jobs') {
+    resultTarget.value = 'job_dwd'
     planForm.value = {
       ...planForm.value,
-      objective: '清洗结构化招聘岗位 ODS 数据，标准化薪资、城市、学历和岗位分类，去重后写入 DWD 并进入岗位知识库。',
+      objective: '把采集来的招聘岗位整理成可搜索、可推荐、可进入知识库的标准岗位数据，重点处理薪资、城市、学历、岗位分类和重复岗位。',
       data_type: 'structured',
       scale: 'medium',
       input_path: 'database:odds_collected_records',
       output_path: 'database:dwd_job_posts',
-      constraints: '必须保留 source_url，清洗后自动进入向量库和 RAG。',
+      constraints: '保留来源链接，清洗后写入岗位库并进入向量库。',
     }
-  } else if (type === 'rag') {
+  } else if (type === 'dedup') {
+    resultTarget.value = 'dedup'
     planForm.value = {
       ...planForm.value,
-      objective: '清洗就业政策、招聘公告、学校通知等非结构化文本，过滤导航噪声、重复段落和低质量内容，产物进入 RAG 知识库。',
-      data_type: 'unstructured',
-      scale: 'large',
-      input_path: 'data/raw/policies.jsonl',
-      output_path: 'data/cleaned/policies_for_rag.jsonl',
-      constraints: '保留标题、发布时间、来源链接，记录过滤原因。',
-    }
-  } else if (type === 'web') {
-    planForm.value = {
-      ...planForm.value,
-      objective: '处理网页抓取的大规模中文语料，做语言识别、广告噪声过滤、质量评分、近重复去重和安全过滤。',
-      data_type: 'web',
-      scale: 'very_large',
-      input_path: 's3://careerplan/raw-web/*.jsonl',
-      output_path: 's3://careerplan/clean-web/',
-      constraints: '可分布式执行，先小样本验收，再全量运行。',
-    }
-  } else {
-    planForm.value = {
-      ...planForm.value,
-      objective: '对已有文本知识库做精确去重、近重复去重和语义聚类去重，减少 RAG 重复召回。',
+      objective: '对知识库切片和政策文档做重复内容治理，减少重复召回，保留更完整、更权威的版本。',
       data_type: 'unstructured',
       scale: 'large',
       input_path: 'data/knowledge/chunks.jsonl',
       output_path: 'data/knowledge/chunks_dedup.jsonl',
-      constraints: '不要误删政策条款，阈值需要可调并输出重复簇报告。',
+      constraints: '不要误删政策条款，输出重复簇报告，阈值需要能调整。',
+    }
+  } else if (type === 'web') {
+    resultTarget.value = 'export'
+    planForm.value = {
+      ...planForm.value,
+      objective: '治理大批量网页抓取内容，过滤广告、导航、乱码、低质量页面和重复页面，产出可继续入库的干净语料。',
+      data_type: 'web',
+      scale: 'very_large',
+      input_path: 'data/raw/web/*.jsonl',
+      output_path: 'data/cleaned/web/',
+      constraints: '先抽样审核再全量执行，所有丢弃内容要记录原因。',
+    }
+  } else {
+    resultTarget.value = 'rag'
+    planForm.value = {
+      ...planForm.value,
+      objective: '把就业政策、招聘公告、学校通知等资料整理成适合知识库检索的高质量段落，去掉导航噪声、重复段落和低价值内容。',
+      data_type: 'unstructured',
+      scale: 'large',
+      input_path: 'data/raw/policies.jsonl',
+      output_path: 'data/cleaned/policies_for_rag.jsonl',
+      constraints: '保留标题、发布时间、来源链接，记录过滤原因，产物进入 RAG 知识库。',
     }
   }
+}
+
+function syncTarget() {
+  if (resultTarget.value === 'job_dwd') planForm.value.output_path = 'database:dwd_job_posts'
+  if (resultTarget.value === 'rag') planForm.value.output_path = 'data/cleaned/for_rag.jsonl'
+  if (resultTarget.value === 'dedup') planForm.value.output_path = 'data/cleaned/dedup.jsonl'
+  if (resultTarget.value === 'export') planForm.value.output_path = 'data/cleaned/export.jsonl'
 }
 
 async function generatePlan() {
@@ -415,8 +475,9 @@ async function generatePlan() {
   try {
     const res: any = await api.post('/api/v1/datacollection/cleaning/plan', planForm.value)
     plan.value = res.data
-    activeTab.value = 'stages'
-    planMessage.value = res.message || '已生成方案草稿'
+    activeTab.value = plan.value?.runner_script ? 'script' : 'yaml'
+    showAdvanced.value = false
+    planMessage.value = '已生成清洗方案，请先检查步骤和上线前确认项。'
   } catch {
     planMessage.value = '生成方案失败'
   } finally {
@@ -494,18 +555,24 @@ async function deleteRule(rule: any) {
   } catch {}
 }
 
-function toolkitName(id: string) {
-  return toolkits.value.find(t => t.id === id)?.name || id || '未选择'
+function businessToolkitName(id: string) {
+  const map: Record<string, string> = {
+    internal_job_pipeline: '可直接执行',
+    data_juicer: '需交付批处理',
+    dolma: '需交付大规模语料处理',
+    text_dedup: '需交付去重处理',
+  }
+  return map[id] || '方案草稿'
 }
 
-function toolStatusText(tool: any) {
-  if (tool.status === 'ready') return '内置可用'
-  return environment.value[tool.id] ? '已安装' : '外部框架'
+function fieldLabel(field: string) {
+  const map: Record<string, string> = { title: '标题', company: '公司', salary_text: '薪资', city: '城市', education: '学历', experience: '经验' }
+  return map[field] || field
 }
 
-function toolStatusClass(tool: any) {
-  if (tool.status === 'ready' || environment.value[tool.id]) return 'tag-success'
-  return 'tag-warning'
+function ruleTypeLabel(type: string) {
+  const map: Record<string, string> = { replace: '替换', regex: '正则', map: '映射', remove: '移除' }
+  return map[type] || type
 }
 
 function mappingPreview(mapping: any) {
@@ -513,17 +580,29 @@ function mappingPreview(mapping: any) {
   return Object.keys(mapping).slice(0, 3).join(', ')
 }
 
-function salaryText(job: any) {
-  if (job.salary_min && job.salary_max) return `${job.salary_min}-${job.salary_max}K`
-  if (job.salary_min) return `${job.salary_min}K起`
-  if (job.salary_max) return `至${job.salary_max}K`
-  return '面议'
+async function copyPlanSummary() {
+  if (!plan.value) return
+  const text = [
+    plan.value.title || '清洗方案',
+    plan.value.summary || '',
+    '',
+    ...normalizedStages.value.map((item, index) => `${index + 1}. ${item.name}: ${item.output}`),
+    '',
+    '上线前确认：',
+    ...normalizedGates.value.map(item => `- ${item}`),
+  ].join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    planMessage.value = '已复制方案摘要'
+  } catch {
+    planMessage.value = '复制失败，可手动选择内容'
+  }
 }
 
 async function copyActiveArtifact() {
   try {
     await navigator.clipboard.writeText(activeArtifact.value)
-    planMessage.value = '已复制当前内容'
+    planMessage.value = '已复制交付文件'
   } catch {
     planMessage.value = '复制失败，可手动选择内容'
   }
@@ -539,76 +618,98 @@ onMounted(() => {
 .page-head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
   gap: 16px;
+  align-items: flex-start;
   margin-bottom: 16px;
 }
 .page-subtitle {
   margin: -4px 0 0;
   color: var(--text-tertiary);
   font-size: 13px;
+  line-height: 1.6;
 }
-.head-actions, .quick-row, .dialog-actions {
+.head-actions, .action-row, .dialog-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
-.stat-desc {
-  font-size: 12px;
-  color: var(--text-tertiary);
-  margin-top: 2px;
-}
-.toolkit-grid {
+.health-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin: 16px 0;
+  margin-bottom: 16px;
 }
-.toolkit-card {
+.health-strip > div {
   border: 1px solid var(--border-light);
   background: var(--bg-primary);
-  padding: 12px;
+  padding: 12px 14px;
 }
-.toolkit-card.active {
-  border-color: var(--accent-sage);
-  box-shadow: inset 0 0 0 1px var(--accent-sage);
-}
-.toolkit-title {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  align-items: center;
-}
-.toolkit-card p {
-  margin: 8px 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.5;
-}
-.toolkit-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.health-label, .health-strip small {
+  display: block;
   color: var(--text-tertiary);
   font-size: 12px;
 }
-.workspace-grid, .lower-grid {
+.health-strip strong {
+  display: block;
+  margin: 6px 0 2px;
+  font-size: 22px;
+  color: var(--text-primary);
+}
+.scenario-card {
+  margin-bottom: 16px;
+}
+.scenario-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.scenario-tile {
+  text-align: left;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  padding: 12px;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+.scenario-tile.active {
+  border-color: var(--accent-sage);
+  box-shadow: inset 0 0 0 1px var(--accent-sage);
+}
+.scenario-tile span, .scenario-tile small {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.scenario-tile strong {
+  display: block;
+  margin: 6px 0;
+  font-size: 15px;
+}
+.main-grid, .secondary-grid {
   display: grid;
   grid-template-columns: minmax(360px, 0.9fr) minmax(520px, 1.1fr);
   gap: 20px;
   align-items: start;
 }
-.lower-grid { margin-top: 20px; }
-.form-grid {
+.secondary-grid {
+  margin-top: 20px;
+}
+.soft-options {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
-.generate-btn, .full-btn {
+.soft-options label span {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.full-btn {
   width: 100%;
   margin-top: 12px;
 }
-.message {
+.inline-message {
   margin-top: 10px;
   padding: 8px 10px;
   border: 1px solid var(--border-light);
@@ -616,31 +717,84 @@ onMounted(() => {
   color: var(--text-secondary);
   font-size: 12px;
 }
-.empty-panel {
-  padding: 48px 16px;
+.empty-plan, .empty-small {
+  padding: 36px 14px;
   text-align: center;
   color: var(--text-tertiary);
   font-size: 14px;
 }
-.empty-panel.small { padding: 24px 12px; }
-.plan-summary {
-  padding: 10px 0 12px;
+.empty-small {
+  padding: 22px 12px;
+}
+.plan-header {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  align-items: start;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--border-light);
 }
-.plan-summary strong {
-  display: block;
-  margin-top: 8px;
-}
-.plan-summary p {
-  margin: 6px 0 0;
+.plan-header p {
+  margin: 5px 0 0;
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.6;
 }
+.status-pill {
+  border: 1px solid var(--accent-sage);
+  color: var(--accent-sage);
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+.step-item {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 10px;
+}
+.step-item > span {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  font-size: 12px;
+}
+.step-item p {
+  margin: 3px 0 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.check-panel {
+  margin: 14px 0;
+  padding: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+}
+.check-panel ul {
+  margin: 8px 0 0 18px;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.advanced-box {
+  margin-top: 14px;
+  border-top: 1px solid var(--border-light);
+  padding-top: 12px;
+}
 .tabs {
   display: flex;
   gap: 6px;
-  margin: 12px 0;
+  margin-bottom: 10px;
 }
 .tab-btn {
   border: 1px solid var(--border-light);
@@ -654,48 +808,8 @@ onMounted(() => {
   border-color: var(--accent-sage);
   color: var(--text-primary);
 }
-.stage-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.stage-item {
-  display: grid;
-  grid-template-columns: 28px 1fr;
-  gap: 10px;
-  align-items: start;
-}
-.stage-item > span {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
-  font-size: 12px;
-}
-.stage-item p {
-  margin: 3px 0 0;
-  color: var(--text-tertiary);
-  font-size: 12px;
-}
-.quality-box {
-  margin-top: 4px;
-  padding: 10px 12px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
-}
-.quality-box ul {
-  margin: 8px 0 0 18px;
-  padding: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.7;
-}
 .artifact {
-  min-height: 360px;
-  max-height: 520px;
+  max-height: 360px;
   overflow: auto;
   background: #111827;
   color: #e5e7eb;
@@ -704,7 +818,7 @@ onMounted(() => {
   line-height: 1.6;
 }
 .rule-list {
-  max-height: 420px;
+  max-height: 360px;
   overflow-y: auto;
 }
 .rule-item {
@@ -714,12 +828,8 @@ onMounted(() => {
   padding: 10px 0;
   border-bottom: 1px solid var(--border-light);
 }
-.rule-item.disabled { opacity: 0.55; }
-.rule-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.rule-item.disabled {
+  opacity: 0.55;
 }
 .rule-item p {
   margin: 4px 0 0;
@@ -735,10 +845,15 @@ onMounted(() => {
   font-size: 11px;
   padding: 2px 6px;
 }
-.danger { color: var(--danger); }
+.danger {
+  color: var(--danger);
+}
+.compact-table td {
+  font-size: 13px;
+}
 .empty-cell {
   text-align: center;
-  padding: 40px;
+  padding: 36px;
   color: var(--text-tertiary);
 }
 .dialog-card, .result-dialog {
@@ -771,11 +886,11 @@ onMounted(() => {
   font-size: 12px;
 }
 @media (max-width: 1180px) {
-  .toolkit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .workspace-grid, .lower-grid { grid-template-columns: 1fr; }
+  .health-strip, .scenario-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .main-grid, .secondary-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
   .page-head { flex-direction: column; }
-  .toolkit-grid, .form-grid { grid-template-columns: 1fr; }
+  .health-strip, .scenario-grid, .soft-options { grid-template-columns: 1fr; }
 }
 </style>
