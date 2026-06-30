@@ -48,11 +48,14 @@
       <div class="card-header">
         <span class="card-title">查询结果</span>
         <span class="tag tag-success">只读查询 · 已自动 LIMIT</span>
-        <span v-if="result.query_mode" class="tag" :class="result.query_mode === 'llm' ? 'tag-info' : 'tag-warning'" style="margin-left:8px;">
-          {{ result.query_mode === 'llm' ? 'LLM Text-to-SQL' : '规则兜底' }}
+        <span v-if="result.query_mode" class="tag" :class="queryModeClass" style="margin-left:8px;">
+          {{ queryModeLabel }}
         </span>
+        <span v-if="result.match_mode === 'relaxed'" class="tag tag-warning" style="margin-left:8px;">近似匹配</span>
         <span v-if="result.replay" class="tag tag-warning" style="margin-left:8px;">历史回看 · 当时前 5 行预览</span>
       </div>
+
+      <div v-if="result.match_note" class="notice info" style="margin-bottom:12px;">{{ result.match_note }}</div>
 
       <div class="sql-block">{{ result.generated_sql }}</div>
       <div class="ai-markdown" style="color:var(--text-primary);margin-bottom:12px;" v-html="renderAi(result.explanation || '')"></div>
@@ -76,7 +79,20 @@
         <div v-else class="state-panel">
           <div class="state-icon">0</div>
           <div class="state-title">本次查询没有结果</div>
-          <div class="state-copy">可以去掉城市、薪资或时间限制后再问一次，或换成“分布 / 趋势 / Top N”这类问题。</div>
+          <div class="state-copy">{{ emptyStateCopy }}</div>
+          <div v-if="result.hints?.city_categories?.length" class="hint-grid">
+            <div class="hint-title">{{ result.hints.city }} 样本中可用岗位类别：</div>
+            <button
+              v-for="c in result.hints.city_categories"
+              :key="c.category"
+              class="prompt-chip"
+              @click="applyHint(`${result.hints.city}${c.category}岗位平均薪资是多少？`)"
+            >{{ c.category }} ({{ c.count }})</button>
+          </div>
+          <div v-if="result.hints?.suggestions?.length" class="hint-grid" style="margin-top:12px;">
+            <div class="hint-title">也可以试试：</div>
+            <button v-for="s in result.hints.suggestions" :key="s" class="prompt-chip" @click="applyHint(s)">{{ s }}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -110,7 +126,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted, computed } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
 import { chartBaseOption, chartColors } from '../../utils/chartTheme'
@@ -121,8 +137,33 @@ const samples = [
   '最近一周的采集趋势怎样？',
   '薪资最高的岗位有哪些？',
   '成都软件开发岗位平均薪资是多少？',
-  '政策资讯里和应届生补贴相关的内容有哪些？',
+  '成都各岗位类别数量分布',
 ]
+
+const queryModeLabel = computed(() => {
+  const mode = result.value?.query_mode
+  if (mode === 'llm') return 'LLM Text-to-SQL'
+  if (mode === 'template') return '模板查询'
+  if (mode === 'relaxed') return '放宽重试'
+  return '规则兜底'
+})
+
+const queryModeClass = computed(() => {
+  const mode = result.value?.query_mode
+  if (mode === 'llm') return 'tag-info'
+  if (mode === 'template') return 'tag-success'
+  return 'tag-warning'
+})
+
+const emptyStateCopy = computed(() => {
+  if (result.value?.match_note) return result.value.match_note
+  return '可以去掉城市、薪资或时间限制后再问一次，或换成“分布 / 趋势 / Top N”这类问题。'
+})
+
+function applyHint(text: string) {
+  question.value = text
+  ask()
+}
 
 const question = ref('')
 const loading = ref(false)
@@ -166,24 +207,38 @@ function renderChart() {
   if (!chartRef.value || !result.value) return
   const { columns, rows, chart_type } = result.value
   const xKey = columns[0]
-  const seriesKeys = columns.slice(1).filter((k: string) => typeof rows[0]?.[k] === 'number')
+  const numericKeys = columns.slice(1).filter((k: string) => typeof rows[0]?.[k] === 'number')
+  const isCountKey = (k: string) => /count|数量|条数/i.test(k)
+  const valueKeys = numericKeys.filter((k: string) => !isCountKey(k))
+  const countKeys = numericKeys.filter((k: string) => isCountKey(k))
+  // 当同时存在数值（如薪资）与计数列时，计数放次坐标轴，避免量级悬殊导致柱子过小
+  const useDualAxis = valueKeys.length > 0 && countKeys.length > 0
+  const seriesKeys = useDualAxis ? [...valueKeys, ...countKeys] : numericKeys
   const palette = [chartColors.vermilion, chartColors.sage, chartColors.info, chartColors.gold]
+  const axisLabelStyle = { color: chartColors.textTertiary }
+  const yAxes: any[] = [
+    { type: 'value', name: useDualAxis ? '薪资(K)' : '', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } }, axisLabel: axisLabelStyle },
+  ]
+  if (useDualAxis) {
+    yAxes.push({ type: 'value', name: '数量', axisLine: { show: false }, splitLine: { show: false }, axisLabel: axisLabelStyle })
+  }
   if (!chart) chart = echarts.init(chartRef.value)
   chart.setOption({
     ...chartBaseOption(),
     legend: { data: seriesKeys, textStyle: { color: chartColors.textSecondary } },
-    xAxis: { type: 'category', data: rows.map((r: any) => r[xKey]), axisLine: { lineStyle: { color: chartColors.border } }, axisLabel: { color: chartColors.textTertiary } },
-    yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } }, axisLabel: { color: chartColors.textTertiary } },
+    xAxis: { type: 'category', data: rows.map((r: any) => r[xKey]), axisLine: { lineStyle: { color: chartColors.border } }, axisLabel: axisLabelStyle },
+    yAxis: yAxes,
     series: seriesKeys.map((k: string, i: number) => ({
       name: k,
       type: chart_type === 'bar' ? 'bar' : 'line',
       smooth: chart_type === 'line',
+      yAxisIndex: useDualAxis && isCountKey(k) ? 1 : 0,
       data: rows.map((r: any) => r[k]),
       itemStyle: { color: palette[i % palette.length] },
       lineStyle: { color: palette[i % palette.length] },
       barWidth: '40%',
     })),
-  })
+  }, true)
 }
 
 async function openLog(id: number) {
@@ -229,4 +284,6 @@ onUnmounted(() => chart?.dispose())
 <style scoped>
 .log-row { cursor: pointer; transition: background 0.15s; }
 .log-row:hover { background: var(--bg-secondary, #f7f7f5); }
+.hint-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.hint-title { width: 100%; font-size: 13px; color: var(--text-secondary, #666); }
 </style>

@@ -768,31 +768,40 @@ async def _scrape_v2ex_jobs(source: DataSource, db: AsyncSession) -> dict:
 
 
 async def _scrape_github_trending(source: DataSource, db: AsyncSession) -> dict:
-    """从 GitHub Trending 获取热门技术话题（静态 HTML，可抓）。"""
+    """从 GitHub Trending 获取热门开源项目，作为「技术趋势」资讯入库（非招聘岗位）。
+
+    GitHub 趋势是开源项目/工具/教程，不是招聘岗位，因此归入资讯（DwdCareerArticles），
+    避免被当成岗位污染岗位库。
+    """
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "text/html"}
     try:
         async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
             r = await client.get("https://github.com/trending?since=weekly&spoken_language_code=zh", headers=headers)
         soup = BeautifulSoup(r.text, "html.parser")
-        inserted = 0
-        for article in soup.select("article.Box-row")[:15]:
-            h2 = article.select_one("h2")
+        articles = []
+        for art in soup.select("article.Box-row")[:20]:
+            h2 = art.select_one("h2")
             if not h2:
                 continue
             repo = h2.get_text(strip=True).replace(" ", "")
-            desc_el = article.select_one("p")
-            desc = desc_el.get_text(strip=True)[:100] if desc_el else ""
-            raw = json.dumps({
-                "title": f"{repo}: {desc}" if desc else repo, "company": source.name, "salary_text": "面议",
-                "city": "远程", "education": "不限", "experience": "不限", "source": "GitHub", "source_url": f"https://github.com/{repo}",
-            }, ensure_ascii=False)
-            db.add(OddsCollectedRecord(source_id=source.id, raw_content=raw, url=f"https://github.com/{repo}", processed=False))
-            inserted += 1
-        await db.commit()
-        return {"found": inserted, "inserted": inserted, "source": "GitHub", "type": "job"}
+            if not repo:
+                continue
+            desc_el = art.select_one("p")
+            desc = desc_el.get_text(strip=True)[:200] if desc_el else ""
+            articles.append({
+                "title": repo[:180],
+                "url": f"https://github.com/{repo}",
+                "summary": desc or repo,
+                "source": "GitHub 趋势",
+                "publish_date": date.today(),
+                "tags": ["技术趋势", "开源项目", "GitHub"],
+            })
+        result = await _add_article_records(source, db, articles)
+        result["source"] = "GitHub 趋势"
+        return result
     except Exception as e:
         await db.rollback()
-        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "GitHub", "type": "job"}
+        return {"found": 0, "inserted": 0, "error": str(e)[:200], "source": "GitHub 趋势", "type": "article"}
 
 
 async def run_scraper(source: DataSource, db: AsyncSession) -> dict:

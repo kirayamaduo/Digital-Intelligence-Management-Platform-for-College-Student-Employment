@@ -519,14 +519,17 @@ onMounted(() => {
 .readiness-inner { position: relative; z-index: 1; text-align: center; }
 .readiness-inner strong { display: block; font-size: 30px; line-height: 1; color: var(--text-primary); }
 .readiness-inner span { display: block; margin-top: 4px; font-size: 12px; color: var(--text-tertiary); }
+.copilot-copy { flex: 1; min-width: 0; }
 .copilot-copy h3 { margin: 4px 0 8px; font-family: var(--font-serif); font-size: 22px; }
 .copilot-copy p { margin: 0; color: var(--text-secondary); line-height: 1.75; }
-.journey-line { display: grid; grid-template-columns: repeat(6, minmax(70px, 1fr)); gap: 8px; margin-top: 16px; }
+.journey-line { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
 .journey-step {
+  min-width: 0;
   padding: 10px 8px;
   border: 1px solid var(--border-light);
   background: var(--bg-secondary);
   color: var(--text-tertiary);
+  overflow: hidden;
 }
 .journey-step.done {
   border-color: rgba(63, 132, 91, .28);

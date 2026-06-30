@@ -387,6 +387,60 @@ async def search_knowledge(
     ]
 
 
+# 政策问答只应基于权威政策资讯，需排除被归类为资讯库的技术趋势/开源项目内容。
+POLICY_EXCLUDE_SOURCES = {"github", "arxiv"}
+POLICY_EXCLUDE_TAGS = {"技术趋势", "开源项目", "github", "arxiv", "周刊"}
+POLICY_MIN_SCORE = 0.05
+
+
+def _is_policy_chunk(hit: dict[str, Any]) -> bool:
+    """判断一条 article 切片是否属于真实政策资讯（排除技术趋势/开源项目噪声）。"""
+    meta = hit.get("metadata") or {}
+    source = str(meta.get("source") or "").strip().lower()
+    if any(bad in source for bad in POLICY_EXCLUDE_SOURCES):
+        return False
+    tags = meta.get("tags") or []
+    for tag in tags:
+        if str(tag).strip().lower() in POLICY_EXCLUDE_TAGS:
+            return False
+    return True
+
+
+async def search_policy(
+    db: AsyncSession,
+    query: str,
+    *,
+    top_k: int = 4,
+    min_score: float = POLICY_MIN_SCORE,
+) -> list[dict[str, Any]]:
+    """政策问答专用检索：限定政策资讯域 + 去重 + 相似度阈值。
+
+    相比通用 search_knowledge，这里：
+    1) 只在 article（政策资讯）来源中检索，避免召回岗位/采集原文/用户事件等噪声；
+    2) 过滤掉被归类为技术趋势/开源项目的非政策资讯；
+    3) 按文档（source_id）去重，每篇政策只保留得分最高的切片；
+    4) 丢弃相似度低于阈值的弱相关结果。
+    """
+    raw = await search_knowledge(
+        db, query, top_k=max(top_k * 8, 24), source_types=["article"]
+    )
+    results: list[dict[str, Any]] = []
+    seen_docs: set[int] = set()
+    for hit in raw:
+        if hit["score"] < min_score:
+            continue
+        if not _is_policy_chunk(hit):
+            continue
+        doc_id = hit["source_id"]
+        if doc_id in seen_docs:
+            continue
+        seen_docs.add(doc_id)
+        results.append(hit)
+        if len(results) >= top_k:
+            break
+    return results
+
+
 async def knowledge_stats(db: AsyncSession) -> dict[str, Any]:
     total_chunks = await db.scalar(select(func.count(KnowledgeChunk.id))) or 0
     total_vectors = await db.scalar(select(func.count(KnowledgeVector.id))) or 0
