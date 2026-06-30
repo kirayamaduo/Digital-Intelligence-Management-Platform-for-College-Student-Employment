@@ -249,12 +249,14 @@ async def _llm_extract(data_type: str, raw_content: str, route_branch: str) -> d
         cfg.get("up") or raw_content,
         {"raw_content": raw_content, "data_type": data_type},
     )
+    llm_config = cfg.get("config") or {}
+    # Provider/model are resolved by llm_service from admin runtime settings.
     response = await llm_service.chat(
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=(cfg.get("config") or {}).get("temperature", 0.2),
+        temperature=llm_config.get("temperature", 0.2),
         source="persona_matrix",
     )
     return _parse_json_object(response)
