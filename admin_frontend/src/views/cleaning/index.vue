@@ -194,8 +194,8 @@
             <h4>清洗前样本</h4>
             <div v-for="(item, index) in selectedInputSamples" :key="index" class="sample-row">
               <strong>{{ displayText(item.title) }}</strong>
-              <p>{{ displayText(item.company) }} · {{ displayText(item.city) }} · {{ displayText(item.salary_text) }}</p>
-              <small>{{ displayText(item.raw_preview, item.source_url) }}</small>
+              <p>{{ joinDisplay([item.company, item.city, item.salary_text]) }}</p>
+              <small>{{ inputPreview(item) }}</small>
             </div>
             <div v-if="!selectedInputSamples.length" class="empty-cell">旧记录没有保存清洗前样本，新运行会自动记录。</div>
           </div>
@@ -203,8 +203,8 @@
             <h4>清洗后样本</h4>
             <div v-for="(item, index) in selectedOutputSamples" :key="index" class="sample-row">
               <strong>{{ displayText(item.title) }}</strong>
-              <p>{{ displayText(item.company) }} · {{ displayText(item.city) }} · {{ displayText(item.category) }}</p>
-              <small>{{ displayText(item.education) }} · {{ displayText(item.salary_display) }}</small>
+              <p>{{ joinDisplay([item.company, item.city, item.category]) }}</p>
+              <small>{{ joinDisplay([item.education, item.salary_display]) }}</small>
             </div>
             <div v-if="!selectedOutputSamples.length" class="empty-cell">暂无清洗后样本。</div>
           </div>
@@ -368,16 +368,33 @@ function resultText(item: any) { const summary = item.admin_summary || {}; retur
 function fieldLabel(field: string) { return ({ title: '标题', company: '公司', salary_text: '薪资', city: '城市', education: '学历', experience: '经验' } as any)[field] || field }
 function ruleTypeLabel(type: string) { return ({ replace: '替换', regex: '正则', map: '映射', remove: '移除' } as any)[type] || type }
 function formatDate(value: string) { return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-' }
-function displayText(value: any, fallback = '-') {
+function cleanText(value: any) {
   const text = String(value || '').trim()
-  if (!text) return fallback || '-'
+  if (!text) return ''
   const questionMarks = (text.match(/\?/g) || []).length
   const replacementMarks = (text.match(/�/g) || []).length
   const brokenRatio = (questionMarks + replacementMarks) / Math.max(text.length, 1)
-  if ((questionMarks >= 4 && brokenRatio > 0.12) || replacementMarks >= 2) {
-    return fallback && fallback !== text ? fallback : '历史样本编码异常，请重新运行生成可读样本'
-  }
+  if ((questionMarks >= 4 && brokenRatio > 0.12) || replacementMarks >= 2) return ''
   return text
+}
+function displayText(value: any, fallback = '-') {
+  const text = cleanText(value)
+  if (!text) return fallback || '-'
+  return text
+}
+function joinDisplay(values: any[]) {
+  const parts = values.map(cleanText).filter(Boolean)
+  return parts.length ? parts.join(' · ') : '字段未提取'
+}
+function inputPreview(item: any) {
+  const raw = cleanText(item.raw_preview)
+  if (!raw) return cleanText(item.source_url) || '原始摘要未记录'
+  try {
+    const parsed = JSON.parse(raw)
+    return joinDisplay([parsed.experience, parsed.education, parsed.source_url || item.source_url])
+  } catch {
+    return raw.length > 90 ? `${raw.slice(0, 90)}...` : raw
+  }
 }
 onMounted(() => { fillScenario(activeScenario.value); refreshAll() })
 </script>

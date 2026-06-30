@@ -431,9 +431,15 @@ async def _run_internal_cleaning(db: AsyncSession) -> dict:
     if not input_records:
         return {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "input_samples": [], "samples": []}
 
+    before_max_id = await db.scalar(select(func.max(DwdJobPost.id))) or 0
     stats = await batch_clean_with_rules(db, input_records)
     stats.pop("fingerprints", None)
-    samples_result = await db.execute(select(DwdJobPost).order_by(DwdJobPost.created_at.desc()).limit(8))
+    samples_result = await db.execute(
+        select(DwdJobPost)
+        .where(DwdJobPost.id > before_max_id)
+        .order_by(DwdJobPost.id.asc())
+        .limit(8)
+    )
     stats["samples"] = [
         {
             "title": item.title,
