@@ -87,6 +87,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue'
 import api from '../../api'
+import { formatBeijingTime } from '../../utils/time'
 
 const records = ref<any[]>([])
 const filterLevel = ref('')
@@ -147,7 +148,7 @@ async function takeAction(recordId: number, action: string) {
   } catch {}
 }
 
-function formatDate(d: string) { return d ? d.slice(0, 16).replace('T', ' ') : '-' }
+function formatDate(d: string) { return formatBeijingTime(d) }
 
 watch(filterLevel, fetchRecords)
 onMounted(() => { fetchRecords(); fetchStats() })

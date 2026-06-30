@@ -56,7 +56,8 @@
             <button v-if="!isRoomJoined(currentRoom.id)" class="btn btn-sm btn-primary" @click="joinRoom(currentRoom)">加入群聊</button>
           </div>
           <div v-if="roomMembers.length" class="member-row">
-            <span v-for="m in roomMembers" :key="m.id" class="tag member-tag">{{ m.nickname || m.username }}</span>
+            <span v-for="m in visibleRoomMembers" :key="m.id" class="tag member-tag">{{ m.nickname || m.username }}</span>
+            <span v-if="hiddenMemberCount > 0" class="member-more">等 {{ hiddenMemberCount }} 位成员</span>
           </div>
         </header>
 
@@ -78,10 +79,10 @@
             <button class="mention-close" type="button" title="关闭提示" @click="closeMentionHint">×</button>
           </div>
 
-          <div v-for="msg in messages" :key="msg.id"
+          <div v-for="msg in messages" :key="msg.client_id || msg.id"
             class="message-row"
-            :class="{ mine: msg.user_id === currentUserId && !msg.is_agent && msg.user_id !== 0 }">
-            <div class="message-author">
+            :class="{ mine: msg.user_id === currentUserId && !msg.is_agent && msg.user_id !== 0, system: msg.is_system }">
+            <div v-if="!msg.is_system" class="message-author">
               <span v-if="msg.user_id === 0" class="system-author">AI</span>
               <span v-else>{{ msg.nickname || msg.username || '用户' }}</span>
               <span>{{ formatTime(msg.created_at) }}</span>
@@ -184,6 +185,7 @@ const mentionHintClosedFor = ref(localStorage.getItem('chatMentionHintClosedFor'
 
 let ws: WebSocket | null = null
 let agentsTimer: number | undefined
+let localMessageSeq = 0
 const wsConnected = ref(false)
 
 const showCreateRoom = ref(false)
@@ -195,6 +197,8 @@ const myJoinedRoomIds = computed(() => new Set(rooms.value.filter(r => r.is_memb
 const mentionAgents = computed(() => agents.value.filter(a => a.status !== 'disabled'))
 const mentionSignature = computed(() => mentionAgents.value.map(a => `${a.id}:${a.name}:${a.role_type}:${(a.skills || []).join(',')}`).sort().join('|'))
 const showMentionHint = computed(() => mentionAgents.value.length > 0 && mentionHintClosedFor.value !== mentionSignature.value)
+const visibleRoomMembers = computed(() => roomMembers.value.slice(0, 8))
+const hiddenMemberCount = computed(() => Math.max(0, roomMembers.value.length - visibleRoomMembers.value.length))
 
 function isWorkflowAgent(agent: any) {
   return agent.role_type === 'workflow_runner' || (agent.skills || []).some((skill: string) => skill.startsWith('run_workflow:'))
@@ -267,6 +271,11 @@ function messageTimeValue(msg: any) {
   return Number.isNaN(parsed) ? 0 : parsed
 }
 
+function nextLocalId(prefix = 'local') {
+  localMessageSeq += 1
+  return `${prefix}-${Date.now()}-${localMessageSeq}`
+}
+
 function sortMessages() {
   messages.value.sort((a: any, b: any) => {
     const aOrder = Number(a.display_order ?? a.id) || 0
@@ -285,11 +294,14 @@ function scrollToBottom() {
 }
 
 function upsertMessage(message: any) {
+  const idxByClient = message.client_id
+    ? messages.value.findIndex((m: any) => m.client_id === message.client_id)
+    : -1
   const idxById = message.id ? messages.value.findIndex((m: any) => m.id === message.id) : -1
   const idxByOptimistic = message.user_id === currentUserId.value
     ? messages.value.findIndex((m: any) => m._optimistic && m.content === message.content)
     : -1
-  const idx = idxById >= 0 ? idxById : idxByOptimistic
+  const idx = idxByClient >= 0 ? idxByClient : idxById >= 0 ? idxById : idxByOptimistic
   if (idx >= 0) {
     messages.value[idx] = {
       ...messages.value[idx],
@@ -374,7 +386,8 @@ function connectWS(roomId: number) {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
       upsertMessage({
-        id: data.id || Date.now(),
+        id: data.id || nextLocalId('server'),
+        client_id: data.client_id,
         room_id: roomId,
         user_id: data.user_id,
         username: data.username,
@@ -382,9 +395,69 @@ function connectWS(roomId: number) {
         created_at: data.timestamp,
         display_order: data.display_order ?? data.id,
       })
+    } else if (data.type === 'agent_reply_start') {
+      upsertMessage({
+        id: data.client_id || nextLocalId('agent'),
+        client_id: data.client_id,
+        room_id: roomId,
+        user_id: -Number(data.agent_id || 0),
+        username: data.agent_name,
+        content: data.content || '正在处理...',
+        created_at: data.timestamp,
+        display_order: data.display_order ?? Date.now(),
+        is_agent: true,
+        agent_name: data.agent_name,
+        _streaming: true,
+      })
+    } else if (data.type === 'agent_reply_delta') {
+      const idx = data.client_id
+        ? messages.value.findIndex((m: any) => m.client_id === data.client_id)
+        : -1
+      if (idx >= 0) {
+        const current = messages.value[idx]
+        const baseContent = current.content === '正在处理...' ? '' : current.content || ''
+        messages.value[idx] = {
+          ...current,
+          content: baseContent + (data.delta || ''),
+          created_at: data.timestamp || current.created_at,
+          display_order: data.display_order ?? current.display_order,
+          _streaming: true,
+        }
+        sortMessages()
+        scrollToBottom()
+      } else {
+        upsertMessage({
+          id: data.client_id || nextLocalId('agent'),
+          client_id: data.client_id,
+          room_id: roomId,
+          user_id: -Number(data.agent_id || 0),
+          username: data.agent_name,
+          content: data.delta || '',
+          created_at: data.timestamp,
+          display_order: data.display_order ?? Date.now(),
+          is_agent: true,
+          agent_name: data.agent_name,
+          _streaming: true,
+        })
+      }
+    } else if (data.type === 'agent_reply_done') {
+      upsertMessage({
+        id: data.id || data.client_id || nextLocalId('agent'),
+        client_id: data.client_id,
+        room_id: roomId,
+        user_id: -Number(data.agent_id || 0),
+        username: data.agent_name,
+        content: data.content || '',
+        created_at: data.timestamp,
+        display_order: data.display_order ?? data.id,
+        is_agent: true,
+        agent_name: data.agent_name,
+        _streaming: false,
+      })
     } else if (data.type === 'agent_reply') {
       upsertMessage({
-        id: data.id || Date.now(),
+        id: data.id || nextLocalId('agent'),
+        client_id: data.client_id,
         room_id: roomId,
         user_id: -data.agent_id,
         username: data.agent_name,
@@ -396,21 +469,25 @@ function connectWS(roomId: number) {
       })
     } else if (data.type === 'system') {
       upsertMessage({
-        id: Date.now(),
+        id: data.id || nextLocalId('system'),
         room_id: roomId,
         user_id: 0,
         username: '系统',
         content: data.content,
         created_at: data.timestamp,
+        display_order: data.display_order ?? Date.now(),
+        is_system: true,
       })
     } else if (data.type === 'error') {
       upsertMessage({
-        id: Date.now(),
+        id: nextLocalId('error'),
         room_id: roomId,
         user_id: 0,
         username: '系统',
         content: data.message || '消息发送失败',
         created_at: new Date().toISOString(),
+        display_order: Date.now(),
+        is_system: true,
       })
     }
   }
@@ -426,8 +503,10 @@ function connectWS(roomId: number) {
 function sendMessage() {
   if (!newMessage.value.trim() || !ws || !wsConnected.value) return
   const content = newMessage.value
+  const clientId = nextLocalId('msg')
   messages.value.push({
-    id: Date.now(),
+    id: clientId,
+    client_id: clientId,
     user_id: currentUserId.value,
     username: authStore.user?.username || '我',
     content,
@@ -435,7 +514,7 @@ function sendMessage() {
     display_order: Date.now(),
     _optimistic: true,
   })
-  ws.send(JSON.stringify({ type: 'message', content }))
+  ws.send(JSON.stringify({ type: 'message', content, client_id: clientId }))
   newMessage.value = ''
   scrollToBottom()
 }
@@ -488,13 +567,16 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 300px 1fr;
   border: 1px solid var(--border-color);
-  min-height: 600px;
+  height: clamp(560px, calc(100vh - 180px), 820px);
+  min-height: 0;
+  overflow: hidden;
 }
 .room-sidebar {
   border-right: 1px solid var(--border-light);
   display: flex;
   flex-direction: column;
-  min-height: 600px;
+  min-height: 0;
+  overflow: hidden;
 }
 .profile-block {
   padding: 16px;
@@ -519,6 +601,7 @@ onUnmounted(() => {
 }
 .room-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
 .room-item {
@@ -548,6 +631,9 @@ onUnmounted(() => {
   border-top: 1px solid var(--border-light);
   padding: 12px 16px;
   background: var(--bg-secondary);
+  flex: 0 0 auto;
+  max-height: 180px;
+  overflow-y: auto;
 }
 .section-label {
   font-size: 12px;
@@ -578,7 +664,9 @@ onUnmounted(() => {
 .chat-main {
   display: flex;
   flex-direction: column;
-  height: 600px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 .chat-header {
   padding: 16px 24px;
@@ -589,18 +677,29 @@ onUnmounted(() => {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
+  max-height: 26px;
+  overflow: hidden;
 }
 .member-tag {
   font-size: 11px;
   padding: 1px 8px;
 }
+.member-more {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 22px;
+  white-space: nowrap;
+}
 .message-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 16px 24px;
 }
 .mention-hint {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 5;
   display: grid;
   grid-template-columns: minmax(160px, 260px) 1fr auto;
   align-items: center;
@@ -609,6 +708,7 @@ onUnmounted(() => {
   padding: 10px 12px;
   border: 1px solid var(--border-light);
   background: var(--bg-secondary);
+  box-shadow: 0 1px 0 var(--border-light);
 }
 .mention-copy {
   display: flex;
@@ -657,6 +757,10 @@ onUnmounted(() => {
   text-align: left;
 }
 .message-row.mine { text-align: right; }
+.message-row.system {
+  text-align: center;
+  margin: 10px 0 14px;
+}
 .message-author {
   font-size: 12px;
   color: var(--text-tertiary);
@@ -679,6 +783,15 @@ onUnmounted(() => {
   font-family: var(--font-sans);
   white-space: pre-wrap;
   background: var(--bg-secondary);
+}
+.message-row.system .message-bubble {
+  max-width: min(70%, 520px);
+  padding: 5px 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .message-bubble.mine {
   background: var(--bg-tertiary);
@@ -736,8 +849,17 @@ onUnmounted(() => {
   color: var(--text-tertiary);
 }
 @media (max-width: 900px) {
-  .chat-page { grid-template-columns: 1fr; }
-  .room-sidebar { min-height: auto; border-right: 0; border-bottom: 1px solid var(--border-light); }
+  .chat-page {
+    grid-template-columns: 1fr;
+    height: calc(100vh - 150px);
+    min-height: 620px;
+  }
+  .room-sidebar {
+    min-height: 0;
+    max-height: 240px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-light);
+  }
   .mention-hint { grid-template-columns: 1fr auto; }
   .mention-chips { grid-column: 1 / -1; }
 }

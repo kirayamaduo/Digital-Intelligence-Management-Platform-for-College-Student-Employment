@@ -281,13 +281,8 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
         room_type = await _get_room_type(room_id)
         is_single = room_type == "single"
 
-        # 群聊才广播加入提示
-        if not is_single:
-            await manager.broadcast(room_id, {
-                "type": "system",
-                "content": f"{username} 加入了聊天室",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            })
+        # Keep group entry quiet: reconnects and room switches otherwise create
+        # confusing transient system rows that are not persisted in history.
         
         while True:
             data = await websocket.receive_json()
@@ -301,6 +296,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                 content = data.get("content", "").strip()
                 if not content:
                     continue
+                client_id = data.get("client_id")
 
                 created_at = datetime.now(timezone.utc)
                 try:
@@ -325,6 +321,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                     "content": content,
                     "timestamp": created_at.isoformat(),
                     "display_order": message_id * 10,
+                    "client_id": client_id,
                 })
 
                 if is_single:
@@ -370,6 +367,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             client_id = f"agent-{message_id}-{agent.id}"
                             display_order = message_id * 10 + 1
                             from .services.workflow_service import run_agent_bound_workflow
+                            workflow_result = None
                             async with async_session_factory() as session:
                                 try:
                                     workflow_result = await run_agent_bound_workflow(
@@ -381,12 +379,18 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                         room_id=room_id,
                                     )
                                 except ValueError as exc:
-                                    await manager.broadcast(room_id, {
-                                        "type": "system",
-                                        "content": f"{agent.name} 暂不能通过群聊触发：{exc}",
-                                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                                    })
-                                    continue
+                                    is_workflow_bound = agent.role_type == "workflow_runner" or any(
+                                        str(skill).startswith("run_workflow:")
+                                        for skill in (agent.skills or [])
+                                    )
+                                    if is_workflow_bound:
+                                        await manager.broadcast(room_id, {
+                                            "type": "system",
+                                            "content": f"{agent.name} 暂不能通过群聊触发：{exc}",
+                                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                                            "display_order": display_order,
+                                        })
+                                        continue
                             if workflow_result:
                                 await manager.broadcast(room_id, {
                                     "type": "agent_reply_start",
@@ -411,11 +415,6 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     "reply_to": content,
                                     "timestamp": ts.isoformat(),
                                     "display_order": display_order,
-                                })
-                                await manager.broadcast(room_id, {
-                                    "type": "system",
-                                    "content": f"{username} @了 {agent.name}",
-                                    "timestamp": datetime.now(timezone.utc).isoformat(),
                                 })
                                 continue
                             if agent.role_type == "workflow_policy_job_recommender":
@@ -451,11 +450,6 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     "reply_to": content,
                                     "timestamp": ts.isoformat(),
                                     "display_order": display_order,
-                                })
-                                await manager.broadcast(room_id, {
-                                    "type": "system",
-                                    "content": f"{username} @了 {agent.name}",
-                                    "timestamp": datetime.now(timezone.utc).isoformat(),
                                 })
                                 continue
                             await manager.broadcast(room_id, {
@@ -508,11 +502,6 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                 "display_order": display_order,
                             })
 
-                            await manager.broadcast(room_id, {
-                                "type": "system",
-                                "content": f"{username} @了 {agent.name}",
-                                "timestamp": datetime.now(timezone.utc).isoformat(),
-                            })
                             continue
 
                         result = await collaborate(candidates, user_id, question, room_id, origin="chat")
@@ -527,6 +516,9 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             })
 
                         async def _broadcast_agent(name: str, agent_id: int, reply: str):
+                            reply = (reply or "").strip()
+                            if not reply:
+                                return
                             persisted = f"[{name}] {reply}"
                             rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
                             await manager.broadcast(room_id, {
@@ -541,8 +533,6 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                         if result.get("synthesis"):
                             await _broadcast_agent("协调员", 0, result["synthesis"])
 
-                        mentioned_names = "、".join(a.name for a in candidates)
-                        await manager.broadcast(room_id, {"type": "system", "content": f"{username} @了 {mentioned_names}", "timestamp": datetime.now(timezone.utc).isoformat()})
                         continue
                     except Exception as e:
                         print(f"@mention error: {e}")
@@ -556,14 +546,6 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
     except WebSocketDisconnect:
         if user_id is not None:
             manager.disconnect(websocket, room_id)
-        if user_id is not None:
-            rt = await _get_room_type(room_id)
-            if rt != "single":
-                await manager.broadcast(room_id, {
-                    "type": "system",
-                    "content": "用户离开了聊天室",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                })
     except Exception as e:
         if user_id is not None:
             manager.disconnect(websocket, room_id)

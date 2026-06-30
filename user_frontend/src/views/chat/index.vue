@@ -55,18 +55,19 @@
             </div>
             <button v-if="!current.isSingle && !current.is_member" class="btn btn-sm btn-primary" @click="joinRoom(current)">加入群聊</button>
           </div>
-          <div v-if="!current.isSingle && members.length" class="row" style="gap:4px;margin-top:8px;">
-            <span v-for="m in members" :key="m.id" class="tag" style="font-size:11px;padding:1px 8px;">{{ m.nickname || m.username }}</span>
+          <div v-if="!current.isSingle && members.length" class="member-row">
+            <span v-for="m in visibleMembers" :key="m.id" class="tag member-tag">{{ m.nickname || m.username }}</span>
+            <span v-if="hiddenMemberCount > 0" class="member-more">等 {{ hiddenMemberCount }} 位成员</span>
           </div>
         </div>
 
         <div ref="msgBox" style="flex:1;overflow-y:auto;padding:16px 24px;">
-          <div v-if="!current.isSingle && agents.length" class="skill-trace" style="border-left-color:var(--accent-sage);">
+          <div v-if="!current.isSingle && agents.length" class="skill-trace mention-help">
             <code style="background:var(--bg-tertiary);padding:1px 4px;">@员工名 问题</code> 召唤单个；<code style="background:var(--bg-tertiary);padding:1px 4px;">@团队 问题</code> 让协调员自动组队分工+综合；也可同时 @ 多个，或 <code style="background:var(--bg-tertiary);padding:1px 4px;">@资料查询员 爬取 https://…</code> 采集新网站：
             <span v-for="a in agents" :key="a.id" class="tag" style="margin:2px;cursor:pointer;" @click="mention(a.name)">@{{ a.name }}</span>
           </div>
           <div v-if="!messages.length" class="empty-state">暂无消息，发送第一条消息吧</div>
-          <div v-for="m in messages" :key="m.id" class="msg-row" :style="{ textAlign: isMe(m) ? 'right' : 'left' }">
+          <div v-for="m in messages" :key="m.client_id || m.id" class="msg-row" :style="{ textAlign: isMe(m) ? 'right' : 'left' }">
             <div class="msg-meta">
               <span v-if="m.user_id === 0" style="color:var(--accent-sage);font-weight:600;">AI</span>
               <span v-else>{{ m.nickname || m.username || '用户' }}</span>
@@ -108,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
@@ -131,7 +132,10 @@ const showCreate = ref(false)
 const roomForm = ref({ name: '', description: '', tagsText: '' })
 
 let ws: WebSocket | null = null
+let localMessageSeq = 0
 const wsConnected = ref(false)
+const visibleMembers = computed(() => members.value.slice(0, 8))
+const hiddenMemberCount = computed(() => Math.max(0, members.value.length - visibleMembers.value.length))
 
 const currentUserId = () => authStore.user?.id || 0
 function isMe(m: any) { return m.user_id === currentUserId() && m.user_id !== 0 }
@@ -207,7 +211,7 @@ function connectWS(roomId: number) {
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
-      upsert({ id: data.id, user_id: data.user_id, username: data.username, content: data.content, created_at: data.timestamp, display_order: data.display_order })
+      upsert({ id: data.id, client_id: data.client_id, user_id: data.user_id, username: data.username, content: data.content, created_at: data.timestamp, display_order: data.display_order })
     } else if (data.type === 'agent_reply') {
       upsert({ id: data.id, user_id: 0, username: data.agent_name, content: data.content, created_at: data.timestamp, display_order: data.display_order })
     } else if (data.type === 'agent_reply_start') {
@@ -267,7 +271,12 @@ function upsert(msg: any) {
 
 function send() {
   if (!newMessage.value.trim() || !ws || !wsConnected.value) return
-  ws.send(JSON.stringify({ type: 'message', content: newMessage.value }))
+  localMessageSeq += 1
+  ws.send(JSON.stringify({
+    type: 'message',
+    content: newMessage.value,
+    client_id: `user-msg-${Date.now()}-${localMessageSeq}`,
+  }))
   newMessage.value = ''
 }
 
@@ -322,3 +331,35 @@ onMounted(async () => {
 })
 onUnmounted(() => { if (ws) ws.close() })
 </script>
+
+<style scoped>
+.mention-help {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  border-left-color: var(--accent-sage);
+  background: var(--bg-primary);
+  box-shadow: 0 1px 0 var(--border-light);
+}
+
+.member-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+  max-height: 26px;
+  overflow: hidden;
+  flex-wrap: wrap;
+}
+
+.member-tag {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+
+.member-more {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 22px;
+  white-space: nowrap;
+}
+</style>

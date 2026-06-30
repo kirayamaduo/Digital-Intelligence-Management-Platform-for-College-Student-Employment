@@ -7,6 +7,7 @@
         <div class="stat-label">{{ stat.label }}</div>
       </div>
     </div>
+    <p v-if="statsError" class="stats-error">{{ statsError }}</p>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;">
       <!-- 采集趋势图 -->
@@ -58,6 +59,7 @@ const stats = ref([
   { label: '数字员工', value: '-' },
   { label: '活跃采集', value: '-' },
 ])
+const statsError = ref('')
 
 const trendChartRef = ref<HTMLDivElement>()
 const locationChartRef = ref<HTMLDivElement>()
@@ -66,6 +68,7 @@ let locationChart: echarts.ECharts | null = null
 
 async function fetchStats() {
   try {
+    statsError.value = ''
     const res: any = await api.get('/api/v1/dashboard/stats')
     const d = res.data
     stats.value = [
@@ -79,17 +82,7 @@ async function fetchStats() {
       { label: '活跃采集', value: d.active_collections },
     ]
   } catch (e) {
-    // Use mock data if API not available
-    stats.value = [
-      { label: '总用户数', value: '0' },
-      { label: '今日活跃', value: '0' },
-      { label: '岗位数据', value: '0' },
-      { label: '政策文章', value: '0' },
-      { label: '聊天消息', value: '0' },
-      { label: '待审核', value: '0' },
-      { label: '数字员工', value: '0' },
-      { label: '活跃采集', value: '0' },
-    ]
+    statsError.value = '概览统计接口暂不可用，当前卡片未使用前端假数据。'
   }
 }
 
@@ -184,3 +177,11 @@ onUnmounted(() => {
   locationChart?.dispose()
 })
 </script>
+
+<style scoped>
+.stats-error {
+  margin: -6px 0 18px;
+  color: var(--danger);
+  font-size: 13px;
+}
+</style>
