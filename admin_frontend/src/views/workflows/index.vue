@@ -44,6 +44,7 @@
       >
         <div class="workflow-top">
           <span class="type-pill">{{ typeText(item.workflow_type) }}</span>
+          <span v-if="isProtected(item)" class="type-pill protected">受保护</span>
           <span class="status-pill" :class="item.status">{{ statusText(item.status) }}</span>
         </div>
         <strong class="workflow-name">{{ item.name }}</strong>
@@ -101,6 +102,7 @@
         <header class="modal-head">
           <div>
             <span class="type-pill">{{ modalMode === 'create' ? '新工作流' : typeText(activeWorkflow?.workflow_type) }}</span>
+            <span v-if="activeWorkflow && isProtected(activeWorkflow)" class="type-pill protected">系统保护</span>
             <h3>{{ modalTitle }}</h3>
             <p>{{ modalSubtitle }}</p>
           </div>
@@ -109,7 +111,9 @@
 
         <div v-if="modalMode === 'detail' && activeWorkflow" class="modal-body">
           <div class="modal-actions">
-            <button class="btn btn-primary" @click="startEdit(activeWorkflow)">编辑</button>
+            <button class="btn btn-primary" :disabled="isProtected(activeWorkflow)" @click="startEdit(activeWorkflow)">
+              {{ isProtected(activeWorkflow) ? '系统工作流不可直接编辑' : '编辑' }}
+            </button>
             <button class="btn" :disabled="!canRun(activeWorkflow)" @click="runWorkflow">试运行</button>
             <button class="btn" @click="duplicateWorkflow(activeWorkflow)">复制为新版本</button>
             <button
@@ -135,6 +139,7 @@
                 <div><span>状态</span><strong>{{ statusText(activeWorkflow.status) }}</strong></div>
                 <div><span>来源</span><strong>{{ activeWorkflow.source }}</strong></div>
                 <div><span>版本</span><strong>{{ activeWorkflow.version }}</strong></div>
+                <div><span>保护</span><strong>{{ isProtected(activeWorkflow) ? '系统保护' : '可编辑' }}</strong></div>
               </div>
               <div class="trigger-row">
                 <span v-for="mode in activeWorkflow.trigger_modes || []" :key="mode">{{ triggerText(mode) }}</span>
@@ -366,6 +371,7 @@ const baseWorkflowTypes = [
   { value: 'persona', label: '画像工作流' },
   { value: 'rag', label: 'RAG 工作流' },
   { value: 'system', label: '系统工作流' },
+  { value: 'agentic_business', label: 'AI 业务工作流' },
 ]
 const workflowTypeOptions = computed(() => {
   const map = new Map(baseWorkflowTypes.map(item => [item.value, item.label]))
@@ -504,6 +510,14 @@ function duplicateWorkflow(item: any) {
   copy.version = '0.1.0'
   copy.status = 'draft'
   copy.source = 'admin'
+  copy.protected = false
+  copy.is_system = false
+  if (copy.workflow_type === 'system') copy.workflow_type = 'agentic_business'
+  if (copy.definition) {
+    delete copy.definition.system_protected
+    delete copy.definition.managed_by_system
+    copy.definition.copied_from_system = item.code
+  }
   form.value = copy
   definitionText.value = JSON.stringify(copy.definition || {}, null, 2)
   triggerModes.value = [...(copy.trigger_modes || [])]
@@ -610,6 +624,10 @@ async function bindWorkflowAgent(item: any) {
 
 function canRun(item: any) {
   return item?.status === 'active'
+}
+
+function isProtected(item: any) {
+  return !!(item?.protected || item?.is_system || item?.workflow_type === 'system' || item?.definition?.system_protected || item?.definition?.managed_by_system)
 }
 
 function needsWorkflowAgent(item: any) {
@@ -869,6 +887,11 @@ onMounted(refreshAll)
 .status-pill.active { color: var(--success); border-color: rgba(70, 130, 80, .35); }
 .status-pill.draft { color: var(--accent-gold); border-color: rgba(184, 151, 90, .42); }
 .status-pill.disabled { color: var(--text-tertiary); }
+.type-pill.protected {
+  color: var(--accent-vermilion);
+  border-color: rgba(190, 83, 54, .35);
+  background: rgba(190, 83, 54, .06);
+}
 
 .mermaid-preview {
   flex: 1;

@@ -21,7 +21,7 @@ from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
 from ...services.knowledge_index_service import search_knowledge
 from ...services.user_event_service import record_user_event
-from ...services.workflow_service import record_business_workflow_run
+from ...services.workflow_service import RESUME_OPTIMIZATION_WORKFLOW_CODE, run_workflow_by_code
 
 router = APIRouter(prefix="/api/v1/resume", tags=["简历"])
 
@@ -186,6 +186,20 @@ async def optimize_resume(
         return ApiResponse(code=404, message="简历不存在")
 
     # 目标岗位上下文：优先用岗位 id 取真实岗位，其次用文本
+    workflow_output = await run_workflow_by_code(
+        db,
+        code=RESUME_OPTIMIZATION_WORKFLOW_CODE,
+        user_id=int(current_user["sub"]),
+        query=body.target_position or r.intended_position or "resume optimization",
+        trigger_mode="user_action",
+        input_payload={
+            "resume_id": resume_id,
+            "target_job_id": body.target_job_id,
+            "target_position": body.target_position,
+        },
+    )
+    return ApiResponse(data=workflow_output.get("result") or {})
+
     job_ctx = ""
     target_label = body.target_position or r.intended_position or "目标岗位"
     if body.target_job_id:

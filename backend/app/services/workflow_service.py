@@ -1,6 +1,8 @@
 """Workflow registry and execution services."""
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +14,7 @@ from ..models.models import (
     Agent,
     ChatMessage,
     DwdJobPost,
+    Resume,
     SystemSetting,
     User,
     WorkflowDefinition,
@@ -24,6 +27,7 @@ from .user_event_service import process_user_events, record_user_event
 
 POLICY_JOB_WORKFLOW_CODE = "policy_job_recommend_coze_v1"
 PERSONA_WORKFLOW_CODE = "career_persona_matrix_v1"
+RESUME_OPTIMIZATION_WORKFLOW_CODE = "resume_optimization_workflow_v1"
 
 POLICY_JOB_MERMAID = """flowchart LR
   A["触发入口<br/>群聊 mention / 数字员工 / 管理端"] --> B["意图识别"]
@@ -89,6 +93,8 @@ PERSONA_MATRIX_MERMAID = """flowchart LR
 """
 
 PERSONA_MATRIX_DEFINITION = {
+    "system_protected": True,
+    "system_scope": "persona_event_processing",
     "nodes": [
         {"id": "event_ingestion", "name": "业务事件采集", "type": "service"},
         {"id": "noise_filter", "name": "事件清洗与去噪", "type": "rule"},
@@ -141,7 +147,7 @@ DEFAULT_WORKFLOW_SPECS = [
     {
         "code": PERSONA_WORKFLOW_CODE,
         "name": "用户画像标签矩阵闭环",
-        "workflow_type": "persona",
+        "workflow_type": "system",
         "source": "builtin",
         "version": "1.0.0",
         "description": "消费用户聊天、搜索、简历和行为事件，抽取标签矩阵，合并置信度后写回用户画像，并供推荐和工作流调用。",
@@ -153,7 +159,7 @@ DEFAULT_WORKFLOW_SPECS = [
 ]
 
 AI_BUSINESS_WORKFLOW_SPECS = {
-    "resume_optimization_workflow_v1": {
+    RESUME_OPTIMIZATION_WORKFLOW_CODE: {
         "name": "简历优化顾问闭环",
         "workflow_type": "agentic_business",
         "description": "复用用户画像、RAG 知识库和真实岗位上下文，为用户简历生成优化建议，并沉淀画像事件与工作流运行记录。",
@@ -176,6 +182,68 @@ AI_BUSINESS_WORKFLOW_SPECS = {
 }
 
 
+RESUME_OPTIMIZATION_DEFINITION = {
+    "managed_by_system": True,
+    "business_entry": "/resume",
+    "nodes": [
+        {"id": "event", "name": "用户发起简历优化", "type": "trigger", "action": "trigger"},
+        {"id": "resume", "name": "读取用户简历", "type": "service", "action": "load_resume"},
+        {"id": "persona", "name": "读取用户画像", "type": "service", "action": "load_persona"},
+        {"id": "job", "name": "读取目标岗位", "type": "service", "action": "load_target_job"},
+        {
+            "id": "rag",
+            "name": "检索岗位与政策知识库",
+            "type": "service",
+            "action": "rag_search",
+            "top_k": 4,
+            "source_types": ["job", "article", "ods", "user_event"],
+        },
+        {"id": "advisor", "name": "AI 简历顾问评分", "type": "llm", "action": "optimize_resume"},
+        {"id": "writeback", "name": "写回简历优化结果", "type": "service", "action": "save_resume_feedback"},
+        {"id": "event_sink", "name": "沉淀画像事件", "type": "service", "action": "record_event", "event_type": "resume_upload"},
+        {"id": "persona_update", "name": "触发画像更新", "type": "workflow", "action": "process_persona"},
+        {"id": "output", "name": "返回优化建议", "type": "output", "action": "output"},
+    ],
+    "edges": [
+        ["event", "resume"],
+        ["resume", "persona"],
+        ["persona", "job"],
+        ["job", "rag"],
+        ["rag", "advisor"],
+        ["advisor", "writeback"],
+        ["writeback", "event_sink"],
+        ["event_sink", "persona_update"],
+        ["persona_update", "output"],
+    ],
+}
+
+RESUME_OPTIMIZATION_MERMAID = """flowchart LR
+  A["用户发起简历优化"] --> B["读取用户简历"]
+  B --> C["读取用户画像"]
+  C --> D["读取目标岗位"]
+  D --> E["RAG 检索"]
+  E --> F["AI 简历顾问评分"]
+  F --> G["写回简历结果"]
+  G --> H["沉淀画像事件"]
+  H --> I["画像更新"]
+  I --> J["返回建议"]
+"""
+
+
+def workflow_is_system_protected(workflow: WorkflowDefinition) -> bool:
+    definition = workflow.definition if isinstance(workflow.definition, dict) else {}
+    return bool(
+        workflow.workflow_type == "system"
+        or definition.get("system_protected")
+        or definition.get("managed_by_system")
+    )
+
+
+def _definition_has_action(definition: dict[str, Any] | None, action: str) -> bool:
+    nodes = definition.get("nodes") if isinstance(definition, dict) else []
+    return any(isinstance(node, dict) and node.get("action") == action for node in nodes or [])
+
+
 def _workflow_to_dict(workflow: WorkflowDefinition, workflow_agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
         "id": workflow.id,
@@ -189,6 +257,8 @@ def _workflow_to_dict(workflow: WorkflowDefinition, workflow_agents: list[dict[s
         "definition": workflow.definition or {},
         "mermaid": workflow.mermaid or "",
         "status": workflow.status,
+        "is_system": workflow.workflow_type == "system",
+        "protected": workflow_is_system_protected(workflow),
         "workflow_agents": workflow_agents or [],
         "created_at": workflow.created_at,
         "updated_at": workflow.updated_at,
@@ -217,12 +287,23 @@ async def ensure_default_workflows(session_factory: async_sessionmaker[AsyncSess
     async with session_factory() as db:
         codes = [item["code"] for item in DEFAULT_WORKFLOW_SPECS]
         rows = (
-            await db.execute(select(WorkflowDefinition.code).where(WorkflowDefinition.code.in_(codes)))
+            await db.execute(select(WorkflowDefinition).where(WorkflowDefinition.code.in_(codes)))
         ).scalars().all()
-        existing_codes = set(rows)
+        existing_by_code = {row.code: row for row in rows}
         created = 0
         for spec in DEFAULT_WORKFLOW_SPECS:
-            if spec["code"] in existing_codes:
+            existing = existing_by_code.get(spec["code"])
+            if existing:
+                if spec["code"] == PERSONA_WORKFLOW_CODE:
+                    definition = existing.definition if isinstance(existing.definition, dict) else {}
+                    if existing.workflow_type != "system" or not definition.get("system_protected"):
+                        existing.workflow_type = "system"
+                        existing.definition = {
+                            **definition,
+                            "system_protected": True,
+                            "system_scope": "persona_event_processing",
+                        }
+                        created += 1
                 continue
             db.add(WorkflowDefinition(**spec))
             created += 1
@@ -259,6 +340,13 @@ async def ensure_business_workflow(db: AsyncSession, code: str) -> WorkflowDefin
     """Ensure an observable workflow definition exists for user-facing AI business modules."""
     workflow = await get_workflow_by_code(db, code)
     if workflow:
+        if code == RESUME_OPTIMIZATION_WORKFLOW_CODE and not _definition_has_action(workflow.definition, "optimize_resume"):
+            workflow.definition = RESUME_OPTIMIZATION_DEFINITION
+            workflow.mermaid = RESUME_OPTIMIZATION_MERMAID
+            workflow.trigger_modes = ["user_action", "agent_panel", "admin_manual"]
+            workflow.source = workflow.source or "builtin"
+            workflow.status = "active"
+            await db.flush()
         return workflow
     spec = AI_BUSINESS_WORKFLOW_SPECS.get(code, {
         "name": code,
@@ -292,6 +380,9 @@ async def ensure_business_workflow(db: AsyncSession, code: str) -> WorkflowDefin
         ),
         status="active",
     )
+    if code == RESUME_OPTIMIZATION_WORKFLOW_CODE:
+        workflow.definition = RESUME_OPTIMIZATION_DEFINITION
+        workflow.mermaid = RESUME_OPTIMIZATION_MERMAID
     db.add(workflow)
     await db.flush()
     return workflow
@@ -513,6 +604,10 @@ def _node_action(node: dict[str, Any]) -> str:
         "record_event",
         "process_persona",
         "notify_user",
+        "load_resume",
+        "load_target_job",
+        "optimize_resume",
+        "save_resume_feedback",
         "output",
         "noop",
     }:
@@ -592,6 +687,122 @@ def _context_for_llm(context: dict[str, Any], node: dict[str, Any]) -> str:
     )
 
 
+def _resume_text(resume: Resume) -> str:
+    parts = [
+        f"Resume title: {resume.title}",
+        f"Intent: {resume.intended_position} ({resume.intended_city})",
+        f"Education:\n{resume.education}",
+        f"Experience:\n{resume.experience}",
+        f"Projects:\n{resume.projects}",
+        f"Skills:\n{resume.skill_text}",
+        f"Self evaluation:\n{resume.self_evaluation}",
+    ]
+    return "\n\n".join(part for part in parts if part.strip())
+
+
+def _resume_payload(resume: Resume) -> dict[str, Any]:
+    return {
+        "id": resume.id,
+        "title": resume.title,
+        "intended_position": resume.intended_position,
+        "intended_city": resume.intended_city,
+        "education": resume.education,
+        "experience": resume.experience,
+        "projects": resume.projects,
+        "skill_text": resume.skill_text,
+        "self_evaluation": resume.self_evaluation,
+    }
+
+
+def _target_job_context(job: DwdJobPost | None, target_position: str = "") -> tuple[str, str]:
+    if job:
+        salary = ""
+        if job.salary_min or job.salary_max:
+            salary = f"{job.salary_min or ''}-{job.salary_max or ''}K"
+        label = f"{job.title} @ {job.company}"
+        return label, (
+            f"Target job: {job.title}\nCompany: {job.company}\nCity: {job.city}\n"
+            f"Education: {job.education}\nExperience: {job.experience}\n"
+            f"Salary: {salary}\nDescription:\n{job.description or '(empty)'}"
+        )
+    label = target_position or "target job"
+    return label, f"Target position: {label}"
+
+
+def _safe_parse_json(text: str) -> dict[str, Any] | None:
+    if not text:
+        return None
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"```$", "", cleaned).strip()
+    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+    if not match:
+        return None
+    try:
+        value = json.loads(match.group(0))
+        return value if isinstance(value, dict) else None
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+def _coerce_score(value: Any) -> int | None:
+    try:
+        return max(0, min(100, int(float(value))))
+    except (TypeError, ValueError):
+        return None
+
+
+def _string_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()][:8]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+async def _optimize_resume_from_context(context: dict[str, Any]) -> dict[str, Any]:
+    rag_hits = context.get("knowledge_hits") or []
+    rag_context = "\n".join(
+        f"- {item.get('title') or 'Knowledge chunk'}: {(item.get('content') or item.get('text') or '')[:260]}"
+        for item in rag_hits[:4]
+    )
+    prompt = (
+        "You are a senior Chinese resume optimization consultant. Return JSON only with fields: "
+        '{"score": 0-100 integer, "summary": "one sentence", '
+        '"strengths": ["..."], "gaps": ["..."], "suggestions": ["..."]}.\n'
+        "Suggestions must be concrete and actionable, including STAR rewriting, quantified achievements, "
+        "missing keywords, and skills to highlight.\n\n"
+        f"[Resume]\n{context.get('resume_text') or ''}\n\n"
+        f"[Target]\n{context.get('target_context') or context.get('target_label') or 'target job'}\n\n"
+        f"[RAG evidence]\n{rag_context or 'No direct hit; analyze cautiously from resume and target context.'}"
+    )
+    raw = await llm_service.chat(
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.4,
+        source="workflow_resume",
+    )
+    parsed = _safe_parse_json(raw)
+    if parsed is None:
+        result = {
+            "score": None,
+            "summary": "简历顾问已给出建议",
+            "strengths": [],
+            "gaps": [],
+            "suggestions": [line.strip(" -•") for line in (raw or "").split("\n") if line.strip()][:8],
+        }
+    else:
+        result = {
+            "score": _coerce_score(parsed.get("score")),
+            "summary": str(parsed.get("summary", ""))[:300],
+            "strengths": _string_list(parsed.get("strengths")),
+            "gaps": _string_list(parsed.get("gaps")),
+            "suggestions": _string_list(parsed.get("suggestions")),
+        }
+    result["target"] = context.get("target_label") or "target job"
+    return result
+
+
 async def run_configured_workflow(
     db: AsyncSession,
     *,
@@ -600,6 +811,7 @@ async def run_configured_workflow(
     query: str,
     trigger_mode: str = "agent_panel",
     room_id: int | None = None,
+    input_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute a workflow definition through the safe built-in node runtime."""
     if workflow.status != "active":
@@ -611,7 +823,7 @@ async def run_configured_workflow(
         user_id=user_id,
         trigger_mode=trigger_mode,
         room_id=room_id,
-        input_payload={"query": query},
+        input_payload={"query": query, **(input_payload or {})},
         status="running",
         started_at=started_at,
     )
@@ -624,6 +836,7 @@ async def run_configured_workflow(
         "room_id": room_id,
         "trigger_mode": trigger_mode,
         "workflow_code": workflow.code,
+        "input": input_payload or {},
     }
     steps: list[dict[str, Any]] = []
     nodes = _ordered_nodes(workflow.definition or {})
@@ -647,12 +860,40 @@ async def run_configured_workflow(
             }
             try:
                 if action == "trigger":
-                    step["output"] = {"query": query, "trigger_mode": trigger_mode}
+                    step["output"] = {"query": query, "trigger_mode": trigger_mode, "input_keys": sorted((input_payload or {}).keys())}
+                elif action == "load_resume":
+                    resume_id = int((input_payload or {}).get("resume_id") or 0)
+                    resume = await db.get(Resume, resume_id) if resume_id else None
+                    if not resume or resume.user_id != user_id:
+                        raise ValueError("resume not found")
+                    context["resume"] = resume
+                    context["resume_data"] = _resume_payload(resume)
+                    context["resume_text"] = _resume_text(resume)
+                    step["output"] = {
+                        "resume_id": resume.id,
+                        "title": resume.title,
+                        "intended_position": resume.intended_position,
+                    }
                 elif action == "load_persona":
                     persona = await _load_persona(db, user)
                     context["persona"] = persona
                     context["profile"] = persona.get("profile", {})
                     step["output"] = {"exists": persona.get("exists"), "profile": persona.get("profile")}
+                elif action == "load_target_job":
+                    target_job_id = (input_payload or {}).get("target_job_id")
+                    job = await db.get(DwdJobPost, int(target_job_id)) if target_job_id else None
+                    target_position = str((input_payload or {}).get("target_position") or "")
+                    resume = context.get("resume")
+                    if not target_position and isinstance(resume, Resume):
+                        target_position = resume.intended_position or ""
+                    target_label, target_context = _target_job_context(job, target_position)
+                    context["target_job"] = job
+                    context["target_label"] = target_label
+                    context["target_context"] = target_context
+                    step["output"] = {
+                        "target": target_label,
+                        "target_job_id": getattr(job, "id", None),
+                    }
                 elif action == "rag_search":
                     source_types = node.get("source_types")
                     top_k = int(node.get("top_k") or 5)
@@ -662,6 +903,8 @@ async def run_configured_workflow(
                         str(profile.get("target_city") or ""),
                         str(profile.get("target_position") or ""),
                         str(profile.get("major") or ""),
+                        str(context.get("target_label") or ""),
+                        str(context.get("resume_text") or "")[:1200],
                     ])
                     hits = await search_knowledge(db, enriched_query, top_k=top_k, source_types=source_types)
                     context["knowledge_hits"] = hits
@@ -689,12 +932,34 @@ async def run_configured_workflow(
                         )
                     context["llm_result"] = reply
                     step["output"] = {"text": _clip(reply)}
+                elif action == "optimize_resume":
+                    result = await _optimize_resume_from_context(context)
+                    context["resume_optimization"] = result
+                    context["llm_result"] = result.get("summary") or "简历优化已完成"
+                    step["output"] = {
+                        "score": result.get("score"),
+                        "target": result.get("target"),
+                        "suggestion_count": len(result.get("suggestions") or []),
+                    }
+                elif action == "save_resume_feedback":
+                    resume = context.get("resume")
+                    result = context.get("resume_optimization") or {}
+                    if not isinstance(resume, Resume):
+                        raise ValueError("resume context missing")
+                    resume.ai_score = result.get("score")
+                    resume.ai_feedback = json.dumps(result, ensure_ascii=False)
+                    resume.ai_target_job = str(result.get("target") or context.get("target_label") or "")[:200]
+                    resume.last_optimized_at = datetime.now(timezone.utc)
+                    step["output"] = {"resume_id": resume.id, "score": resume.ai_score}
                 elif action == "record_event":
+                    event_content = query
+                    if isinstance(context.get("resume"), Resume):
+                        event_content = f"简历优化：{context.get('target_label') or ''}\n{context.get('resume_text') or ''}"
                     event = await record_user_event(
                         db,
                         user_id=user_id,
                         event_type=str(node.get("event_type") or f"workflow_{workflow.code}"),
-                        content=query,
+                        content=event_content,
                         source="workflow",
                         source_id=str(run.id),
                         metadata={
@@ -703,8 +968,10 @@ async def run_configured_workflow(
                             "rag_candidate": bool(node.get("rag_candidate", True)),
                             "knowledge_hit_count": len(context.get("knowledge_hits") or []),
                             "job_hit_count": len(context.get("matched_jobs") or []),
+                            "target": context.get("target_label"),
+                            "score": (context.get("resume_optimization") or {}).get("score"),
                         },
-                        auto_process=False,
+                        auto_process=bool(node.get("auto_process", False)),
                         commit=False,
                     )
                     context["last_event_id"] = event.id
@@ -750,15 +1017,20 @@ async def run_configured_workflow(
             "success_steps": len([item for item in steps if item.get("status") == "success"]),
             "rag_hit_count": len(policies),
             "job_hit_count": len(jobs),
+            "business_module": "resume" if context.get("resume_optimization") else workflow.code,
+            "score": (context.get("resume_optimization") or {}).get("score"),
             "executor": "generic_v1",
         }
         output = {
             "natural_language_advice": advice,
+            "result": context.get("resume_optimization"),
             "context": {
                 "profile": context.get("profile") or {},
                 "knowledge_hits": policies,
                 "matched_jobs": jobs,
                 "skill_gaps": gaps,
+                "resume": context.get("resume_data"),
+                "target": context.get("target_label"),
                 "persona_process_result": context.get("persona_process_result"),
             },
             "steps": steps,
@@ -795,6 +1067,7 @@ async def run_workflow_by_code(
     query: str,
     trigger_mode: str = "agent_panel",
     room_id: int | None = None,
+    input_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if code == POLICY_JOB_WORKFLOW_CODE:
         return await run_policy_job_workflow(
@@ -805,6 +1078,10 @@ async def run_workflow_by_code(
             room_id=room_id,
         )
     workflow = await get_workflow_by_code(db, code)
+    if code == RESUME_OPTIMIZATION_WORKFLOW_CODE:
+        workflow = await ensure_business_workflow(db, code)
+    elif not workflow and code in AI_BUSINESS_WORKFLOW_SPECS:
+        workflow = await ensure_business_workflow(db, code)
     if not workflow:
         raise ValueError("workflow definition missing")
     return await run_configured_workflow(
@@ -814,6 +1091,7 @@ async def run_workflow_by_code(
         query=query,
         trigger_mode=trigger_mode,
         room_id=room_id,
+        input_payload=input_payload,
     )
 
 

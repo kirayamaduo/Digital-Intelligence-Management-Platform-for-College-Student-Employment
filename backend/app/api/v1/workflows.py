@@ -19,6 +19,7 @@ from ...services.workflow_service import (
     list_workflows,
     recent_workflow_runs,
     run_workflow_by_code,
+    workflow_is_system_protected,
 )
 
 router = APIRouter(prefix="/api/v1/workflows", tags=["工作流管理"])
@@ -74,6 +75,8 @@ def _workflow_payload(workflow: WorkflowDefinition) -> dict:
         "definition": workflow.definition or {},
         "mermaid": workflow.mermaid or "",
         "status": workflow.status,
+        "is_system": workflow.workflow_type == "system",
+        "protected": workflow_is_system_protected(workflow),
         "created_at": workflow.created_at,
         "updated_at": workflow.updated_at,
     }
@@ -210,6 +213,10 @@ async def workflows_update(
     if not workflow:
         return ApiResponse(code=404, message="工作流不存在")
     payload = body.model_dump(exclude_unset=True) if hasattr(body, "model_dump") else body.dict(exclude_unset=True)
+    if workflow_is_system_protected(workflow):
+        blocked = {"workflow_type", "source", "status", "trigger_modes", "definition", "mermaid"}
+        if blocked & set(payload):
+            return ApiResponse(code=400, message="系统工作流受保护，不能直接修改类型、来源、状态、触发器、节点定义或图例；请复制为新版本后编辑")
     for field, value in payload.items():
         setattr(workflow, field, value)
     await db.commit()
@@ -226,6 +233,8 @@ async def workflows_delete(
     workflow = await get_workflow_by_code(db, code)
     if not workflow:
         return ApiResponse(code=404, message="工作流不存在")
+    if workflow_is_system_protected(workflow):
+        return ApiResponse(code=400, message="系统工作流受保护，不能删除；可复制为新版本或在业务入口调整调用策略")
     if workflow.source in {"builtin", "coze"} and workflow.status == "active":
         return ApiResponse(code=400, message="内置/已上线工作流不能直接删除，可先停用或另建版本")
     run_exists = await db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == workflow.id).limit(1))
