@@ -15,6 +15,7 @@ from ...models.models import (
     ModerationRecord,
     Agent,
     DataSource,
+    CollectionTask,
     DwsSourceDailyStats,
     DwsLocationStats,
     OddsCollectedRecord,
@@ -33,6 +34,39 @@ def _local_today() -> date:
 def _local_day_start_utc() -> datetime:
     local_midnight = datetime.combine(_local_today(), datetime.min.time())
     return local_midnight.replace(tzinfo=timezone.utc) - timedelta(hours=8)
+
+
+def _task_local_date(value: datetime | None) -> date | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return (value + timedelta(hours=8)).date()
+
+
+async def _collection_task_daily_stats(
+    db: AsyncSession,
+    start_date: date,
+    end_date: date,
+) -> dict[date, dict[str, int]]:
+    start_utc = datetime.combine(start_date, datetime.min.time()).replace(tzinfo=timezone.utc) - timedelta(hours=8)
+    rows = (
+        await db.execute(
+            select(CollectionTask).where(CollectionTask.started_at >= start_utc)
+        )
+    ).scalars().all()
+    by_date: dict[date, dict[str, int]] = {}
+    for task in rows:
+        task_date = _task_local_date(task.started_at or task.created_at)
+        if task_date is None or task_date < start_date or task_date > end_date:
+            continue
+        item = by_date.setdefault(task_date, {"success": 0, "fail": 0, "new_records": 0})
+        if task.status == "success":
+            item["success"] += 1
+        elif task.status in {"failed", "error"}:
+            item["fail"] += 1
+        item["new_records"] += int(task.records_inserted or 0)
+    return by_date
 
 
 @router.get("/stats", response_model=ApiResponse)
@@ -104,8 +138,13 @@ async def get_collection_trend(
         item = by_date.setdefault(row.stat_date, {"success": 0, "fail": 0})
         item["success"] += row.success_count or 0
         item["fail"] += row.fail_count or 0
+    task_by_date = await _collection_task_daily_stats(db, thirty_days_ago, today)
     trend = [
-        CollectionTrend(date=str(thirty_days_ago + timedelta(days=i)), success=by_date.get(thirty_days_ago + timedelta(days=i), {}).get("success", 0), fail=by_date.get(thirty_days_ago + timedelta(days=i), {}).get("fail", 0))
+        CollectionTrend(
+            date=str(thirty_days_ago + timedelta(days=i)),
+            success=(task_by_date.get(thirty_days_ago + timedelta(days=i)) or by_date.get(thirty_days_ago + timedelta(days=i), {})).get("success", 0),
+            fail=(task_by_date.get(thirty_days_ago + timedelta(days=i)) or by_date.get(thirty_days_ago + timedelta(days=i), {})).get("fail", 0),
+        )
         for i in range(30)
     ]
     return ApiResponse(data=[t.model_dump() for t in trend])
@@ -182,12 +221,13 @@ async def get_warehouse_overview(
         d: {"new_records": int(nr or 0), "success": int(sc or 0), "fail": int(fc or 0)}
         for d, nr, sc, fc in daily_rows
     }
+    task_daily_by_date = await _collection_task_daily_stats(db, fourteen_days_ago, today)
     daily_trend = [
         {
             "date": str(fourteen_days_ago + timedelta(days=i)),
-            "new_records": daily_by_date.get(fourteen_days_ago + timedelta(days=i), {}).get("new_records", 0),
-            "success": daily_by_date.get(fourteen_days_ago + timedelta(days=i), {}).get("success", 0),
-            "fail": daily_by_date.get(fourteen_days_ago + timedelta(days=i), {}).get("fail", 0),
+            "new_records": (task_daily_by_date.get(fourteen_days_ago + timedelta(days=i)) or daily_by_date.get(fourteen_days_ago + timedelta(days=i), {})).get("new_records", 0),
+            "success": (task_daily_by_date.get(fourteen_days_ago + timedelta(days=i)) or daily_by_date.get(fourteen_days_ago + timedelta(days=i), {})).get("success", 0),
+            "fail": (task_daily_by_date.get(fourteen_days_ago + timedelta(days=i)) or daily_by_date.get(fourteen_days_ago + timedelta(days=i), {})).get("fail", 0),
         }
         for i in range(14)
     ]
