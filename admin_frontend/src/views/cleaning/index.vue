@@ -23,16 +23,30 @@
       <span>关联工作流 {{ cleaningWorkflows.length }} 个</span>
       <span>正在处理 {{ automationStatus.running_count || 0 }} 个</span>
       <span>待清洗 {{ automationStatus.pending_raw || 0 }} 条</span>
+      <span>待处理任务 {{ automationStatus.pending_tasks || cleaningTasks.length || 0 }} 个</span>
     </div>
 
     <div class="workbench">
       <section class="card task-card">
         <div class="card-header compact-header">
           <span class="card-title">清洗任务</span>
-          <span class="muted">{{ scenarios.length }} 类场景</span>
+          <span class="muted">{{ cleaningTasks.length ? `${cleaningTasks.length} 个待处理` : `${scenarios.length} 类场景` }}</span>
         </div>
 
-        <div class="scenario-list">
+        <div v-if="cleaningTasks.length" class="cleaning-task-list">
+          <article v-for="item in cleaningTasks" :key="item.id" class="cleaning-task-item" :class="item.priority">
+            <div>
+              <strong>{{ item.title }}</strong>
+              <small>{{ taskTypeText(item.data_type) }} · {{ item.reason }}</small>
+            </div>
+            <div class="task-actions">
+              <button class="btn btn-text btn-xs" @click="useCleaningTask(item)">制定策略</button>
+              <button class="btn btn-text btn-xs" @click="closeCleaningTask(item, 'ignored')">忽略</button>
+            </div>
+          </article>
+        </div>
+
+        <div v-else class="scenario-list">
           <button v-for="item in scenarios" :key="item.key" class="scenario-row" :class="{ active: activeScenario === item.key }" @click="chooseScenario(item.key)">
             <span><strong>{{ item.title }}</strong><small>{{ item.desc }}</small></span>
             <em>{{ item.action }}</em>
@@ -238,6 +252,7 @@ import api from '../../api'
 
 const stats = ref<any>({ total_raw: 0, pending_raw: 0, total_cleaned: 0 })
 const rules = ref<any[]>([])
+const cleaningTasks = ref<any[]>([])
 const cleanedJobs = ref<any[]>([])
 const runRecords = ref<any[]>([])
 const automationStatus = ref<any>({ pending_raw: 0, running_count: 0, success_runs: 0, workflows: [] })
@@ -282,6 +297,7 @@ const enabledRules = computed(() => rules.value.filter(rule => rule.enabled).len
 const cleaningWorkflows = computed(() => automationStatus.value.workflows || [])
 const autoStatusText = computed(() => {
   if ((automationStatus.value.running_count || 0) > 0) return '正在运行'
+  if ((automationStatus.value.pending_tasks || cleaningTasks.value.length || 0) > 0) return '有待处理任务'
   if ((automationStatus.value.pending_raw || 0) > 0) return '有待处理数据'
   return '空闲'
 })
@@ -308,6 +324,7 @@ const selectedOutputSamples = computed(() => selectedRun.value?.output_payload?.
 
 async function fetchStats() { try { const res: any = await api.get('/api/v1/datacollection/cleaning/stats'); stats.value = res.data || stats.value } catch {} }
 async function fetchRules() { try { const res: any = await api.get('/api/v1/datacollection/cleaning/rules'); rules.value = res.data || [] } catch {} }
+async function fetchCleaningTasks() { try { const res: any = await api.get('/api/v1/datacollection/cleaning/tasks'); cleaningTasks.value = res.data || [] } catch {} }
 async function fetchCleanedJobs() { try { const res: any = await api.get('/api/v1/datacollection/jobs?page_size=10'); cleanedJobs.value = res.data?.items || [] } catch {} }
 async function fetchAutomationStatus() {
   try {
@@ -322,7 +339,7 @@ async function fetchWorkflowRuns() {
     if (!lastRun.value && runRecords.value.length) lastRun.value = runRecords.value[0]
   } catch {}
 }
-function refreshAll() { fetchStats(); fetchRules(); fetchCleanedJobs(); fetchWorkflowRuns(); fetchAutomationStatus() }
+function refreshAll() { fetchStats(); fetchRules(); fetchCleaningTasks(); fetchCleanedJobs(); fetchWorkflowRuns(); fetchAutomationStatus() }
 function chooseScenario(key: string) { activeScenario.value = key; fillScenario(key) }
 function fillScenario(type: string) {
   if (type === 'jobs') {
@@ -370,10 +387,34 @@ async function runSavedWorkflow() {
     if (!workflow?.code) return
     const res: any = await api.post(`/api/v1/datacollection/cleaning/workflow/${workflow.code}/run`, { query: planForm.value.objective })
     lastRun.value = res.data; selectedRun.value = res.data; planMessage.value = res.message || '清洗工作流已运行。'
-    await Promise.all([fetchStats(), fetchCleanedJobs(), fetchWorkflowRuns()])
+    await Promise.all([fetchStats(), fetchCleaningTasks(), fetchCleanedJobs(), fetchWorkflowRuns()])
   } catch { planMessage.value = '运行工作流失败' } finally { runningWorkflow.value = false }
 }
 async function runPipeline() { try { const res: any = await api.post('/api/v1/datacollection/cleaning/run', {}); pipelineResult.value = res.data; refreshAll() } catch {} }
+function useCleaningTask(item: any) {
+  activeScenario.value = item.data_type === 'job' ? 'jobs' : item.data_type === 'article' ? 'rag' : 'web'
+  if (item.data_type === 'job') resultTarget.value = 'job_dwd'
+  else if (item.data_type === 'unknown' || item.data_type === 'crawl') resultTarget.value = 'export'
+  else resultTarget.value = 'rag'
+  planForm.value = {
+    ...planForm.value,
+    objective: `${item.title}：${item.reason}`,
+    data_type: item.data_type || 'unknown',
+    input_path: item.task_id ? `collection_task:${item.task_id}` : 'database:ods_collected_records',
+    output_path: resultTarget.value === 'job_dwd' ? 'database:dwd_job_posts' : resultTarget.value === 'rag' ? 'data/cleaned/for_rag.jsonl' : 'data/cleaned/export.jsonl',
+    constraints: '先基于任务样本生成清洗策略；保留来源、过滤原因和质量门禁结果；确认后沉淀为可复用工作流。',
+  }
+  planMessage.value = `已带入任务 #${item.id}，可以生成新的清洗工作流草稿。`
+}
+async function closeCleaningTask(item: any, status = 'ignored') {
+  try {
+    await api.put(`/api/v1/datacollection/cleaning/tasks/${item.id}`, { status })
+    await fetchCleaningTasks()
+  } catch {}
+}
+function taskTypeText(type: string) {
+  return ({ job: '岗位清洗', article: '资讯/知识库', unknown: '未知数据', crawl: '采集异常' } as any)[type] || type || '未知数据'
+}
 function resetRuleForm() { ruleForm.value = { name: '', field: 'city', rule_type: 'replace', pattern: '', replacement: '', mappingText: '{}', description: '' } }
 function openRuleDialog() { editingRule.value = null; resetRuleForm(); showAddRule.value = true }
 function editRule(rule: any) { editingRule.value = rule; ruleForm.value = { name: rule.name, field: rule.field, rule_type: rule.rule_type, pattern: rule.pattern || '', replacement: rule.replacement || '', mappingText: JSON.stringify(rule.mapping || {}, null, 2), description: rule.description || '' }; showAddRule.value = true }
@@ -441,6 +482,12 @@ onMounted(() => { fillScenario(activeScenario.value); refreshAll() })
 .plan-card .empty-state { flex: 1; }
 .compact-header { margin-bottom: 14px; padding-bottom: 12px; }
 .scenario-list { display: grid; gap: 8px; margin-bottom: 14px; }
+.cleaning-task-list { display: grid; gap: 8px; margin-bottom: 14px; }
+.cleaning-task-item { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; border: 1px solid var(--border-light); background: var(--bg-primary); padding: 10px 12px; }
+.cleaning-task-item.high { border-left: 3px solid var(--danger); }
+.cleaning-task-item strong { display: block; font-size: 14px; }
+.cleaning-task-item small { display: block; margin-top: 4px; color: var(--text-tertiary); font-size: 12px; line-height: 1.45; }
+.task-actions { display: flex; gap: 6px; white-space: nowrap; }
 .scenario-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--border-light); background: var(--bg-primary); padding: 10px 12px; cursor: pointer; }
 .scenario-row.active { border-color: var(--accent-sage); background: rgba(123, 141, 110, 0.08); }
 .scenario-row small { display: block; color: var(--text-tertiary); font-size: 12px; line-height: 1.45; }

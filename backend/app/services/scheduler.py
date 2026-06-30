@@ -23,6 +23,7 @@ _tick_running = False
 _last_tick_started_at: Optional[datetime] = None
 _last_tick_finished_at: Optional[datetime] = None
 _last_tick_result: Optional[dict] = None
+_tick_progress: dict = {"current": 0, "total": 0, "current_source": "", "mode": ""}
 
 # frequency → 最小间隔
 _FREQUENCY_DELTA = {
@@ -72,7 +73,7 @@ def next_due_at(source) -> Optional[str]:
 
 async def tick(force: bool = False) -> dict:
     """一次调度轮询：跑所有到期的 active 数据源。"""
-    global _tick_running, _last_tick_started_at, _last_tick_finished_at, _last_tick_result
+    global _tick_running, _last_tick_started_at, _last_tick_finished_at, _last_tick_result, _tick_progress
     if _tick_running:
         return {"ran": 0, "skipped": "already_running"}
     if not force and not is_enabled():
@@ -84,6 +85,7 @@ async def tick(force: bool = False) -> dict:
 
     _tick_running = True
     _last_tick_started_at = _now()
+    _tick_progress = {"current": 0, "total": 0, "current_source": "", "mode": "all" if force else "due"}
     ran = 0
     try:
         async with async_session_factory() as db:
@@ -92,11 +94,14 @@ async def tick(force: bool = False) -> dict:
             ).scalars().all()
             now = _now()
             due_ids = [s.id for s in sources] if force else [s.id for s in sources if is_due(s, now)]
-            for source_id in due_ids:
+            _tick_progress["total"] = len(due_ids)
+            for index, source_id in enumerate(due_ids, start=1):
                 try:
                     source = await db.get(DataSource, source_id)
                     if source is None:
                         continue
+                    _tick_progress["current"] = index
+                    _tick_progress["current_source"] = source.name
                     await run_source_collection(db, source, trigger="schedule")
                     ran += 1
                 except Exception as exc:  # noqa: BLE001
@@ -107,6 +112,7 @@ async def tick(force: bool = False) -> dict:
         return _last_tick_result
     finally:
         _tick_running = False
+        _tick_progress["current_source"] = ""
         _last_tick_finished_at = _now()
 
 
@@ -150,6 +156,7 @@ def status() -> dict:
         "enabled": is_enabled(),
         "tick_minutes": TICK_MINUTES,
         "tick_running": _tick_running,
+        "tick_progress": _tick_progress,
         "last_tick_started_at": _last_tick_started_at.isoformat() if _last_tick_started_at else None,
         "last_tick_finished_at": _last_tick_finished_at.isoformat() if _last_tick_finished_at else None,
         "last_tick_result": _last_tick_result,

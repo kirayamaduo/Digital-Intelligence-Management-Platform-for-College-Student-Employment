@@ -17,6 +17,7 @@ from ...core.security import require_admin
 from ...db.database import get_db
 from ...models.models import (
     CleaningRule,
+    CleaningTask,
     CollectionTask,
     DwdJobPost,
     OddsCollectedRecord,
@@ -688,6 +689,9 @@ async def cleaning_workflow_status(
         select(func.count(OddsCollectedRecord.id))
         .where(OddsCollectedRecord.processed == False, _job_raw_filter())
     ) or 0
+    pending_tasks = await db.scalar(
+        select(func.count(CleaningTask.id)).where(CleaningTask.status.in_(["pending", "planning"]))
+    ) or 0
     active_cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
     running_runs = (
         await db.execute(
@@ -733,6 +737,7 @@ async def cleaning_workflow_status(
         "code": 200,
         "data": {
             "pending_raw": pending_raw,
+            "pending_tasks": pending_tasks,
             "running_count": len(running_runs),
             "stale_running_count": stale_running,
             "success_runs": last_success,
@@ -932,6 +937,10 @@ class CleanReq(BaseModel):
     records: list[dict] = Field(default_factory=list)
 
 
+class CleaningTaskUpdate(BaseModel):
+    status: str
+
+
 @router.post("/run")
 async def run_rule_cleaning(
     body: CleanReq = None,
@@ -975,3 +984,56 @@ async def run_rule_cleaning(
         for item in samples_result.scalars()
     ]
     return {"code": 200, "data": stats}
+
+
+@router.get("/tasks")
+async def list_cleaning_tasks(
+    status: str = "open",
+    limit: int = 20,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    query = select(CleaningTask).order_by(desc(CleaningTask.created_at)).limit(min(max(limit, 1), 100))
+    if status == "open":
+        query = query.where(CleaningTask.status.in_(["pending", "planning"]))
+    elif status != "all":
+        query = query.where(CleaningTask.status == status)
+    items = (await db.execute(query)).scalars().all()
+    return {
+        "code": 200,
+        "data": [
+            {
+                "id": item.id,
+                "source_id": item.source_id,
+                "task_id": item.task_id,
+                "data_type": item.data_type,
+                "title": item.title,
+                "reason": item.reason,
+                "status": item.status,
+                "priority": item.priority,
+                "sample_count": item.sample_count or 0,
+                "samples": item.samples or [],
+                "recommended_workflow": item.recommended_workflow,
+                "created_at": item.created_at,
+                "updated_at": item.updated_at,
+            }
+            for item in items
+        ],
+    }
+
+
+@router.put("/tasks/{task_id}")
+async def update_cleaning_task(
+    task_id: int,
+    body: CleaningTaskUpdate,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    item = await db.get(CleaningTask, task_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="清洗任务不存在")
+    if body.status not in {"pending", "planning", "resolved", "ignored"}:
+        raise HTTPException(status_code=400, detail="状态不支持")
+    item.status = body.status
+    await db.commit()
+    return {"code": 200, "message": "已更新", "data": {"id": item.id, "status": item.status}}

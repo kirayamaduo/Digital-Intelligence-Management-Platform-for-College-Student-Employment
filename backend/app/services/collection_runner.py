@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -39,6 +38,7 @@ def _local_stat_date():
 async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
     """清洗本次采集新增、未处理的 ODS 记录，返回清洗统计。"""
     from .cleaner import batch_clean_and_save
+    from .data_cleaning_router import job_payload
 
     raw_items = (
         await db.execute(
@@ -52,16 +52,80 @@ async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
     ).scalars().all()
     input_records: list[dict] = []
     for item in raw_items:
-        try:
-            data = json.loads(item.raw_content) if (item.raw_content or "").strip().startswith("{") else {"title": (item.raw_content or "")[:100]}
-        except Exception:
-            data = {"title": (item.raw_content or "")[:100]}
-        data.setdefault("source_url", item.url or "")
+        data = job_payload(item)
+        if not data:
+            continue
         input_records.append(data)
         item.processed = True
     if not input_records:
         return None
     return await batch_clean_and_save(db, input_records)
+
+
+async def _route_uncleaned_records(
+    db: AsyncSession,
+    *,
+    source_id: int,
+    task_id: int,
+    source_name: str,
+    scrape: dict,
+    clean_stats: Optional[dict],
+) -> None:
+    from .data_cleaning_router import classify_raw_record, create_cleaning_task, samples_from_records
+
+    raw_items = (
+        await db.execute(
+            select(OddsCollectedRecord)
+            .where(
+                OddsCollectedRecord.source_id == source_id,
+                OddsCollectedRecord.processed == False,  # noqa: E712
+            )
+            .limit(50)
+        )
+    ).scalars().all()
+    unknown_items = [item for item in raw_items if classify_raw_record(item) == "unknown"]
+    if unknown_items:
+        await create_cleaning_task(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            data_type="unknown",
+            title=f"{source_name} 未识别数据清洗策略",
+            reason="采集成功但未匹配现有岗位/资讯/知识库清洗链路，需要管理员与 AI 生成新策略。",
+            samples=samples_from_records(unknown_items),
+            priority="high",
+            recommended_workflow="agent_generate_cleaning_workflow",
+        )
+
+    if clean_stats and clean_stats.get("total"):
+        total = clean_stats.get("total") or 0
+        errors = clean_stats.get("errors") or 0
+        duplicates = clean_stats.get("duplicates_skipped") or 0
+        if errors / max(total, 1) > CLEAN_ERROR_RATE or duplicates / max(total, 1) > DUP_RATE:
+            await create_cleaning_task(
+                db,
+                source_id=source_id,
+                task_id=task_id,
+                data_type="job",
+                title=f"{source_name} 岗位清洗质量复核",
+                reason=f"自动清洗质量门禁未通过：错误 {errors}/{total}，重复 {duplicates}/{total}。",
+                samples=[],
+                priority="high",
+                recommended_workflow="clean_internal_job_pipeline_agent",
+            )
+
+    if scrape.get("error") and not scrape.get("inserted"):
+        await create_cleaning_task(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            data_type="crawl",
+            title=f"{source_name} 采集失败处理",
+            reason=(scrape.get("error") or "采集失败，需要调整采集策略。")[:500],
+            samples=[],
+            priority="high",
+            recommended_workflow="agent_generate_collection_workflow",
+        )
 
 
 async def _maybe_alert(db: AsyncSession, source_name: str, scrape: dict, clean: Optional[dict]) -> Optional[str]:
@@ -165,6 +229,14 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
         task.error_message = (scrape.get("error") or "")[:500]
         task.finished_at = _now()
         source.last_run_at = _now()
+        await _route_uncleaned_records(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            source_name=source_name,
+            scrape=scrape,
+            clean_stats=clean_stats,
+        )
         await _refresh_dws(db, source_id, source_name, status, records_inserted)
         await db.commit()
 

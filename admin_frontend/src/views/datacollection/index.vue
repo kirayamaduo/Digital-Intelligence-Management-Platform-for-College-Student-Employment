@@ -9,10 +9,16 @@
             <span class="status-dot" :class="sched.running && sched.enabled ? '' : 'warning'"></span>
             {{ schedulerText }}
           </p>
+          <div v-if="sched.tick_running" class="poll-progress">
+            <div class="poll-progress-line">
+              <span :style="{ width: pollPercent + '%' }"></span>
+            </div>
+            <small>{{ pollProgressText }}</small>
+          </div>
         </div>
         <div class="actions">
           <button class="btn btn-text btn-sm" @click="runNow" :disabled="schedBusy || sched.tick_running">
-            {{ sched.tick_running ? '轮询运行中' : '立即轮询' }}
+            {{ pollButtonText }}
           </button>
           <button class="btn btn-sm" :class="sched.enabled ? 'btn-secondary' : 'btn-primary'" @click="toggleScheduler" :disabled="schedBusy">
             {{ schedBusy ? '处理中...' : sched.enabled ? '关闭自动采集' : '开启自动采集' }}
@@ -237,17 +243,27 @@ const sched = ref<{
   enabled: boolean
   tick_minutes: number
   tick_running?: boolean
+  tick_progress?: { current?: number; total?: number; current_source?: string; mode?: string }
   last_tick_result?: any
 }>({ running: false, enabled: false, tick_minutes: 10, tick_running: false })
 const schedBusy = ref(false)
 let schedulerPollTimer: number | undefined
 
 const schedulerText = computed(() => {
-  if (sched.value.tick_running) return '轮询正在后台运行，采集完成后会出现在任务记录里'
+  if (sched.value.tick_running) return '轮询正在后台运行，本次会遍历所有启用数据源'
   if (!sched.value.running) return '调度器未运行'
   if (!sched.value.enabled) return '调度器运行中，自动采集已关闭'
   return `已启用，每 ${sched.value.tick_minutes} 分钟轮询到期数据源`
 })
+const pollCurrent = computed(() => Number(sched.value.tick_progress?.current || 0))
+const pollTotal = computed(() => Number(sched.value.tick_progress?.total || sources.value.filter(item => item.status === 'active').length || 0))
+const pollPercent = computed(() => pollTotal.value > 0 ? Math.min(100, Math.round((pollCurrent.value / pollTotal.value) * 100)) : 0)
+const pollProgressText = computed(() => {
+  const source = sched.value.tick_progress?.current_source
+  const base = `${pollCurrent.value}/${pollTotal.value || '-'}`
+  return source ? `${base} · ${source}` : base
+})
+const pollButtonText = computed(() => sched.value.tick_running ? `轮询 ${pollCurrent.value}/${pollTotal.value || '-'}` : '立即轮询')
 
 function showNotice(message: string, type: 'ok' | 'error' = 'ok') {
   notice.value = message
@@ -281,7 +297,8 @@ async function toggleScheduler() {
 async function runNow() {
   schedBusy.value = true
   sched.value.tick_running = true
-  showNotice('调度轮询已提交，后台会逐个处理到期数据源')
+  sched.value.tick_progress = { current: 0, total: sources.value.filter(item => item.status === 'active').length, current_source: '', mode: 'all' }
+  showNotice('调度轮询已提交，后台会逐个处理所有启用数据源')
   try {
     const res: any = await api.post('/api/v1/datacollection/scheduler/run-now')
     sched.value = res.data || sched.value
@@ -445,6 +462,31 @@ h2 {
 .muted {
   color: var(--text-tertiary);
   font-size: 13px;
+}
+
+.poll-progress {
+  width: min(360px, 42vw);
+  margin-top: 10px;
+}
+
+.poll-progress-line {
+  height: 6px;
+  overflow: hidden;
+  background: var(--border-light);
+}
+
+.poll-progress-line span {
+  display: block;
+  height: 100%;
+  background: var(--accent-sage);
+  transition: width 0.25s ease;
+}
+
+.poll-progress small {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-tertiary);
+  font-size: 12px;
 }
 
 .actions,
