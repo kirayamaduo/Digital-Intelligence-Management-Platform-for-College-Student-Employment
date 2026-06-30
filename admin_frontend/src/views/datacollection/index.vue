@@ -7,13 +7,15 @@
           <h2>数据源调度</h2>
           <p class="muted">
             <span class="status-dot" :class="sched.running && sched.enabled ? '' : 'warning'"></span>
-            {{ sched.running ? (sched.enabled ? `已启用，每 ${sched.tick_minutes} 分钟轮询到期数据源` : '调度器运行中，自动采集已关闭') : '调度器未运行' }}
+            {{ schedulerText }}
           </p>
         </div>
         <div class="actions">
-          <button class="btn btn-text btn-sm" @click="runNow" :disabled="schedBusy">立即轮询</button>
+          <button class="btn btn-text btn-sm" @click="runNow" :disabled="schedBusy || sched.tick_running">
+            {{ sched.tick_running ? '轮询运行中' : '立即轮询' }}
+          </button>
           <button class="btn btn-sm" :class="sched.enabled ? 'btn-secondary' : 'btn-primary'" @click="toggleScheduler" :disabled="schedBusy">
-            {{ sched.enabled ? '关闭自动采集' : '开启自动采集' }}
+            {{ schedBusy ? '处理中...' : sched.enabled ? '关闭自动采集' : '开启自动采集' }}
           </button>
         </div>
       </section>
@@ -152,7 +154,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import api from '../../api'
 import type { DataSource } from '../../types'
 
@@ -182,8 +184,22 @@ const typeLabels: Record<string, string> = {
   mock_job: '清洗演示',
 }
 
-const sched = ref<{ running: boolean; enabled: boolean; tick_minutes: number }>({ running: false, enabled: false, tick_minutes: 10 })
+const sched = ref<{
+  running: boolean
+  enabled: boolean
+  tick_minutes: number
+  tick_running?: boolean
+  last_tick_result?: any
+}>({ running: false, enabled: false, tick_minutes: 10, tick_running: false })
 const schedBusy = ref(false)
+let schedulerPollTimer: number | undefined
+
+const schedulerText = computed(() => {
+  if (sched.value.tick_running) return '轮询正在后台运行，采集完成后会出现在任务记录里'
+  if (!sched.value.running) return '调度器未运行'
+  if (!sched.value.enabled) return '调度器运行中，自动采集已关闭'
+  return `已启用，每 ${sched.value.tick_minutes} 分钟轮询到期数据源`
+})
 
 function showNotice(message: string, type: 'ok' | 'error' = 'ok') {
   notice.value = message
@@ -199,10 +215,15 @@ async function fetchScheduler() {
 
 async function toggleScheduler() {
   schedBusy.value = true
+  const nextEnabled = !sched.value.enabled
+  sched.value.enabled = nextEnabled
+  showNotice(nextEnabled ? '正在开启自动采集...' : '正在关闭自动采集...')
   try {
-    const res: any = await api.post('/api/v1/datacollection/scheduler/toggle', { enabled: !sched.value.enabled })
+    const res: any = await api.post('/api/v1/datacollection/scheduler/toggle', { enabled: nextEnabled })
     sched.value = res.data || sched.value
+    showNotice(nextEnabled ? '自动采集已开启' : '自动采集已关闭')
   } catch {
+    sched.value.enabled = !nextEnabled
     showNotice('调度器状态更新失败', 'error')
   } finally {
     schedBusy.value = false
@@ -211,12 +232,17 @@ async function toggleScheduler() {
 
 async function runNow() {
   schedBusy.value = true
+  sched.value.tick_running = true
+  showNotice('调度轮询已提交，后台会逐个处理到期数据源')
   try {
     const res: any = await api.post('/api/v1/datacollection/scheduler/run-now')
-    showNotice(res.message || '已触发调度轮询')
+    sched.value = res.data || sched.value
+    sched.value.tick_running = true
+    showNotice(res.message || '调度轮询已在后台启动')
     fetchTasks()
     fetchSources()
   } catch {
+    sched.value.tick_running = false
     showNotice('调度轮询失败', 'error')
   } finally {
     schedBusy.value = false
@@ -300,6 +326,17 @@ onMounted(() => {
   fetchSources()
   fetchTasks()
   fetchScheduler()
+  schedulerPollTimer = window.setInterval(() => {
+    if (sched.value.tick_running) {
+      fetchScheduler()
+      fetchTasks()
+      fetchSources()
+    }
+  }, 5000)
+})
+
+onUnmounted(() => {
+  if (schedulerPollTimer) window.clearInterval(schedulerPollTimer)
 })
 </script>
 

@@ -1,6 +1,6 @@
 """数据采集与清洗 API 路由"""
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
 from sqlalchemy import select, func, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
@@ -23,48 +23,56 @@ GOVERNMENT_BROWSER_SOURCES = [
         "url": "https://www.gov.cn/zhengce/",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "教育部-新闻发布",
         "url": "https://www.moe.gov.cn/jyb_xwfb/",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "人社部-公告公示",
         "url": "https://www.mohrss.gov.cn/SYrlzyhshbzb/zwgk/gggs/",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "北京市政府-政策文件",
         "url": "https://www.beijing.gov.cn/zhengce/",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "上海市政府-政务公开",
         "url": "https://www.shanghai.gov.cn/nw12344/index.html",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "广东省政府-政府信息公开",
         "url": "https://www.gd.gov.cn/gkmlpt/index",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "浙江省政府-政策文件",
         "url": "https://www.zj.gov.cn/col/col1229631348/index.html",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
     {
         "name": "江苏省政府-最新公报",
         "url": "https://www.jiangsu.gov.cn/col/col64797/index.html",
         "scraper_type": "browser_public",
         "frequency": "daily",
+        "selector_config": {"max_pages": 5},
     },
 ]
 
@@ -121,7 +129,13 @@ async def seed_government_browser_sources(
     skipped = []
     for item in GOVERNMENT_BROWSER_SOURCES:
         exists = await db.execute(select(DataSource).where(DataSource.url == item["url"]))
-        if exists.scalar_one_or_none():
+        existing = exists.scalar_one_or_none()
+        if existing:
+            cfg = dict(existing.selector_config or {})
+            cfg.setdefault("max_pages", item.get("selector_config", {}).get("max_pages", 5))
+            existing.selector_config = cfg
+            existing.scraper_type = item["scraper_type"]
+            existing.frequency = item["frequency"]
             skipped.append(item)
             continue
         ds = DataSource(
@@ -129,6 +143,7 @@ async def seed_government_browser_sources(
             url=item["url"],
             scraper_type=item["scraper_type"],
             frequency=item["frequency"],
+            selector_config=item.get("selector_config") or {},
             status="active",
         )
         db.add(ds)
@@ -310,11 +325,18 @@ async def scheduler_toggle(
 
 
 @router.post("/scheduler/run-now")
-async def scheduler_run_now(admin: dict = Depends(require_admin)):
+async def scheduler_run_now(
+    background_tasks: BackgroundTasks,
+    admin: dict = Depends(require_admin),
+):
     """立即执行一次调度轮询（跑所有到期数据源），便于演示与排障。"""
     from ...services import scheduler
-    result = await scheduler.tick()
-    return {"code": 200, "message": "调度轮询已执行", "data": result}
+    if scheduler.status().get("tick_running"):
+        return {"code": 200, "message": "调度轮询正在运行中，请稍后刷新任务记录", "data": scheduler.status()}
+    background_tasks.add_task(scheduler.tick, True)
+    data = scheduler.status()
+    data["tick_running"] = True
+    return {"code": 200, "message": "调度轮询已在后台启动，请稍后刷新任务记录", "data": data}
 
 
 # ========== 数据清洗模块 ==========
