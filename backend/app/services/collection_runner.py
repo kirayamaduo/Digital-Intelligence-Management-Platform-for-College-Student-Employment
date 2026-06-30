@@ -9,14 +9,15 @@
 """
 from __future__ import annotations
 
-import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.models import CollectionTask, DataSource, OddsCollectedRecord
+from sqlalchemy import delete, func
+
+from ..models.models import CollectionTask, DataSource, OddsCollectedRecord, DwdJobPost, DwsLocationStats, DwsSourceDailyStats
 
 # 质量告警阈值
 ALERT_MIN_SAMPLE = 5       # 样本过小不告警，避免噪声
@@ -30,9 +31,14 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _local_stat_date():
+    return (_now() + timedelta(hours=8)).date()
+
+
 async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
     """清洗本次采集新增、未处理的 ODS 记录，返回清洗统计。"""
     from .cleaner import batch_clean_and_save
+    from .data_cleaning_router import job_payload
 
     raw_items = (
         await db.execute(
@@ -46,16 +52,81 @@ async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
     ).scalars().all()
     input_records: list[dict] = []
     for item in raw_items:
-        try:
-            data = json.loads(item.raw_content) if (item.raw_content or "").strip().startswith("{") else {"title": (item.raw_content or "")[:100]}
-        except Exception:
-            data = {"title": (item.raw_content or "")[:100]}
-        data.setdefault("source_url", item.url or "")
+        data = job_payload(item)
+        if not data:
+            continue
         input_records.append(data)
         item.processed = True
     if not input_records:
         return None
     return await batch_clean_and_save(db, input_records)
+
+
+async def _route_uncleaned_records(
+    db: AsyncSession,
+    *,
+    source_id: int,
+    task_id: int,
+    source_name: str,
+    scrape: dict,
+    clean_stats: Optional[dict],
+) -> None:
+    from .data_cleaning_router import classify_raw_record, create_cleaning_task, samples_from_records
+
+    raw_items = (
+        await db.execute(
+            select(OddsCollectedRecord)
+            .where(
+                OddsCollectedRecord.source_id == source_id,
+                OddsCollectedRecord.processed == False,  # noqa: E712
+            )
+            .limit(50)
+        )
+    ).scalars().all()
+    unknown_items = [item for item in raw_items if classify_raw_record(item) == "unknown"]
+    if unknown_items:
+        await create_cleaning_task(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            data_type="unknown",
+            title=f"{source_name} 未识别数据清洗策略",
+            reason="采集成功但未匹配现有岗位/资讯/知识库清洗链路，需要管理员与 AI 生成新策略。",
+            samples=samples_from_records(unknown_items),
+            priority="high",
+            recommended_workflow="agent_generate_cleaning_workflow",
+        )
+
+    if clean_stats and clean_stats.get("total"):
+        total = clean_stats.get("total") or 0
+        errors = clean_stats.get("errors") or 0
+        duplicates = clean_stats.get("duplicates_skipped") or 0
+        if errors / max(total, 1) > CLEAN_ERROR_RATE or duplicates / max(total, 1) > DUP_RATE:
+            await create_cleaning_task(
+                db,
+                source_id=source_id,
+                task_id=task_id,
+                data_type="job",
+                title=f"{source_name} 岗位清洗质量复核",
+                reason=f"自动清洗质量门禁未通过：错误 {errors}/{total}，重复 {duplicates}/{total}。",
+                samples=[],
+                priority="high",
+                recommended_workflow="clean_internal_job_pipeline_agent",
+            )
+
+    if scrape.get("error") and not scrape.get("inserted"):
+        data_type = "crawl" if scrape.get("blocked") else (scrape.get("type") or "unknown")
+        await create_cleaning_task(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            data_type=data_type,
+            title=f"{source_name} 数据策略待制定",
+            reason=(scrape.get("error") or "未匹配现有自动入库链路，需要调整采集或清洗策略。")[:500],
+            samples=[],
+            priority="high",
+            recommended_workflow="agent_generate_collection_workflow",
+        )
 
 
 async def _maybe_alert(db: AsyncSession, source_name: str, scrape: dict, clean: Optional[dict]) -> Optional[str]:
@@ -94,6 +165,37 @@ async def _maybe_alert(db: AsyncSession, source_name: str, scrape: dict, clean: 
     return reason
 
 
+async def _refresh_dws(db: AsyncSession, source_id: int, source_name: str, status: str, inserted: int) -> None:
+    """Update lightweight DWS aggregates after each collection run."""
+    stat_date = _local_stat_date()
+    row = (
+        await db.execute(
+            select(DwsSourceDailyStats).where(
+                DwsSourceDailyStats.stat_date == stat_date,
+                DwsSourceDailyStats.source_id == source_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = DwsSourceDailyStats(stat_date=stat_date, source_id=source_id, source_name=source_name)
+        db.add(row)
+    row.source_name = source_name
+    row.success_count = (row.success_count or 0) + (1 if status == "success" else 0)
+    row.fail_count = (row.fail_count or 0) + (1 if status != "success" else 0)
+    row.new_records = (row.new_records or 0) + int(inserted or 0)
+
+    city_rows = (
+        await db.execute(
+            select(DwdJobPost.city, func.count(DwdJobPost.id))
+            .where(DwdJobPost.city != "")
+            .group_by(DwdJobPost.city)
+        )
+    ).all()
+    await db.execute(delete(DwsLocationStats).where(DwsLocationStats.stat_date == stat_date))
+    for city, count in city_rows:
+        db.add(DwsLocationStats(stat_date=stat_date, city=city or "未知", job_count=int(count or 0)))
+
+
 async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger: str = "manual") -> dict:
     """执行一次数据源采集，落任务记录、自动清洗、质量告警；返回结果摘要。"""
     from ..collectors.scraper import run_scraper
@@ -128,6 +230,15 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
         task.error_message = (scrape.get("error") or "")[:500]
         task.finished_at = _now()
         source.last_run_at = _now()
+        await _route_uncleaned_records(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            source_name=source_name,
+            scrape=scrape,
+            clean_stats=clean_stats,
+        )
+        await _refresh_dws(db, source_id, source_name, status, records_inserted)
         await db.commit()
 
         alert = await _maybe_alert(db, source_name, scrape, clean_stats)

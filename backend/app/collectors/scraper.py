@@ -243,18 +243,29 @@ async def _add_job_records(source: DataSource, db: AsyncSession, jobs: list[dict
 async def _add_article_records(source: DataSource, db: AsyncSession, articles: list[dict]) -> dict:
     inserted = 0
     seen = set()
+    urls = [
+        article.get("url") or article.get("source_url") or source.url
+        for article in articles
+        if article.get("url") or article.get("source_url") or source.url
+    ]
+    existing_urls = set()
+    if urls:
+        existing_rows = await db.execute(
+            select(DwdCareerArticles.source_url).where(DwdCareerArticles.source_url.in_(urls))
+        )
+        existing_urls = {row[0] for row in existing_rows.all() if row[0]}
     for article in articles:
         title = _compact_text(article.get("title", ""), 180)
         url = article.get("url") or article.get("source_url") or source.url
-        if not title or title in seen:
+        if not title or url in existing_urls or (url, title) in seen:
             continue
-        seen.add(title)
+        seen.add((url, title))
         summary = _compact_text(article.get("summary") or title, 500)
         db.add(OddsCollectedRecord(
             source_id=source.id,
             raw_content=f"Title: {title}\nURL: {url}\nSummary: {summary}",
             url=url,
-            processed=False,
+            processed=True,
         ))
         db.add(DwdCareerArticles(
             title=title,
@@ -266,7 +277,7 @@ async def _add_article_records(source: DataSource, db: AsyncSession, articles: l
         ))
         inserted += 1
     await db.commit()
-    return {"found": len(articles), "inserted": inserted, "type": "article"}
+    return {"found": len(articles), "inserted": inserted, "duplicates_skipped": len(articles) - inserted, "type": "article"}
 
 
 async def _scrape_rss_articles(source: DataSource, db: AsyncSession) -> dict:
@@ -511,7 +522,17 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
         jobs = _regex_fallback_jobs(text, source.name, source.url)
         via = "regex"
     if not jobs:
-        return {"found": 0, "inserted": 0, "error": "页面已抓取，但未识别出招聘岗位（可能不是招聘页）", "type": "job"}
+        articles = await parse_policy_articles(html, source.name, source.url)
+        if articles:
+            result = await _add_article_records(source, db, articles)
+            result["fallback_from"] = "job"
+            return result
+        return {
+            "found": 0,
+            "inserted": 0,
+            "error": "页面已抓取，但未识别出岗位或资讯正文，需要制定新的采集/清洗策略",
+            "type": "unknown",
+        }
 
     try:
         for j in jobs:
@@ -521,6 +542,200 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
         await db.rollback()
         return {"found": 0, "inserted": 0, "error": str(e)[:200], "type": "job"}
     return {"found": len(jobs), "inserted": len(jobs), "via": via, "type": "job"}
+
+
+async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
+    """Render a public page with a normal headless browser.
+
+    This is intentionally not a stealth/anti-captcha bypass. It is for public
+    government/news pages where content is loaded by JavaScript but remains open.
+    """
+    try:
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.async_api import async_playwright
+    except Exception:
+        return {
+            "html": "",
+            "status": None,
+            "error": "Browser Harness 未安装：请执行 pip install -r requirements.txt && playwright install chromium",
+            "missing_runtime": True,
+        }
+
+    browser = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--disable-dev-shm-usage", "--no-sandbox"],
+            )
+            context = await browser.new_context(
+                user_agent=settings.DEFAULT_USER_AGENT,
+                locale="zh-CN",
+                viewport={"width": 1366, "height": 900},
+            )
+            page = await context.new_page()
+            response = None
+            try:
+                response = await page.goto(
+                    url,
+                    wait_until="networkidle",
+                    timeout=max(settings.SCRAPER_TIMEOUT * 1000, 15000),
+                )
+            except PlaywrightTimeoutError:
+                response = await page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=max(settings.SCRAPER_TIMEOUT * 1000, 15000),
+                )
+            await page.wait_for_timeout(wait_ms)
+            html = await page.content()
+            title = await page.title()
+            await context.close()
+            await browser.close()
+            return {
+                "html": html,
+                "title": title,
+                "status": response.status if response else None,
+                "error": None,
+            }
+    except Exception as e:
+        if browser:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        message = str(e) or repr(e)
+        return {"html": "", "status": None, "error": f"浏览器渲染失败：{type(e).__name__}: {message[:180]}"}
+
+
+def _safe_int(value, default: int, minimum: int = 1, maximum: int = 20) -> int:
+    try:
+        number = int(value)
+    except Exception:
+        return default
+    return max(minimum, min(number, maximum))
+
+
+def _discover_pagination_urls(html: str, base_url: str, max_pages: int) -> list[str]:
+    """Discover likely list pagination URLs from the rendered page."""
+    soup = BeautifulSoup(html, "html.parser")
+    candidates: list[str] = [base_url]
+    seen = {base_url}
+    page_words = ("下一页", "下页", "尾页", "末页", "上一页", "首页")
+    for link in soup.select("a[href]"):
+        href = (link.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        text = _compact_text(link.get_text(" ", strip=True), 30)
+        low = href.lower()
+        is_page_link = (
+            "pagenum=" in low
+            or re.search(r"(index|list|common)[_-]\d+\.(s?html|htm)$", low)
+            or text.isdigit()
+            or any(word in text for word in page_words)
+        )
+        if not is_page_link:
+            continue
+        full_url = urljoin(base_url, href)
+        if full_url not in seen:
+            seen.add(full_url)
+            candidates.append(full_url)
+        if len(candidates) >= max_pages:
+            return candidates
+    return candidates[:max_pages]
+
+
+def _sort_articles_for_stable_history(articles: list[dict]) -> list[dict]:
+    seen = set()
+    result = []
+    for article in articles:
+        key = (article.get("url") or "", article.get("title") or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(article)
+    return result
+
+
+async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
+    """Browser-rendered crawler for public policy/news pages."""
+    rendered = await _fetch_page_with_browser(source.url)
+    if rendered.get("error"):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "error": rendered["error"],
+            "rendered": True,
+            "type": "article",
+            "source": source.name,
+        }
+    first_html = rendered.get("html") or ""
+    if _looks_blocked(first_html):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "blocked": True,
+            "error": "页面渲染后仍疑似为空壳、登录页或验证码页，已停止入库",
+            "rendered": True,
+            "type": "article",
+            "source": source.name,
+        }
+    cfg = source.selector_config or {}
+    max_pages = _safe_int(cfg.get("max_pages"), default=5, minimum=1, maximum=20)
+    page_urls = _discover_pagination_urls(first_html, source.url, max_pages)
+    articles = await parse_policy_articles(first_html, source.name, source.url)
+    page_count = 1
+    for page_url in page_urls[1:]:
+        page = await _fetch_page_with_browser(page_url, wait_ms=500)
+        page_html = page.get("html") or ""
+        if page.get("error") or _looks_blocked(page_html):
+            continue
+        page_count += 1
+        articles.extend(await parse_policy_articles(page_html, source.name, page_url))
+    articles = _sort_articles_for_stable_history(articles)
+    result = await _add_article_records(source, db, articles)
+    result.update({
+        "rendered": True,
+        "source": source.name,
+        "status": rendered.get("status"),
+        "pages": page_count,
+        "max_pages": max_pages,
+    })
+    return result
+
+
+async def _scrape_browser_jobs(source: DataSource, db: AsyncSession) -> dict:
+    """Browser-rendered crawler for public job pages that need JS rendering."""
+    rendered = await _fetch_page_with_browser(source.url)
+    if rendered.get("error"):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "error": rendered["error"],
+            "rendered": True,
+            "type": "job",
+            "source": source.name,
+        }
+    html = rendered.get("html") or ""
+    if _looks_blocked(html):
+        return {
+            "found": 0,
+            "inserted": 0,
+            "blocked": True,
+            "error": "页面渲染后仍疑似为空壳、登录页或验证码页，已停止入库",
+            "rendered": True,
+            "type": "job",
+            "source": source.name,
+        }
+    text = BeautifulSoup(html, "html.parser").get_text(separator="\n", strip=True)
+    jobs = await _extract_jobs_via_llm(text, source.name, source.url)
+    via = "llm"
+    if not jobs:
+        jobs = _regex_fallback_jobs(text, source.name, source.url)
+        via = "regex"
+    result = await _add_job_records(source, db, jobs, source.url)
+    result.update({"rendered": True, "via": via, "source": source.name, "status": rendered.get("status")})
+    return result
 
 
 async def _scrape_v2ex_jobs(source: DataSource, db: AsyncSession) -> dict:
@@ -602,6 +817,10 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
         return await _scrape_v2ex_jobs(source, db)
     if "github.com/trending" in url:
         return await _scrape_github_trending(source, db)
+    if source.scraper_type in ("browser", "browser_public", "browser_harness"):
+        return await _scrape_browser_public(source, db)
+    if source.scraper_type == "browser_job":
+        return await _scrape_browser_jobs(source, db)
     if source.scraper_type in ("job", "real_job"):
         return await _real_scrape_jobs(source, db)
 

@@ -181,7 +181,7 @@
             </td>
             <td>{{ log.records_found }}/{{ log.records_inserted }}</td>
             <td class="error-cell">{{ log.error_message || '-' }}</td>
-            <td class="small-text muted">{{ log.started_at?.slice(0, 16) || '-' }}</td>
+            <td class="small-text muted">{{ formatTime(log.started_at) }}</td>
           </tr>
           <tr v-if="logs.length === 0">
             <td colspan="5" class="empty-row">暂无采集日志</td>
@@ -195,6 +195,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import api from '../../api'
+import { formatBeijingTime } from '../../utils/time'
 
 const settings = ref<any>({
   system_name: '',
@@ -345,6 +346,10 @@ async function registerSkill() {
     resetSkillForm()
     fetchSkills()
   } catch {}
+}
+
+function formatTime(value?: string) {
+  return formatBeijingTime(value)
 }
 
 onMounted(() => {

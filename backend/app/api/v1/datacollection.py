@@ -1,7 +1,8 @@
 """数据采集与清洗 API 路由"""
+import json
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy import select, func, delete
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
+from sqlalchemy import select, func, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
 from typing import Optional
@@ -15,6 +16,91 @@ from ...schemas.schemas import DataSourceCreate, DataSourceUpdate, ApiResponse
 from ...core.security import require_admin
 
 router = APIRouter(prefix="/api/v1/datacollection", tags=["数据采集"])
+
+
+def _job_raw_filter():
+    return or_(
+        OddsCollectedRecord.raw_content.like('%"company"%'),
+        OddsCollectedRecord.raw_content.like('%"salary_text"%'),
+        OddsCollectedRecord.raw_content.like('%"salary"%'),
+        OddsCollectedRecord.raw_content.like('%"education"%'),
+    )
+
+
+def _raw_to_job_payload(item: OddsCollectedRecord) -> dict | None:
+    raw = (item.raw_content or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if raw.startswith("{") else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        return None
+    if not any(data.get(key) for key in ("company", "salary_text", "salary", "education", "experience")):
+        return None
+    data.setdefault("source_url", item.url or "")
+    return data
+
+
+GOVERNMENT_BROWSER_SOURCES = [
+    {
+        "name": "中国政府网-政策",
+        "url": "https://www.gov.cn/zhengce/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "教育部-新闻发布",
+        "url": "https://www.moe.gov.cn/jyb_xwfb/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "人社部-公告公示",
+        "url": "https://www.mohrss.gov.cn/SYrlzyhshbzb/zwgk/gggs/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "北京市政府-政策文件",
+        "url": "https://www.beijing.gov.cn/zhengce/",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "上海市政府-政务公开",
+        "url": "https://www.shanghai.gov.cn/nw12344/index.html",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "广东省政府-政府信息公开",
+        "url": "https://www.gd.gov.cn/gkmlpt/index",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "浙江省政府-政策文件",
+        "url": "https://www.zj.gov.cn/col/col1229631348/index.html",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+    {
+        "name": "江苏省政府-最新公报",
+        "url": "https://www.jiangsu.gov.cn/col/col64797/index.html",
+        "scraper_type": "browser_public",
+        "frequency": "daily",
+        "selector_config": {"max_pages": 5},
+    },
+]
 
 
 # ----- 数据源管理 ----- (保持不变)
@@ -57,6 +143,47 @@ async def create_source(
     await db.commit()
     await db.refresh(ds)
     return {"code": 200, "message": "数据源创建成功", "data": {"id": ds.id}}
+
+
+@router.post("/sources/seed-government-browser")
+async def seed_government_browser_sources(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """幂等导入公开政府网站测试源，用于浏览器渲染采集验证。"""
+    created = []
+    skipped = []
+    for item in GOVERNMENT_BROWSER_SOURCES:
+        exists = await db.execute(select(DataSource).where(DataSource.url == item["url"]))
+        existing = exists.scalar_one_or_none()
+        if existing:
+            cfg = dict(existing.selector_config or {})
+            cfg.setdefault("max_pages", item.get("selector_config", {}).get("max_pages", 5))
+            existing.selector_config = cfg
+            existing.scraper_type = item["scraper_type"]
+            existing.frequency = item["frequency"]
+            skipped.append(item)
+            continue
+        ds = DataSource(
+            name=item["name"],
+            url=item["url"],
+            scraper_type=item["scraper_type"],
+            frequency=item["frequency"],
+            selector_config=item.get("selector_config") or {},
+            status="active",
+        )
+        db.add(ds)
+        created.append(item)
+    await db.commit()
+    return {
+        "code": 200,
+        "message": f"已导入 {len(created)} 个政府公开站点，跳过 {len(skipped)} 个已存在站点",
+        "data": {
+            "created": created,
+            "skipped": skipped,
+            "total": len(GOVERNMENT_BROWSER_SOURCES),
+        },
+    }
 
 
 @router.put("/sources/{source_id}")
@@ -203,6 +330,11 @@ class SchedulerToggle(BaseModel):
     enabled: bool
 
 
+class BrowserProbeRequest(BaseModel):
+    url: str
+    max_pages: int = 3
+
+
 @router.get("/scheduler/status")
 async def scheduler_status(admin: dict = Depends(require_admin)):
     """定时调度器状态（运行中 / 是否启用 / 轮询间隔）。"""
@@ -224,11 +356,77 @@ async def scheduler_toggle(
 
 
 @router.post("/scheduler/run-now")
-async def scheduler_run_now(admin: dict = Depends(require_admin)):
+async def scheduler_run_now(
+    background_tasks: BackgroundTasks,
+    admin: dict = Depends(require_admin),
+):
     """立即执行一次调度轮询（跑所有到期数据源），便于演示与排障。"""
     from ...services import scheduler
-    result = await scheduler.tick()
-    return {"code": 200, "message": "调度轮询已执行", "data": result}
+    if scheduler.status().get("tick_running"):
+        return {"code": 200, "message": "调度轮询正在运行中，请稍后刷新任务记录", "data": scheduler.status()}
+    background_tasks.add_task(scheduler.tick, True)
+    data = scheduler.status()
+    data["tick_running"] = True
+    return {"code": 200, "message": "调度轮询已在后台启动，请稍后刷新任务记录", "data": data}
+
+
+@router.post("/sources/probe-browser")
+async def probe_browser_source(
+    body: BrowserProbeRequest,
+    admin: dict = Depends(require_admin),
+):
+    """测试公开站点是否适合 Browser Harness 采集，不写入数据库。"""
+    from ...collectors.scraper import (
+        _discover_pagination_urls,
+        _fetch_page_with_browser,
+        _looks_blocked,
+        parse_policy_articles,
+    )
+
+    max_pages = max(1, min(int(body.max_pages or 3), 10))
+    first = await _fetch_page_with_browser(str(body.url), wait_ms=500)
+    if first.get("error"):
+        return {"code": 200, "message": "测试完成", "data": {"ok": False, "error": first.get("error")}}
+    html = first.get("html") or ""
+    if _looks_blocked(html):
+        return {
+            "code": 200,
+            "message": "测试完成",
+            "data": {"ok": False, "blocked": True, "error": "页面疑似为空壳、登录页或验证码页"},
+        }
+    page_urls = _discover_pagination_urls(html, str(body.url), max_pages)
+    articles = await parse_policy_articles(html, "probe", str(body.url))
+    sampled_pages = 1
+    for page_url in page_urls[1:]:
+        page = await _fetch_page_with_browser(page_url, wait_ms=300)
+        if page.get("error") or _looks_blocked(page.get("html") or ""):
+            continue
+        sampled_pages += 1
+        articles.extend(await parse_policy_articles(page.get("html") or "", "probe", page_url))
+    seen = set()
+    samples = []
+    for item in articles:
+        key = item.get("url") or item.get("title")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        samples.append({"title": item.get("title"), "url": item.get("url")})
+        if len(samples) >= 8:
+            break
+    return {
+        "code": 200,
+        "message": "测试完成",
+        "data": {
+            "ok": bool(samples),
+            "status": first.get("status"),
+            "title": first.get("title"),
+            "pages_detected": len(page_urls),
+            "pages_sampled": sampled_pages,
+            "articles_found": len({item.get("url") or item.get("title") for item in articles}),
+            "samples": samples,
+            "error": "" if samples else "页面可渲染，但未解析到有效文章链接",
+        },
+    }
 
 
 # ========== 数据清洗模块 ==========
@@ -245,6 +443,12 @@ async def get_cleaning_stats(
     """获取数据清洗统计概览"""
     total_raw = (await db.execute(select(func.count(OddsCollectedRecord.id)))).scalar() or 0
     processed = (await db.execute(select(func.count(OddsCollectedRecord.id)).where(OddsCollectedRecord.processed == True))).scalar() or 0
+    pending_jobs = (
+        await db.execute(
+            select(func.count(OddsCollectedRecord.id))
+            .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+        )
+    ).scalar() or 0
     total_cleaned = (await db.execute(select(func.count(DwdJobPost.id)))).scalar() or 0
 
     city_dist = await db.execute(
@@ -262,6 +466,8 @@ async def get_cleaning_stats(
     return {"code": 200, "data": {
         "total_raw": total_raw,
         "processed": processed,
+        "pending_raw": pending_jobs,
+        "pending_total_raw": max(total_raw - processed, 0),
         "total_cleaned": total_cleaned,
         "cities": cities,
         "categories": categories,
@@ -276,23 +482,23 @@ async def run_legacy_cleaning(
 ):
     """运行数据清洗管道"""
     from ...services.cleaner import batch_clean_and_save, format_salary_display
-    import json
 
     if body and body.records:
         input_records = body.records
     else:
         # 从ODS表读取未处理原始数据
         result = await db.execute(
-            select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(100)
+            select(OddsCollectedRecord)
+            .where(OddsCollectedRecord.processed == False, _job_raw_filter())
+            .limit(100)
         )
         raw_items = result.scalars().all()
         input_records = []
         for item in raw_items:
-            try:
-                data = json.loads(item.raw_content) if item.raw_content.strip().startswith("{") else {"title": item.raw_content[:100]}
-            except:
-                data = {"title": item.raw_content[:100]}
-            data.setdefault("source_url", item.url or "")
+            data = _raw_to_job_payload(item)
+            if not data:
+                item.processed = True
+                continue
             input_records.append(data)
             item.processed = True
 

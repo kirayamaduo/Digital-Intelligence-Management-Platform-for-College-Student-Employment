@@ -301,6 +301,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import mermaid from 'mermaid'
 import api from '../../api'
+import { formatBeijingTime } from '../../utils/time'
 
 mermaid.initialize({
   startOnLoad: false,
@@ -714,7 +715,7 @@ function escapeHtml(value: string) {
 }
 
 function formatDate(value: string) {
-  return value ? value.slice(0, 16).replace('T', ' ') : '-'
+  return formatBeijingTime(value)
 }
 
 onMounted(refreshAll)

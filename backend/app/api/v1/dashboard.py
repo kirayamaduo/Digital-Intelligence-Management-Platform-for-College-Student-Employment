@@ -1,6 +1,6 @@
 """Dashboard stats routes — /api/v1/dashboard"""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, func
@@ -15,14 +15,110 @@ from ...models.models import (
     ModerationRecord,
     Agent,
     DataSource,
+    CollectionTask,
     DwsSourceDailyStats,
-    DwsLocationStats,
     OddsCollectedRecord,
+    LoginLog,
 )
 from ...schemas.schemas import DashboardStats, CollectionTrend, LocationStat, ApiResponse
 from ...core.security import require_admin
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["仪表盘"])
+
+
+def _local_today() -> date:
+    return (datetime.now(timezone.utc) + timedelta(hours=8)).date()
+
+
+def _local_day_start_utc() -> datetime:
+    local_midnight = datetime.combine(_local_today(), datetime.min.time())
+    return local_midnight.replace(tzinfo=timezone.utc) - timedelta(hours=8)
+
+
+def _task_local_date(value: datetime | None) -> date | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return (value + timedelta(hours=8)).date()
+
+
+async def _collection_task_daily_stats(
+    db: AsyncSession,
+    start_date: date,
+    end_date: date,
+) -> dict[date, dict[str, int]]:
+    start_utc = datetime.combine(start_date, datetime.min.time()).replace(tzinfo=timezone.utc) - timedelta(hours=8)
+    rows = (
+        await db.execute(
+            select(CollectionTask).where(CollectionTask.started_at >= start_utc)
+        )
+    ).scalars().all()
+    by_date: dict[date, dict[str, int]] = {}
+    for task in rows:
+        task_date = _task_local_date(task.started_at or task.created_at)
+        if task_date is None or task_date < start_date or task_date > end_date:
+            continue
+        item = by_date.setdefault(task_date, {"success": 0, "fail": 0, "new_records": 0})
+        if task.status == "success":
+            item["success"] += 1
+        elif task.status in {"failed", "error"}:
+            item["fail"] += 1
+        item["new_records"] += int(task.records_inserted or 0)
+    return by_date
+
+
+def _clean_dim(value: str | None, fallback: str = "未知") -> str:
+    text = (value or "").strip()
+    if not text or "?" in text or "�" in text:
+        return fallback
+    return text
+
+
+def _normalize_city(value: str | None) -> str:
+    text = _clean_dim(value, "未知")
+    for suffix in ("市", "省"):
+        if text.endswith(suffix) and len(text) > 2:
+            text = text[:-1]
+    if text in {"未填写", "不限", "未知"}:
+        return "未知"
+    return text
+
+
+def _normalize_category(value: str | None) -> str:
+    text = _clean_dim(value, "其他")
+    mapping = {
+        "前端开发": "前端",
+        "后端开发": "后端",
+        "人工智能": "算法",
+        "数据分析": "数据",
+    }
+    return mapping.get(text, text or "其他")
+
+
+def _normalize_education(value: str | None) -> str:
+    text = _clean_dim(value, "不限")
+    if text in {"不要求", "学历不限", "不限", "无要求"}:
+        return "不限"
+    if "本科" in text:
+        return "本科"
+    if "大专" in text or "专科" in text:
+        return "大专"
+    if "硕士" in text or "研究生" in text:
+        return "硕士"
+    if "博士" in text:
+        return "博士"
+    return text
+
+
+def _aggregate_dimension(rows, normalizer, fallback: str, limit: int | None = None) -> list[dict]:
+    bucket: dict[str, int] = {}
+    for value, count in rows:
+        name = normalizer(value) if normalizer else _clean_dim(value, fallback)
+        bucket[name] = bucket.get(name, 0) + int(count or 0)
+    items = [{"name": name, "value": value} for name, value in bucket.items()]
+    items.sort(key=lambda item: item["value"], reverse=True)
+    return items[:limit] if limit else items
 
 
 @router.get("/stats", response_model=ApiResponse)
@@ -56,9 +152,13 @@ async def get_dashboard_stats(
     )
     active_collections = active_collections_result.scalar()
 
+    active_users_today = await db.scalar(
+        select(func.count(func.distinct(LoginLog.user_id))).where(LoginLog.login_time >= _local_day_start_utc())
+    ) or 0
+
     data = DashboardStats(
         total_users=total_users or 0,
-        active_users_today=0,
+        active_users_today=active_users_today,
         total_jobs=total_jobs or 0,
         total_articles=total_articles or 0,
         total_chat_messages=total_chat_messages or 0,
@@ -75,7 +175,8 @@ async def get_collection_trend(
     admin: dict = Depends(require_admin),
 ):
     """获取近30天数据采集趋势"""
-    thirty_days_ago = date.today() - timedelta(days=30)
+    today = _local_today()
+    thirty_days_ago = today - timedelta(days=29)
 
     result = await db.execute(
         select(DwsSourceDailyStats)
@@ -84,13 +185,19 @@ async def get_collection_trend(
     )
     rows = result.scalars().all()
 
+    by_date = {}
+    for row in rows:
+        item = by_date.setdefault(row.stat_date, {"success": 0, "fail": 0})
+        item["success"] += row.success_count or 0
+        item["fail"] += row.fail_count or 0
+    task_by_date = await _collection_task_daily_stats(db, thirty_days_ago, today)
     trend = [
         CollectionTrend(
-            date=str(row.stat_date),
-            success=row.success_count or 0,
-            fail=row.fail_count or 0,
+            date=str(thirty_days_ago + timedelta(days=i)),
+            success=(task_by_date.get(thirty_days_ago + timedelta(days=i)) or by_date.get(thirty_days_ago + timedelta(days=i), {})).get("success", 0),
+            fail=(task_by_date.get(thirty_days_ago + timedelta(days=i)) or by_date.get(thirty_days_ago + timedelta(days=i), {})).get("fail", 0),
         )
-        for row in rows
+        for i in range(30)
     ]
     return ApiResponse(data=[t.model_dump() for t in trend])
 
@@ -114,26 +221,24 @@ async def get_warehouse_overview(
 
     city_rows = (await db.execute(
         select(DwdJobPost.city, func.count(DwdJobPost.id))
-        .where(DwdJobPost.city != "")
         .group_by(DwdJobPost.city)
         .order_by(func.count(DwdJobPost.id).desc())
-        .limit(10)
     )).all()
-    city_dist = [{"name": c or "未知", "value": n} for c, n in city_rows]
+    city_dist = _aggregate_dimension(city_rows, _normalize_city, "未知", 10)
 
     cat_rows = (await db.execute(
         select(DwdJobPost.category, func.count(DwdJobPost.id))
         .group_by(DwdJobPost.category)
         .order_by(func.count(DwdJobPost.id).desc())
     )).all()
-    category_dist = [{"name": c or "未分类", "value": n} for c, n in cat_rows]
+    category_dist = _aggregate_dimension(cat_rows, _normalize_category, "其他")
 
     edu_rows = (await db.execute(
         select(DwdJobPost.education, func.count(DwdJobPost.id))
         .group_by(DwdJobPost.education)
         .order_by(func.count(DwdJobPost.id).desc())
     )).all()
-    education_dist = [{"name": e or "不限", "value": n} for e, n in edu_rows]
+    education_dist = _aggregate_dimension(edu_rows, _normalize_education, "不限")
 
     # 薪资分桶（按 salary_min，单位 K）
     buckets = [(0, 5, "5K以下"), (5, 10, "5-10K"), (10, 15, "10-15K"), (15, 20, "15-20K"), (20, 9999, "20K以上")]
@@ -149,7 +254,8 @@ async def get_warehouse_overview(
         salary_dist.append({"name": label, "value": cnt})
 
     # ---------- DWS 层 ----------
-    fourteen_days_ago = date.today() - timedelta(days=14)
+    today = _local_today()
+    fourteen_days_ago = today - timedelta(days=13)
     daily_rows = (await db.execute(
         select(
             DwsSourceDailyStats.stat_date,
@@ -161,18 +267,22 @@ async def get_warehouse_overview(
         .group_by(DwsSourceDailyStats.stat_date)
         .order_by(DwsSourceDailyStats.stat_date.asc())
     )).all()
-    daily_trend = [
-        {"date": str(d), "new_records": int(nr or 0), "success": int(sc or 0), "fail": int(fc or 0)}
+    daily_by_date = {
+        d: {"new_records": int(nr or 0), "success": int(sc or 0), "fail": int(fc or 0)}
         for d, nr, sc, fc in daily_rows
+    }
+    task_daily_by_date = await _collection_task_daily_stats(db, fourteen_days_ago, today)
+    daily_trend = [
+        {
+            "date": str(fourteen_days_ago + timedelta(days=i)),
+            "new_records": (task_daily_by_date.get(fourteen_days_ago + timedelta(days=i)) or daily_by_date.get(fourteen_days_ago + timedelta(days=i), {})).get("new_records", 0),
+            "success": (task_daily_by_date.get(fourteen_days_ago + timedelta(days=i)) or daily_by_date.get(fourteen_days_ago + timedelta(days=i), {})).get("success", 0),
+            "fail": (task_daily_by_date.get(fourteen_days_ago + timedelta(days=i)) or daily_by_date.get(fourteen_days_ago + timedelta(days=i), {})).get("fail", 0),
+        }
+        for i in range(14)
     ]
 
-    loc_rows = (await db.execute(
-        select(DwsLocationStats.city, func.sum(DwsLocationStats.job_count))
-        .group_by(DwsLocationStats.city)
-        .order_by(func.sum(DwsLocationStats.job_count).desc())
-        .limit(10)
-    )).all()
-    location_dist = [{"name": c or "未知", "value": int(n or 0)} for c, n in loc_rows]
+    location_dist = city_dist
 
     return ApiResponse(data={
         "ods": {
@@ -201,19 +311,13 @@ async def get_location_stats(
     admin: dict = Depends(require_admin),
 ):
     """获取地域分布统计"""
-    result = await db.execute(
-        select(DwsLocationStats)
-        .order_by(DwsLocationStats.job_count.desc())
-    )
-    rows = result.scalars().all()
-
+    rows = (await db.execute(
+        select(DwdJobPost.city, func.count(DwdJobPost.id))
+        .group_by(DwdJobPost.city)
+        .order_by(func.count(DwdJobPost.id).desc())
+    )).all()
     stats = [
-        LocationStat(
-            city=row.city,
-            count=row.job_count or 0,
-            longitude=row.longitude,
-            latitude=row.latitude,
-        )
-        for row in rows
+        LocationStat(city=item["name"], count=item["value"], longitude=None, latitude=None)
+        for item in _aggregate_dimension(rows, _normalize_city, "未知", 20)
     ]
     return ApiResponse(data=[s.model_dump() for s in stats])

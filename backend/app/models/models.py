@@ -111,6 +111,25 @@ class OddsCollectedRecord(Base):
     processed = Column(Boolean, default=False)
 
 
+class CleaningTask(Base):
+    """Data cleaning work item for records that need a new or manual strategy."""
+    __tablename__ = "cleaning_tasks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_id = Column(Integer, ForeignKey("data_sources.id"), nullable=True)
+    task_id = Column(Integer, ForeignKey("collection_tasks.id"), nullable=True)
+    data_type = Column(String(40), default="unknown")
+    title = Column(String(200), nullable=False)
+    reason = Column(Text, default="")
+    status = Column(String(30), default="pending")  # pending / planning / resolved / ignored
+    priority = Column(String(20), default="normal")
+    sample_count = Column(Integer, default=0)
+    samples = Column(JSON, default=list)
+    recommended_workflow = Column(String(100), default="")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class DwdJobPost(Base):
     """DWD层 - 岗位明细"""
     __tablename__ = "dwd_job_posts"

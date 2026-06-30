@@ -208,6 +208,7 @@
 import { ref, computed, onMounted } from 'vue'
 import api from '../../api'
 import type { User } from '../../types'
+import { formatBeijingTime } from '../../utils/time'
 
 const users = ref<User[]>([])
 const total = ref(0)
@@ -335,8 +336,7 @@ async function toggleStatus(user: User) {
 }
 
 function formatDate(dateStr: string) {
-  if (!dateStr) return '-'
-  return dateStr.slice(0, 10)
+  return formatBeijingTime(dateStr)
 }
 
 function intentLabel(key: string) {
