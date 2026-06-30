@@ -16,6 +16,9 @@ from ...models.models import CareerAssessment, User, DwdJobPost
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
 from ...data.career_questions import QUESTIONS, compute_scores
+from ...services.knowledge_index_service import search_knowledge
+from ...services.user_event_service import record_user_event
+from ...services.workflow_service import record_business_workflow_run
 
 router = APIRouter(prefix="/api/v1/assessment", tags=["职业测评"])
 
@@ -112,7 +115,7 @@ async def _generate_report(
     answers: dict,
     dimensions: list,
     directions: list,
-) -> str:
+) -> tuple[str, list[dict]]:
     answer_lines = []
     qmap = {q["id"]: q for q in QUESTIONS}
     for qid, oid in answers.items():
@@ -126,6 +129,18 @@ async def _generate_report(
     dim_text = "、".join(f"{d['name']}({d['score']})" for d in dimensions[:5])
     dir_text = "、".join(f"{d['name']}" for d in directions[:3])
     market = await _market_hint(db, user)
+    rag_query = " ".join([
+        user.major or "",
+        user.target_city or "",
+        user.target_position or "",
+        dir_text,
+        dim_text,
+    ]).strip()
+    rag_hits = await search_knowledge(db, rag_query or "职业测评 就业方向", top_k=4, source_types=["job", "article", "ods", "user_event"])
+    rag_context = "\n".join(
+        f"- {item.get('title') or '知识片段'}：{(item.get('content') or '')[:240]}"
+        for item in rag_hits
+    )
 
     prompt = f"""你是「职业规划师」数字员工，请根据以下大学生职业测评结果，输出一份结构化职业定位报告。
 
@@ -148,6 +163,9 @@ async def _generate_report(
 【平台岗位类别分布（参考）】
 {market}
 
+【RAG 知识库命中】
+{rag_context or '暂无命中，请基于测评结果与平台岗位分布谨慎分析。'}
+
 请严格输出 JSON（不要 markdown 代码块），格式：
 {{
   "summary": "一段话总评（80字内）",
@@ -167,14 +185,14 @@ async def _generate_report(
     )
     parsed = _safe_parse_json(raw)
     if parsed:
-        return json.dumps(parsed, ensure_ascii=False)
+        return json.dumps(parsed, ensure_ascii=False), rag_hits
     return json.dumps({
         "summary": (raw or "已完成测评，建议结合维度得分与推荐方向进一步探索。")[:200],
         "strengths": [d["name"] for d in dimensions[:3]],
         "directions": [{"name": d["name"], "fit": "中", "reason": "基于问卷维度匹配", "actions": ["完善个人画像", "浏览相关岗位"]} for d in directions],
         "risks": ["测评仅供参考，需结合实习与项目经历验证"],
         "next_steps": ["在就业资讯中筛选匹配岗位", "与数字员工「职业规划师」深入交流"],
-    }, ensure_ascii=False)
+    }, ensure_ascii=False), rag_hits
 
 
 @router.post("/submit", response_model=ApiResponse)
@@ -197,7 +215,7 @@ async def submit_assessment(
             return ApiResponse(code=400, message=f"题目 {q['id']} 选项无效")
 
     _, dimensions, directions = compute_scores(body.answers)
-    ai_report = await _generate_report(db, user, body.answers, dimensions, directions)
+    ai_report, rag_hits = await _generate_report(db, user, body.answers, dimensions, directions)
 
     row = CareerAssessment(
         user_id=uid,
@@ -207,6 +225,32 @@ async def submit_assessment(
         ai_report=ai_report,
     )
     db.add(row)
+    await db.flush()
+    await record_user_event(
+        db,
+        user_id=uid,
+        event_type="career_assessment",
+        content=f"职业测评：{', '.join(d.get('name', '') for d in directions[:3])}",
+        source="assessment",
+        source_id=row.id,
+        metadata={
+            "directions": directions[:3],
+            "rag_candidate": True,
+            "rag_hit_count": len(rag_hits),
+        },
+        auto_process=True,
+        commit=False,
+    )
+    await record_business_workflow_run(
+        db,
+        code="career_assessment_workflow_v1",
+        user_id=uid,
+        trigger_mode="user_action",
+        input_payload={"assessment_id": row.id, "dimensions": dimensions, "directions": directions},
+        output_payload={"ai_report": ai_report, "rag_hits": rag_hits[:4]},
+        admin_summary={"business_module": "assessment", "rag_hit_count": len(rag_hits), "direction_count": len(directions)},
+        commit=False,
+    )
     await db.commit()
     await db.refresh(row)
     return ApiResponse(data=_to_dict(row))

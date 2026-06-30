@@ -524,6 +524,287 @@ async def get_workflow_status(
     }
 
 
+@router.get("/user-operations")
+async def get_user_operations(
+    limit: int = 20,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Admin overview for user-facing business loops."""
+    from sqlalchemy import func
+    from ...models.models import (
+        CareerAssessment,
+        CrawlRequest,
+        DwdJobPost,
+        Favorite,
+        InterviewSession,
+        JobApplication,
+        KnowledgeChunk,
+        KnowledgeVector,
+        Resume,
+        User,
+        UserEvent,
+        UserFeedback,
+        WorkflowDefinition,
+        WorkflowRun,
+    )
+
+    limit = max(5, min(limit, 50))
+
+    def dt(value):
+        return value.isoformat() if value else None
+
+    total_users = await db.scalar(select(func.count(User.id))) or 0
+    profiled_users = await db.scalar(
+        select(func.count(User.id)).where(
+            (User.major != "") | (User.target_position != "") | (User.target_city != "")
+        )
+    ) or 0
+    total_resumes = await db.scalar(select(func.count(Resume.id))) or 0
+    optimized_resumes = await db.scalar(select(func.count(Resume.id)).where(Resume.last_optimized_at.is_not(None))) or 0
+    total_applications = await db.scalar(select(func.count(JobApplication.id))) or 0
+    total_interviews = await db.scalar(select(func.count(InterviewSession.id))) or 0
+    total_assessments = await db.scalar(select(func.count(CareerAssessment.id))) or 0
+    total_favorites = await db.scalar(select(func.count(Favorite.id))) or 0
+    total_feedback = await db.scalar(select(func.count(UserFeedback.id))) or 0
+    pending_crawls = await db.scalar(select(func.count(CrawlRequest.id)).where(CrawlRequest.status == "pending")) or 0
+    failed_crawls = await db.scalar(select(func.count(CrawlRequest.id)).where(CrawlRequest.status == "failed")) or 0
+    user_events = await db.scalar(select(func.count(UserEvent.id))) or 0
+    pending_events = await db.scalar(select(func.count(UserEvent.id)).where(UserEvent.processed == False)) or 0  # noqa: E712
+    errored_events = await db.scalar(select(func.count(UserEvent.id)).where(UserEvent.process_error != "")) or 0
+    knowledge_chunks = await db.scalar(select(func.count(KnowledgeChunk.id))) or 0
+    knowledge_vectors = await db.scalar(select(func.count(KnowledgeVector.id))) or 0
+    workflow_runs = await db.scalar(select(func.count(WorkflowRun.id))) or 0
+
+    app_status_rows = (
+        await db.execute(
+            select(JobApplication.status, func.count(JobApplication.id))
+            .group_by(JobApplication.status)
+            .order_by(func.count(JobApplication.id).desc())
+        )
+    ).all()
+    favorite_rows = (
+        await db.execute(
+            select(Favorite.target_type, func.count(Favorite.id))
+            .group_by(Favorite.target_type)
+            .order_by(func.count(Favorite.id).desc())
+        )
+    ).all()
+    event_rows = (
+        await db.execute(
+            select(UserEvent.event_type, func.count(UserEvent.id))
+            .group_by(UserEvent.event_type)
+            .order_by(func.count(UserEvent.id).desc())
+            .limit(8)
+        )
+    ).all()
+
+    recent_apps = (
+        await db.execute(
+            select(JobApplication, User, DwdJobPost, Resume)
+            .join(User, User.id == JobApplication.user_id)
+            .join(DwdJobPost, DwdJobPost.id == JobApplication.job_id)
+            .outerjoin(Resume, Resume.id == JobApplication.resume_id)
+            .order_by(JobApplication.updated_at.desc(), JobApplication.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_feedback = (
+        await db.execute(
+            select(UserFeedback, User)
+            .join(User, User.id == UserFeedback.user_id)
+            .order_by(UserFeedback.created_at.desc(), UserFeedback.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_crawls = (
+        await db.execute(
+            select(CrawlRequest, User)
+            .join(User, User.id == CrawlRequest.user_id)
+            .order_by(CrawlRequest.created_at.desc(), CrawlRequest.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_interviews = (
+        await db.execute(
+            select(InterviewSession, User)
+            .join(User, User.id == InterviewSession.user_id)
+            .order_by(InterviewSession.updated_at.desc(), InterviewSession.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_assessments = (
+        await db.execute(
+            select(CareerAssessment, User)
+            .join(User, User.id == CareerAssessment.user_id)
+            .order_by(CareerAssessment.created_at.desc(), CareerAssessment.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_events = (
+        await db.execute(
+            select(UserEvent, User)
+            .join(User, User.id == UserEvent.user_id)
+            .order_by(UserEvent.created_at.desc(), UserEvent.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    recent_workflow_runs = (
+        await db.execute(
+            select(WorkflowRun, WorkflowDefinition, User)
+            .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
+            .outerjoin(User, User.id == WorkflowRun.user_id)
+            .order_by(WorkflowRun.created_at.desc(), WorkflowRun.id.desc())
+            .limit(limit)
+        )
+    ).all()
+
+    knowledge_coverage = round((knowledge_vectors / knowledge_chunks) * 100, 2) if knowledge_chunks else 0.0
+    profile_coverage = round((profiled_users / total_users) * 100, 2) if total_users else 0.0
+
+    health = [
+        {
+            "name": "用户画像采集",
+            "status": "healthy" if profile_coverage >= 60 else ("warning" if profiled_users else "empty"),
+            "summary": f"{profiled_users}/{total_users} 位用户已有基础画像字段",
+            "hint": "用户注册、资料编辑、聊天、查询、收藏等行为会进入画像事件池。",
+        },
+        {
+            "name": "RAG 知识库接入",
+            "status": "healthy" if knowledge_chunks and knowledge_vectors >= knowledge_chunks else ("warning" if knowledge_chunks else "empty"),
+            "summary": f"{knowledge_vectors}/{knowledge_chunks} 个知识块已向量化",
+            "hint": "岗位、政策、采集记录和高价值用户事件应持续进入知识库。",
+        },
+        {
+            "name": "工作流调用",
+            "status": "healthy" if workflow_runs else "empty",
+            "summary": f"累计 {workflow_runs} 次工作流运行",
+            "hint": "数字员工 mention、策略生成、画像处理等应沉淀为可审计工作流运行记录。",
+        },
+        {
+            "name": "待处理采集请求",
+            "status": "warning" if pending_crawls or failed_crawls else "healthy",
+            "summary": f"待审核 {pending_crawls}，失败 {failed_crawls}",
+            "hint": "用户提交的新站点需要管理员审核或由采集/清洗工作流自动处理。",
+        },
+    ]
+
+    return {
+        "code": 200,
+        "data": {
+            "summary": {
+                "total_users": total_users,
+                "profiled_users": profiled_users,
+                "profile_coverage": profile_coverage,
+                "resumes": total_resumes,
+                "optimized_resumes": optimized_resumes,
+                "applications": total_applications,
+                "interviews": total_interviews,
+                "assessments": total_assessments,
+                "favorites": total_favorites,
+                "feedback": total_feedback,
+                "pending_crawls": pending_crawls,
+                "user_events": user_events,
+                "pending_events": pending_events,
+                "errored_events": errored_events,
+                "knowledge_coverage": knowledge_coverage,
+                "workflow_runs": workflow_runs,
+            },
+            "breakdowns": {
+                "applications": [{"name": k or "unknown", "count": v} for k, v in app_status_rows],
+                "favorites": [{"name": k or "unknown", "count": v} for k, v in favorite_rows],
+                "events": [{"name": k or "unknown", "count": v} for k, v in event_rows],
+            },
+            "health": health,
+            "recent": {
+                "applications": [
+                    {
+                        "id": app.id,
+                        "user": user.nickname or user.username,
+                        "job": job.title,
+                        "company": job.company,
+                        "city": job.city,
+                        "status": app.status,
+                        "resume": resume.title if resume else "",
+                        "updated_at": dt(app.updated_at),
+                    }
+                    for app, user, job, resume in recent_apps
+                ],
+                "feedback": [
+                    {
+                        "id": row.id,
+                        "user": user.nickname or user.username,
+                        "category": row.category,
+                        "content": row.content,
+                        "created_at": dt(row.created_at),
+                    }
+                    for row, user in recent_feedback
+                ],
+                "crawl_requests": [
+                    {
+                        "id": row.id,
+                        "user": user.nickname or user.username,
+                        "url": row.url,
+                        "reason": row.reason,
+                        "status": row.status,
+                        "risk_level": row.risk_level,
+                        "result_summary": row.result_summary,
+                        "created_at": dt(row.created_at),
+                    }
+                    for row, user in recent_crawls
+                ],
+                "interviews": [
+                    {
+                        "id": row.id,
+                        "user": user.nickname or user.username,
+                        "target_position": row.target_position,
+                        "status": row.status,
+                        "score": row.overall_score,
+                        "turn": row.turn_index,
+                        "updated_at": dt(row.updated_at),
+                    }
+                    for row, user in recent_interviews
+                ],
+                "assessments": [
+                    {
+                        "id": row.id,
+                        "user": user.nickname or user.username,
+                        "directions": row.directions or [],
+                        "created_at": dt(row.created_at),
+                    }
+                    for row, user in recent_assessments
+                ],
+                "events": [
+                    {
+                        "id": row.id,
+                        "user": user.nickname or user.username,
+                        "event_type": row.event_type,
+                        "source": row.source,
+                        "content": row.content,
+                        "processed": row.processed,
+                        "process_error": row.process_error,
+                        "created_at": dt(row.created_at),
+                    }
+                    for row, user in recent_events
+                ],
+                "workflow_runs": [
+                    {
+                        "id": run.id,
+                        "workflow": workflow.name,
+                        "workflow_code": workflow.code,
+                        "user": (user.nickname or user.username) if user else "-",
+                        "trigger_mode": run.trigger_mode,
+                        "status": run.status,
+                        "admin_summary": run.admin_summary or {},
+                        "created_at": dt(run.created_at),
+                    }
+                    for run, workflow, user in recent_workflow_runs
+                ],
+            },
+        },
+    }
+
+
 @router.get("/matching-rules")
 async def get_matching_rules(
     admin: dict = Depends(require_admin),

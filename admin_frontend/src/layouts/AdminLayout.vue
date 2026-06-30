@@ -89,6 +89,7 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
       { path: '/dashboard', label: '数智概览', icon: ic('<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>') },
       // 用户管理：多人
       { path: '/users', label: '用户管理', icon: ic('<circle cx="9" cy="8" r="3"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 5.6a3 3 0 0 1 0 5.8"/><path d="M17.5 14.2c2 .5 3.5 2 3.5 4.3"/>') },
+      { path: '/operations', label: '业务运营', icon: ic('<path d="M4 17V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="M8 10h8M8 14h5"/>') },
       // 数据采集：下载入箱
       { path: '/datacollection', label: '数据采集', icon: ic('<path d="M12 3.5v9M8.5 9L12 12.5 15.5 9"/><path d="M4 15.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.5"/>') },
       // 数据清洗：漏斗
@@ -129,6 +130,7 @@ const pageTitle = computed(() => {
   const map: Record<string, string> = {
     '/dashboard': '数智概览',
     '/users': '用户管理',
+    '/operations': '业务运营',
     '/datacollection': '数据采集',
     '/agents': '数字员工管理',
     '/workflows': '工作流管理',

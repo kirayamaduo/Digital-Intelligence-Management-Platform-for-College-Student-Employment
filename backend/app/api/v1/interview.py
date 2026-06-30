@@ -19,6 +19,9 @@ from ...db.database import get_db
 from ...models.models import InterviewSession, DwdJobPost
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
+from ...services.knowledge_index_service import search_knowledge
+from ...services.user_event_service import record_user_event
+from ...services.workflow_service import record_business_workflow_run
 
 router = APIRouter(prefix="/api/v1/interview", tags=["模拟面试"])
 
@@ -158,6 +161,15 @@ async def start_interview(
         job = await db.get(DwdJobPost, body.job_id)
         if job:
             position = job.title
+    rag_hits = await search_knowledge(
+        db,
+        " ".join([position or "", job_ctx or "", "面试 常见问题 岗位要求"]).strip(),
+        top_k=4,
+        source_types=["job", "article", "ods", "user_event"],
+    )
+    if rag_hits:
+        rag_text = "\n".join(f"- {item.get('title')}: {(item.get('content') or '')[:220]}" for item in rag_hits)
+        job_ctx = f"{job_ctx}\n\n【RAG 知识库命中】\n{rag_text}".strip()
 
     persona = _interviewer_at(0)
     first_q = await _gen_question(position, job_ctx, persona, [], 0)
@@ -177,6 +189,28 @@ async def start_interview(
         total_turns=len(_TURN_PLAN),
     )
     db.add(s)
+    await db.flush()
+    await record_user_event(
+        db,
+        user_id=uid,
+        event_type="interview_start",
+        content=f"开始模拟面试：{s.target_position}",
+        source="interview",
+        source_id=s.id,
+        metadata={"target_position": s.target_position, "rag_candidate": True, "rag_hit_count": len(rag_hits)},
+        auto_process=True,
+        commit=False,
+    )
+    await record_business_workflow_run(
+        db,
+        code="interview_coaching_workflow_v1",
+        user_id=uid,
+        trigger_mode="user_action",
+        input_payload={"session_id": s.id, "target_position": s.target_position, "job_id": body.job_id},
+        output_payload={"first_question": first_q, "rag_hits": rag_hits[:4]},
+        admin_summary={"business_module": "interview", "rag_hit_count": len(rag_hits), "stage": "start"},
+        commit=False,
+    )
     await db.commit()
     await db.refresh(s)
 
@@ -215,6 +249,27 @@ async def answer_interview(
         s.report = report
         s.overall_score = report.get("overall_score")
         s.status = "finished"
+        await record_user_event(
+            db,
+            user_id=s.user_id,
+            event_type="interview_report",
+            content=f"模拟面试完成：{s.target_position}，得分 {s.overall_score}",
+            source="interview",
+            source_id=s.id,
+            metadata={"target_position": s.target_position, "score": s.overall_score, "rag_candidate": True},
+            auto_process=True,
+            commit=False,
+        )
+        await record_business_workflow_run(
+            db,
+            code="interview_coaching_workflow_v1",
+            user_id=s.user_id,
+            trigger_mode="user_action",
+            input_payload={"session_id": s.id, "target_position": s.target_position, "turns": len(transcript)},
+            output_payload={"report": report},
+            admin_summary={"business_module": "interview", "stage": "finished", "score": s.overall_score},
+            commit=False,
+        )
         await db.commit()
         return ApiResponse(data={
             "done": True,
