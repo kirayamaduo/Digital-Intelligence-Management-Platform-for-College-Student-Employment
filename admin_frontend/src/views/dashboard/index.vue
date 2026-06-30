@@ -367,9 +367,9 @@ function drawSphere() {
       const sameKind = a.node.kind === b.node.kind
       const maxDist = sameKind ? radius * 0.26 : radius * 0.18
       if (dist > maxDist) continue
-      ctx.globalAlpha = Math.max(0.12, (1 - dist / maxDist) * (sameKind ? 0.38 : 0.2))
-      ctx.strokeStyle = sameKind ? colorForKind(a.node.kind) : 'rgba(62,91,122,0.78)'
-      ctx.lineWidth = sameKind ? 1.15 : 0.85
+      ctx.globalAlpha = Math.max(0.18, (1 - dist / maxDist) * (sameKind ? 0.52 : 0.32))
+      ctx.strokeStyle = sameKind ? colorForKind(a.node.kind) : 'rgba(35,63,92,0.9)'
+      ctx.lineWidth = sameKind ? 1.65 : 1.2
       ctx.beginPath()
       ctx.moveTo(a.screenX, a.screenY)
       ctx.lineTo(b.screenX, b.screenY)
