@@ -10,12 +10,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import require_admin
 from ...db.database import get_db
-from ...models.models import CleaningRule, DwdJobPost, OddsCollectedRecord
+from ...models.models import CleaningRule, DwdJobPost, OddsCollectedRecord, WorkflowDefinition, WorkflowRun
 
 router = APIRouter(prefix="/api/v1/datacollection/cleaning", tags=["数据清洗"])
 
@@ -60,6 +60,15 @@ class CleaningPlanRequest(BaseModel):
     input_path: str = "data/raw/input.jsonl"
     output_path: str = "data/cleaned/output.jsonl"
     constraints: str = ""
+
+
+class CleaningWorkflowRequest(BaseModel):
+    plan: dict
+    status: str = "active"
+
+
+class CleaningWorkflowRunRequest(BaseModel):
+    query: str = ""
 
 
 def _dump_model(model: BaseModel) -> dict:
@@ -163,6 +172,113 @@ def _recommend_toolkit(req: CleaningPlanRequest) -> str:
     return "data_juicer" if req.data_type in {"text", "unstructured", "auto"} else "internal_job_pipeline"
 
 
+def _slugify_code(value: str) -> str:
+    text = re.sub(r"[^a-zA-Z0-9]+", "_", value.strip().lower()).strip("_")
+    return (text or "cleaning_workflow")[:58]
+
+
+def _workflow_code_for_plan(plan: dict) -> str:
+    toolkit = str(plan.get("recommended_toolkit") or "cleaning")
+    title = str(plan.get("title") or plan.get("summary") or toolkit)
+    return f"clean_{toolkit}_{_slugify_code(title)}"[:80]
+
+
+def _workflow_mermaid(plan: dict) -> str:
+    toolkit = str(plan.get("recommended_toolkit") or "")
+    execute_label = "运行内置清洗" if toolkit == "internal_job_pipeline" else "交付批处理配置"
+    return (
+        "flowchart LR\n"
+        "  A[\"选择数据场景\"] --> B[\"抽样检查\"]\n"
+        "  B --> C[\"生成清洗方案\"]\n"
+        f"  C --> D[\"{execute_label}\"]\n"
+        "  D --> E[\"检查清洗结果\"]\n"
+        "  E --> F[\"回流岗位库/知识库\"]\n"
+    )
+
+
+def _workflow_definition_from_plan(plan: dict) -> dict:
+    toolkit = str(plan.get("recommended_toolkit") or "data_juicer")
+    executable = toolkit == "internal_job_pipeline"
+    plan_snapshot = {key: value for key, value in plan.items() if key != "workflow_draft"}
+    return {
+        "kind": "data_cleaning",
+        "execution_mode": "internal" if executable else "external_handoff",
+        "recommended_toolkit": toolkit,
+        "plan": plan_snapshot,
+        "nodes": [
+            {"id": "sample", "name": "抽样检查", "type": "service", "action": "sample_review"},
+            {"id": "plan", "name": "清洗方案确认", "type": "agent", "action": "confirm_plan"},
+            {
+                "id": "execute",
+                "name": "执行清洗" if executable else "交付配置",
+                "type": "service",
+                "action": "run_internal_cleaning" if executable else "handoff_external_cleaning",
+            },
+            {"id": "inspect", "name": "结果检查", "type": "service", "action": "inspect_result"},
+            {"id": "sync", "name": "业务回流", "type": "service", "action": "business_sync"},
+        ],
+        "edges": [["sample", "plan"], ["plan", "execute"], ["execute", "inspect"], ["inspect", "sync"]],
+        "artifacts": {
+            "yaml_config": plan.get("yaml_config") or "",
+            "toml_config": plan.get("toml_config") or "",
+            "runner_script": plan.get("runner_script") or "",
+        },
+    }
+
+
+def _workflow_payload(workflow: WorkflowDefinition) -> dict:
+    return {
+        "id": workflow.id,
+        "code": workflow.code,
+        "name": workflow.name,
+        "workflow_type": workflow.workflow_type,
+        "source": workflow.source,
+        "version": workflow.version,
+        "description": workflow.description,
+        "trigger_modes": workflow.trigger_modes or [],
+        "definition": workflow.definition or {},
+        "mermaid": workflow.mermaid or "",
+        "status": workflow.status,
+        "created_at": workflow.created_at,
+        "updated_at": workflow.updated_at,
+    }
+
+
+def _run_payload(run: WorkflowRun, workflow: WorkflowDefinition | None = None) -> dict:
+    return {
+        "id": run.id,
+        "workflow_id": run.workflow_id,
+        "workflow_code": workflow.code if workflow else None,
+        "workflow_name": workflow.name if workflow else None,
+        "status": run.status,
+        "trigger_mode": run.trigger_mode,
+        "input_payload": run.input_payload or {},
+        "output_payload": run.output_payload or {},
+        "admin_summary": run.admin_summary or {},
+        "error_message": run.error_message,
+        "started_at": run.started_at,
+        "finished_at": run.finished_at,
+        "created_at": run.created_at,
+    }
+
+
+def _attach_workflow_draft(plan: dict) -> dict:
+    toolkit = str(plan.get("recommended_toolkit") or "data_juicer")
+    plan["workflow_draft"] = {
+        "code": _workflow_code_for_plan(plan),
+        "name": str(plan.get("title") or "数据清洗工作流")[:80],
+        "workflow_type": "data_cleaning",
+        "source": "agent_generated",
+        "version": "0.1.0",
+        "description": str(plan.get("summary") or "")[:500],
+        "trigger_modes": ["admin_manual", "batch"],
+        "definition": _workflow_definition_from_plan(plan),
+        "mermaid": _workflow_mermaid(plan),
+        "status": "active" if toolkit == "internal_job_pipeline" else "draft",
+    }
+    return plan
+
+
 def _data_juicer_yaml(req: CleaningPlanRequest) -> str:
     return f"""project_name: careerplan_cleaning
 dataset_path: {req.input_path}
@@ -249,7 +365,7 @@ def _fallback_plan(req: CleaningPlanRequest) -> dict:
         toml_config = _text_dedup_toml(req)
     elif toolkit == "dolma":
         toml_config = _text_dedup_toml(req)
-    return {
+    return _attach_workflow_draft({
         "recommended_toolkit": toolkit,
         "title": "Agent 生成的数据清洗方案草稿",
         "summary": f"目标：{req.objective}",
@@ -274,7 +390,7 @@ def _fallback_plan(req: CleaningPlanRequest) -> dict:
             "将清洗产物导回 ODS 或直接进入知识库切片流程",
             "把成功配置沉淀为工作流或数字员工技能",
         ],
-    }
+    })
 
 
 async def _sample_records(db: AsyncSession, limit: int = 20) -> list[str]:
@@ -282,6 +398,55 @@ async def _sample_records(db: AsyncSession, limit: int = 20) -> list[str]:
         select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(limit)
     )
     return [(item.raw_content or "")[:500] for item in result.scalars().all()]
+
+
+async def _run_internal_cleaning(db: AsyncSession) -> dict:
+    from ...services.rules_engine import batch_clean_with_rules, format_salary_display
+
+    result = await db.execute(
+        select(OddsCollectedRecord).where(OddsCollectedRecord.processed == False).limit(100)
+    )
+    raw_items = result.scalars().all()
+    input_records = []
+    input_samples = []
+    for item in raw_items:
+        try:
+            data = json.loads(item.raw_content) if item.raw_content.strip().startswith("{") else {"title": item.raw_content[:100]}
+        except Exception:
+            data = {"title": item.raw_content[:100]}
+        data.setdefault("source_url", item.url or "")
+        input_records.append(data)
+        if len(input_samples) < 8:
+            input_samples.append({
+                "title": data.get("title") or item.raw_content[:80],
+                "company": data.get("company") or "",
+                "salary_text": data.get("salary_text") or "",
+                "city": data.get("city") or "",
+                "education": data.get("education") or "",
+                "source_url": data.get("source_url") or "",
+                "raw_preview": (item.raw_content or "")[:240],
+            })
+        item.processed = True
+
+    if not input_records:
+        return {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "input_samples": [], "samples": []}
+
+    stats = await batch_clean_with_rules(db, input_records)
+    stats.pop("fingerprints", None)
+    samples_result = await db.execute(select(DwdJobPost).order_by(DwdJobPost.created_at.desc()).limit(8))
+    stats["samples"] = [
+        {
+            "title": item.title,
+            "company": item.company,
+            "salary_display": format_salary_display(item.salary_min, item.salary_max, "K/月"),
+            "city": item.city,
+            "education": item.education,
+            "category": item.category,
+        }
+        for item in samples_result.scalars()
+    ]
+    stats["input_samples"] = input_samples
+    return stats
 
 
 @router.get("/rules")
@@ -407,10 +572,156 @@ async def draft_cleaning_plan(
         if isinstance(parsed, dict) and parsed.get("recommended_toolkit"):
             for key, value in fallback.items():
                 parsed.setdefault(key, value)
+            parsed = _attach_workflow_draft(parsed)
             return {"code": 200, "message": "已生成清洗方案草稿", "data": parsed}
     except Exception as exc:  # noqa: BLE001
         fallback["summary"] += f"；AI 生成失败，已使用内置模板：{exc}"
     return {"code": 200, "message": "已生成清洗方案模板", "data": fallback}
+
+
+@router.post("/workflow")
+async def save_cleaning_workflow(
+    body: CleaningWorkflowRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    plan = _attach_workflow_draft(dict(body.plan or {}))
+    draft = plan["workflow_draft"]
+    workflow = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == draft["code"]))
+    if workflow:
+        workflow.name = draft["name"]
+        workflow.workflow_type = "data_cleaning"
+        workflow.source = "agent_generated"
+        workflow.version = draft["version"]
+        workflow.description = draft["description"]
+        workflow.trigger_modes = draft["trigger_modes"]
+        workflow.definition = draft["definition"]
+        workflow.mermaid = draft["mermaid"]
+        workflow.status = body.status or draft["status"]
+        workflow.updated_at = datetime.now(timezone.utc)
+        message = "清洗工作流已更新"
+    else:
+        workflow = WorkflowDefinition(
+            code=draft["code"],
+            name=draft["name"],
+            workflow_type="data_cleaning",
+            source="agent_generated",
+            version=draft["version"],
+            description=draft["description"],
+            trigger_modes=draft["trigger_modes"],
+            definition=draft["definition"],
+            mermaid=draft["mermaid"],
+            status=body.status or draft["status"],
+        )
+        db.add(workflow)
+        message = "清洗工作流已保存"
+    await db.commit()
+    await db.refresh(workflow)
+    return {"code": 200, "message": message, "data": _workflow_payload(workflow)}
+
+
+@router.get("/workflow/runs")
+async def list_cleaning_workflow_runs(
+    limit: int = 20,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    rows = (
+        await db.execute(
+            select(WorkflowRun, WorkflowDefinition)
+            .join(WorkflowDefinition, WorkflowDefinition.id == WorkflowRun.workflow_id)
+            .where(WorkflowDefinition.workflow_type == "data_cleaning")
+            .order_by(desc(WorkflowRun.created_at))
+            .limit(limit)
+        )
+    ).all()
+    return {"code": 200, "data": [_run_payload(run, workflow) for run, workflow in rows]}
+
+
+@router.post("/workflow/{code}/run")
+async def run_cleaning_workflow(
+    code: str,
+    body: CleaningWorkflowRunRequest = None,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    workflow = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == code))
+    if not workflow or workflow.workflow_type != "data_cleaning":
+        raise HTTPException(status_code=404, detail="清洗工作流不存在")
+    if workflow.status not in {"active", "draft"}:
+        return {"code": 400, "message": "清洗工作流已停用"}
+
+    user_id = None
+    try:
+        user_id = int(admin.get("sub") or admin.get("id") or 0) or None
+    except Exception:
+        user_id = None
+    run = WorkflowRun(
+        workflow_id=workflow.id,
+        user_id=user_id,
+        trigger_mode="admin_manual",
+        input_payload={"query": (body.query if body else "") or workflow.description, "workflow_code": code},
+        status="running",
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(run)
+    await db.flush()
+
+    workflow_code = workflow.code
+    definition = workflow.definition or {}
+    mode = definition.get("execution_mode")
+    plan = definition.get("plan") if isinstance(definition.get("plan"), dict) else {}
+    try:
+        if mode == "internal":
+            result = await _run_internal_cleaning(db)
+            output = {
+                "execution_mode": "internal",
+                "message": "已运行内置岗位清洗管道",
+                "result": result,
+                "input_samples": result.get("input_samples", []),
+                "samples": result.get("samples", []),
+            }
+            summary = {
+                "workflow_code": workflow_code,
+                "execution_mode": "internal",
+                "total": result.get("total", 0),
+                "cleaned": result.get("cleaned", 0),
+                "duplicates_skipped": result.get("duplicates_skipped", 0),
+                "errors": result.get("errors", 0),
+            }
+        else:
+            artifacts = definition.get("artifacts") or {}
+            output = {
+                "execution_mode": "external_handoff",
+                "message": "该方案已保存为交付型清洗工作流，需要在外部批处理环境执行配置/脚本后再导回系统。",
+                "recommended_toolkit": plan.get("recommended_toolkit"),
+                "artifacts": artifacts,
+                "next_actions": plan.get("next_actions") or [],
+            }
+            summary = {
+                "workflow_code": workflow_code,
+                "execution_mode": "external_handoff",
+                "total": 0,
+                "cleaned": 0,
+                "duplicates_skipped": 0,
+                "errors": 0,
+            }
+        run.status = "success"
+        run.output_payload = output
+        run.admin_summary = summary
+        run.finished_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(run)
+        return {"code": 200, "message": "清洗工作流运行记录已生成", "data": _run_payload(run, workflow)}
+    except Exception as exc:
+        await db.rollback()
+        run.status = "failed"
+        run.error_message = str(exc)[:1000]
+        run.admin_summary = {"workflow_code": workflow_code, "execution_mode": mode or "unknown"}
+        run.finished_at = datetime.now(timezone.utc)
+        db.add(run)
+        await db.commit()
+        return {"code": 500, "message": "清洗工作流运行失败", "data": _run_payload(run, workflow)}
 
 
 @router.post("/ai-assist")
