@@ -223,7 +223,11 @@ onMounted(() => { fetchQuestions(); fetchHistory() })
   border: 1px solid var(--border-light); border-radius: 8px; cursor: pointer; font-size: 14px; line-height: 1.5;
 }
 .opt-item.selected { border-color: var(--accent-vermilion); background: rgba(194,59,34,0.04); }
-.opt-item input { margin-top: 3px; flex-shrink: 0; }
+.opt-item input {
+  margin-top: 3px;
+  flex-shrink: 0;
+  accent-color: var(--accent-vermilion);
+}
 .report-summary { font-size: 15px; line-height: 1.8; margin: 0; }
 .dim-row { margin-bottom: 12px; }
 .dim-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }

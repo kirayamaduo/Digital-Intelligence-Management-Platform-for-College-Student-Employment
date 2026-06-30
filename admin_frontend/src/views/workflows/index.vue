@@ -44,8 +44,10 @@
       >
         <div class="workflow-top">
           <span class="type-pill">{{ typeText(item.workflow_type) }}</span>
-          <span v-if="isProtected(item)" class="type-pill protected">受保护</span>
-          <span class="status-pill" :class="item.status">{{ statusText(item.status) }}</span>
+          <span class="workflow-badges">
+            <span v-if="isProtected(item)" class="type-pill protected">受保护</span>
+            <span class="status-pill" :class="item.status">{{ statusText(item.status) }}</span>
+          </span>
         </div>
         <strong class="workflow-name">{{ item.name }}</strong>
         <span class="workflow-code">{{ item.code }}</span>
@@ -66,21 +68,23 @@
           <span class="card-title">最近运行记录</span>
           <span class="muted">workflow_runs</span>
         </div>
-        <table class="data-table">
-          <thead>
-            <tr><th>ID</th><th>触发</th><th>状态</th><th>命中</th><th>时间</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="run in runs" :key="run.id">
-              <td>{{ run.id }}</td>
-              <td>{{ triggerText(run.trigger_mode) }}</td>
-              <td>{{ run.status }}</td>
-              <td>{{ run.admin_summary?.rag_hit_count || 0 }} 政策 / {{ run.admin_summary?.job_hit_count || 0 }} 岗位</td>
-              <td>{{ formatDate(run.created_at) }}</td>
-            </tr>
-            <tr v-if="!runs.length"><td colspan="5" class="empty-cell">暂无运行记录</td></tr>
-          </tbody>
-        </table>
+        <div class="runs-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>ID</th><th>触发</th><th>状态</th><th>命中</th><th>时间</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="run in runs" :key="run.id">
+                <td>{{ run.id }}</td>
+                <td>{{ triggerText(run.trigger_mode) }}</td>
+                <td>{{ run.status }}</td>
+                <td>{{ run.admin_summary?.rag_hit_count || 0 }} 政策 / {{ run.admin_summary?.job_hit_count || 0 }} 岗位</td>
+                <td>{{ formatDate(run.created_at) }}</td>
+              </tr>
+              <tr v-if="!runs.length"><td colspan="5" class="empty-cell">暂无运行记录</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
@@ -848,6 +852,13 @@ onMounted(refreshAll)
   align-items: center;
 }
 
+.workflow-badges {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .workflow-name {
   display: block;
   margin-top: 12px;
@@ -917,6 +928,23 @@ onMounted(refreshAll)
   grid-template-columns: minmax(0, 1.25fr) minmax(320px, .75fr);
   gap: 16px;
   margin-bottom: 16px;
+}
+
+.runs-table-wrap {
+  max-height: 300px;
+  overflow: auto;
+  border-top: 1px solid var(--border-light);
+}
+
+.runs-table-wrap .data-table {
+  margin-top: 0;
+}
+
+.runs-table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-primary);
 }
 
 .health-lines,

@@ -161,22 +161,22 @@ DEFAULT_WORKFLOW_SPECS = [
 AI_BUSINESS_WORKFLOW_SPECS = {
     RESUME_OPTIMIZATION_WORKFLOW_CODE: {
         "name": "简历优化顾问闭环",
-        "workflow_type": "agentic_business",
+        "workflow_type": "system",
         "description": "复用用户画像、RAG 知识库和真实岗位上下文，为用户简历生成优化建议，并沉淀画像事件与工作流运行记录。",
     },
     "interview_coaching_workflow_v1": {
         "name": "模拟面试辅导闭环",
-        "workflow_type": "agentic_business",
+        "workflow_type": "system",
         "description": "复用岗位上下文、用户画像和知识库证据生成模拟面试问题与复盘报告，并沉淀行为事件。",
     },
     "career_assessment_workflow_v1": {
         "name": "职业测评解读闭环",
-        "workflow_type": "agentic_business",
+        "workflow_type": "system",
         "description": "复用职业画像、岗位分布和知识库资料解读测评结果，形成后续推荐与画像事件。",
     },
     "career_copilot_workflow_v1": {
         "name": "求职 Copilot 规划闭环",
-        "workflow_type": "agentic_business",
+        "workflow_type": "system",
         "description": "复用画像、投递、简历、面试和 RAG 证据生成求职行动计划，并记录可审计工作流运行。",
     },
 }
@@ -257,7 +257,7 @@ def _workflow_to_dict(workflow: WorkflowDefinition, workflow_agents: list[dict[s
         "definition": workflow.definition or {},
         "mermaid": workflow.mermaid or "",
         "status": workflow.status,
-        "is_system": workflow.workflow_type == "system",
+        "is_system": workflow.workflow_type == "system" or workflow_is_system_protected(workflow),
         "protected": workflow_is_system_protected(workflow),
         "workflow_agents": workflow_agents or [],
         "created_at": workflow.created_at,
@@ -285,32 +285,78 @@ def _run_to_dict(run: WorkflowRun) -> dict[str, Any]:
 
 async def ensure_default_workflows(session_factory: async_sessionmaker[AsyncSession]) -> int:
     async with session_factory() as db:
-        codes = [item["code"] for item in DEFAULT_WORKFLOW_SPECS]
+        system_business_specs = []
+        for code, spec in AI_BUSINESS_WORKFLOW_SPECS.items():
+            definition = {
+                "managed_by_system": True,
+                "system_protected": True,
+                "system_scope": code,
+                "nodes": [
+                    {"id": "event", "name": "业务触发", "type": "trigger", "action": "trigger"},
+                    {"id": "persona", "name": "读取用户画像", "type": "service", "action": "load_persona"},
+                    {"id": "rag", "name": "检索知识库", "type": "service", "action": "rag_search"},
+                    {"id": "ai", "name": "AI 业务处理", "type": "llm", "action": "llm"},
+                    {"id": "sink", "name": "事件沉淀", "type": "service", "action": "record_event"},
+                ],
+                "edges": [["event", "persona"], ["persona", "rag"], ["rag", "ai"], ["ai", "sink"]],
+            }
+            mermaid = (
+                'flowchart LR\n'
+                '  A["用户业务动作"] --> B["读取画像"]\n'
+                '  B --> C["RAG 检索"]\n'
+                '  C --> D["AI 处理"]\n'
+                '  D --> E["事件沉淀"]\n'
+                '  E --> F["管理员可观测"]'
+            )
+            if code == RESUME_OPTIMIZATION_WORKFLOW_CODE:
+                definition = {**RESUME_OPTIMIZATION_DEFINITION, "system_protected": True, "managed_by_system": True}
+                mermaid = RESUME_OPTIMIZATION_MERMAID
+            system_business_specs.append({
+                "code": code,
+                "name": spec["name"],
+                "workflow_type": spec["workflow_type"],
+                "source": "builtin",
+                "version": "1.0.0",
+                "description": spec["description"],
+                "trigger_modes": ["user_action", "agent_panel", "admin_manual"],
+                "definition": definition,
+                "mermaid": mermaid,
+                "status": "active",
+            })
+
+        specs = [*DEFAULT_WORKFLOW_SPECS, *system_business_specs]
+        codes = [item["code"] for item in specs]
         rows = (
             await db.execute(select(WorkflowDefinition).where(WorkflowDefinition.code.in_(codes)))
         ).scalars().all()
         existing_by_code = {row.code: row for row in rows}
-        created = 0
-        for spec in DEFAULT_WORKFLOW_SPECS:
+        changed = 0
+        for spec in specs:
             existing = existing_by_code.get(spec["code"])
             if existing:
-                if spec["code"] == PERSONA_WORKFLOW_CODE:
-                    definition = existing.definition if isinstance(existing.definition, dict) else {}
-                    if existing.workflow_type != "system" or not definition.get("system_protected"):
-                        existing.workflow_type = "system"
-                        existing.definition = {
-                            **definition,
-                            "system_protected": True,
-                            "system_scope": "persona_event_processing",
-                        }
-                        created += 1
+                if spec["workflow_type"] == "system":
+                    spec_definition = spec.get("definition") if isinstance(spec.get("definition"), dict) else {}
+                    existing.workflow_type = "system"
+                    existing.name = spec.get("name") or existing.name
+                    existing.source = spec.get("source") or existing.source or "builtin"
+                    existing.version = spec.get("version") or existing.version or "1.0.0"
+                    existing.description = spec.get("description") or existing.description or ""
+                    existing.trigger_modes = spec.get("trigger_modes") or existing.trigger_modes
+                    existing.definition = {
+                        **spec_definition,
+                        "system_protected": True,
+                        "managed_by_system": True,
+                        "system_scope": spec_definition.get("system_scope") or spec["code"],
+                    }
+                    existing.mermaid = spec.get("mermaid") or ""
+                    existing.status = "active"
+                    changed += 1
                 continue
             db.add(WorkflowDefinition(**spec))
-            created += 1
-        if created:
+            changed += 1
+        if changed:
             await db.commit()
-        return created
-
+        return changed
 
 async def list_workflows(db: AsyncSession) -> list[dict[str, Any]]:
     rows = (
@@ -350,7 +396,7 @@ async def ensure_business_workflow(db: AsyncSession, code: str) -> WorkflowDefin
         return workflow
     spec = AI_BUSINESS_WORKFLOW_SPECS.get(code, {
         "name": code,
-        "workflow_type": "agentic_business",
+        "workflow_type": "system",
         "description": "User-facing AI business workflow.",
     })
     workflow = WorkflowDefinition(

@@ -42,7 +42,7 @@
     </div>
 
     <!-- 右：聊天区 -->
-    <div class="chat-right" style="height:620px;">
+    <div class="chat-right">
       <template v-if="current">
         <div style="padding:16px 24px;border-bottom:1px solid var(--border-light);">
           <div class="row" style="justify-content:space-between;">
@@ -333,6 +333,35 @@ onUnmounted(() => { if (ws) ws.close() })
 </script>
 
 <style scoped>
+.chat-shell {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  height: calc(100vh - 150px);
+  min-height: 560px;
+  max-height: calc(100vh - 150px);
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+}
+
+.chat-left,
+.chat-right {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat-left {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-light);
+}
+
+.chat-right {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .mention-help {
   position: sticky;
   top: 0;
@@ -361,5 +390,23 @@ onUnmounted(() => { if (ws) ws.close() })
   color: var(--text-tertiary);
   line-height: 22px;
   white-space: nowrap;
+}
+
+@media (max-width: 980px) {
+  .chat-shell {
+    grid-template-columns: 1fr;
+    height: auto;
+    max-height: none;
+  }
+
+  .chat-left {
+    max-height: 280px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-light);
+  }
+
+  .chat-right {
+    min-height: 520px;
+  }
 }
 </style>
