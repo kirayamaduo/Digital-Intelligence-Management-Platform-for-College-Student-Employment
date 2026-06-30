@@ -80,7 +80,16 @@
             <span class="card-title">向量数据库星球</span>
             <span class="muted">{{ vectorCloudSummary }}</span>
           </div>
-          <div ref="vectorSphereRef" class="vector-sphere-wrap" @mousemove="handleSphereMove" @mouseleave="hoveredNode = null">
+          <div
+            ref="vectorSphereRef"
+            class="vector-sphere-wrap"
+            :class="{ dragging: isSphereDragging }"
+            @pointerdown="handleSpherePointerDown"
+            @pointermove="handleSpherePointerMove"
+            @pointerup="handleSpherePointerUp"
+            @pointercancel="handleSpherePointerUp"
+            @pointerleave="handleSpherePointerLeave"
+          >
             <canvas ref="vectorCanvasRef" class="vector-sphere"></canvas>
             <div class="sphere-core">
               <strong>{{ vectorCloud.summary?.points ?? 0 }}</strong>
@@ -149,6 +158,9 @@ let trendChart: echarts.ECharts | null = null
 let locationChart: echarts.ECharts | null = null
 let sphereFrame = 0
 let sphereAngle = 0
+let sphereTilt = -0.22
+let dragLastX = 0
+let dragLastY = 0
 
 type SphereNode = {
   theta: number
@@ -164,6 +176,7 @@ type SphereNode = {
 
 const sphereNodes = ref<SphereNode[]>([])
 const hoveredNode = ref<SphereNode | null>(null)
+const isSphereDragging = ref(false)
 
 const knowledge = computed(() => workflowStatus.value.knowledge || {})
 const vectorDb = computed(() => workflowStatus.value.vector_db || {})
@@ -324,7 +337,7 @@ function drawSphere() {
   const cy = height / 2
   const radius = Math.min(width, height) * 0.38
   const angleY = sphereAngle
-  const angleX = -0.24
+  const angleX = sphereTilt
   const cosY = Math.cos(angleY)
   const sinY = Math.sin(angleY)
   const cosX = Math.cos(angleX)
@@ -360,17 +373,29 @@ function drawSphere() {
     return { node, screenX, screenY, z: z2, scale }
   }).sort((a, b) => a.z - b.z)
 
-  ctx.strokeStyle = 'rgba(90,123,154,0.08)'
-  ctx.lineWidth = 1
-  for (let i = 0; i < projected.length; i += 9) {
-    const a = projected[i]
-    const b = projected[(i + 17) % projected.length]
-    if (!a || !b || a.z < -0.15 || b.z < -0.15) continue
-    ctx.beginPath()
-    ctx.moveTo(a.screenX, a.screenY)
-    ctx.lineTo(b.screenX, b.screenY)
-    ctx.stroke()
+  const frontNodes = projected.filter((item) => item.z > -0.25)
+  for (let i = 0; i < frontNodes.length; i++) {
+    const a = frontNodes[i]
+    let linked = 0
+    for (let j = i + 1; j < frontNodes.length && linked < 3; j++) {
+      const b = frontNodes[j]
+      const dx = a.screenX - b.screenX
+      const dy = a.screenY - b.screenY
+      const dist = Math.sqrt(dx * dx + dy * dy)
+      const sameKind = a.node.kind === b.node.kind
+      const maxDist = sameKind ? radius * 0.26 : radius * 0.18
+      if (dist > maxDist) continue
+      ctx.globalAlpha = Math.max(0.04, (1 - dist / maxDist) * (sameKind ? 0.22 : 0.08))
+      ctx.strokeStyle = sameKind ? colorForKind(a.node.kind) : 'rgba(90,123,154,0.5)'
+      ctx.lineWidth = sameKind ? 0.9 : 0.6
+      ctx.beginPath()
+      ctx.moveTo(a.screenX, a.screenY)
+      ctx.lineTo(b.screenX, b.screenY)
+      ctx.stroke()
+      linked++
+    }
   }
+  ctx.globalAlpha = 1
 
   for (const item of projected) {
     const opacity = 0.25 + (item.z + 1) * 0.32
@@ -382,7 +407,7 @@ function drawSphere() {
     ctx.fill()
   }
   ctx.globalAlpha = 1
-  sphereAngle += 0.004
+  if (!isSphereDragging.value) sphereAngle += 0.0012
   sphereFrame = requestAnimationFrame(drawSphere)
 }
 
@@ -392,7 +417,7 @@ function renderVectorCloud() {
   sphereFrame = requestAnimationFrame(drawSphere)
 }
 
-function handleSphereMove(event: MouseEvent) {
+function updateSphereHover(event: PointerEvent | MouseEvent) {
   const wrap = vectorSphereRef.value
   if (!wrap) return
   const rect = wrap.getBoundingClientRect()
@@ -410,6 +435,40 @@ function handleSphereMove(event: MouseEvent) {
     }
   }
   hoveredNode.value = nearest
+}
+
+function handleSpherePointerDown(event: PointerEvent) {
+  isSphereDragging.value = true
+  dragLastX = event.clientX
+  dragLastY = event.clientY
+  vectorSphereRef.value?.setPointerCapture(event.pointerId)
+}
+
+function handleSpherePointerMove(event: PointerEvent) {
+  if (isSphereDragging.value) {
+    const dx = event.clientX - dragLastX
+    const dy = event.clientY - dragLastY
+    sphereAngle += dx * 0.008
+    sphereTilt = Math.max(-0.95, Math.min(0.95, sphereTilt + dy * 0.005))
+    dragLastX = event.clientX
+    dragLastY = event.clientY
+    hoveredNode.value = null
+    return
+  }
+  updateSphereHover(event)
+}
+
+function handleSpherePointerUp(event: PointerEvent) {
+  isSphereDragging.value = false
+  try {
+    vectorSphereRef.value?.releasePointerCapture(event.pointerId)
+  } catch {}
+  updateSphereHover(event)
+}
+
+function handleSpherePointerLeave() {
+  hoveredNode.value = null
+  isSphereDragging.value = false
 }
 
 async function fetchStats() {
@@ -600,12 +659,25 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: minmax(420px, 0.92fr) minmax(520px, 1.08fr);
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .left-column,
 .right-column {
   min-width: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 20px;
+}
+
+.dashboard-layout .card,
+.lower-grid .card {
+  margin-bottom: 0;
+}
+
+.loop-card,
+.right-column > .card:first-child {
+  min-height: 226px;
 }
 
 .loop-list {
@@ -673,16 +745,26 @@ onUnmounted(() => {
 
 .vector-card {
   min-height: 500px;
+  display: flex;
+  flex-direction: column;
 }
 
 .vector-sphere-wrap {
   position: relative;
-  height: 400px;
+  min-height: 420px;
+  flex: 1;
   overflow: hidden;
   border: 1px solid var(--border-light);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   background:
     radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.88), rgba(245, 245, 240, 0.62) 54%, rgba(239, 238, 233, 0.42)),
     linear-gradient(180deg, rgba(255,255,255,0.55), rgba(250,249,246,0.2));
+}
+
+.vector-sphere-wrap.dragging {
+  cursor: grabbing;
 }
 
 .vector-sphere {
@@ -774,7 +856,7 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 420px;
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .broadcast-form {
