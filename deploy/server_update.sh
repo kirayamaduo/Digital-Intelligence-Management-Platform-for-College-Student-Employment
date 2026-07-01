@@ -163,6 +163,8 @@ EOF
 {
   echo "server {"
   echo "    listen ${PUBLIC_PORT};"
+  echo "    # 模拟面试需摄像头/麦克风，HTTP 下浏览器会禁用 → 自动跳 HTTPS"
+  echo "    location /interview { return 301 https://\$host:${HTTPS_PORT}\$request_uri; }"
   _career_server_body
   echo "}"
   echo "server {"
@@ -186,4 +188,5 @@ curl -s -o /dev/null -w "后端 HTTP %{http_code}\n" "http://127.0.0.1:${BACKEND
 curl -s -o /dev/null -w "公网入口 HTTP %{http_code}\n" "http://127.0.0.1:${PUBLIC_PORT}/" || true
 echo "============================================"
 echo " 完成 ✅  访问 http://<公网IP>:${PUBLIC_PORT}/   管理端 /admin/"
+echo "         模拟面试(摄像头/语音): https://<公网IP>:${HTTPS_PORT}/interview"
 echo "============================================"

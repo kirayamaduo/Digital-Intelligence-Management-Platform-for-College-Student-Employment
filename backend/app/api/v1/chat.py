@@ -1,13 +1,15 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from ...db.database import get_db
 from ...models.models import ChatRoom, ChatRoomMember, ChatMessage, User as UserModel
 from ...schemas.schemas import ApiResponse
 from ...core.security import get_current_user, require_admin
+from ...services.upload_service import UploadError, save_image, save_upload_dedup
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
 
@@ -142,7 +144,7 @@ async def get_room_detail(
 
     # Fetch members
     member_stmt = (
-        select(UserModel.id, UserModel.username, UserModel.nickname)
+        select(UserModel.id, UserModel.username, UserModel.nickname, UserModel.avatar)
         .join(ChatRoomMember, ChatRoomMember.user_id == UserModel.id)
         .where(ChatRoomMember.room_id == room_id)
     )
@@ -152,6 +154,7 @@ async def get_room_detail(
             "id": m.id,
             "username": m.username,
             "nickname": m.nickname,
+            "avatar": m.avatar or "",
         }
         for m in member_result.all()
     ]
@@ -260,11 +263,25 @@ async def get_room_messages(
     )
     total = await db.scalar(count_stmt)
 
-    # Fetch messages with user info
+    # Fetch messages with user info + quoted (reply-to) message preview
+    ReplyMsg = aliased(ChatMessage)
+    ReplyUser = aliased(UserModel)
     offset = (page - 1) * page_size
     msg_stmt = (
-        select(ChatMessage, UserModel.nickname, UserModel.username)
+        select(
+            ChatMessage,
+            UserModel.nickname,
+            UserModel.username,
+            UserModel.avatar,
+            ReplyMsg.content.label("reply_content"),
+            ReplyMsg.message_type.label("reply_message_type"),
+            ReplyMsg.is_recalled.label("reply_is_recalled"),
+            ReplyUser.nickname.label("reply_nickname"),
+            ReplyUser.username.label("reply_username"),
+        )
         .outerjoin(UserModel, UserModel.id == ChatMessage.user_id)
+        .outerjoin(ReplyMsg, ReplyMsg.id == ChatMessage.reply_to_id)
+        .outerjoin(ReplyUser, ReplyUser.id == ReplyMsg.user_id)
         .where(ChatMessage.room_id == room_id)
         .order_by(ChatMessage.id.desc())
         .offset(offset)
@@ -275,18 +292,35 @@ async def get_room_messages(
     rows = msg_result.all()
     rows.sort(key=lambda row: row.ChatMessage.id)
     for msg in rows:
-        is_ai = msg.username == "__ai__" or msg.ChatMessage.user_id in (None, 0)
+        m = msg.ChatMessage
+        is_ai = msg.username == "__ai__" or m.user_id in (None, 0)
+        quote = None
+        if m.reply_to_id:
+            reply_is_ai = msg.reply_username == "__ai__"
+            quote = {
+                "id": m.reply_to_id,
+                "nickname": "AI" if reply_is_ai else (msg.reply_nickname or msg.reply_username or ""),
+                "content": "[消息已撤回]" if msg.reply_is_recalled else (
+                    "[图片]" if msg.reply_message_type == "image"
+                    else ("[文件]" if msg.reply_message_type == "file" else (msg.reply_content or ""))
+                ),
+            }
         messages.append({
-            "id": msg.ChatMessage.id,
-            "room_id": msg.ChatMessage.room_id,
-            "user_id": 0 if is_ai else msg.ChatMessage.user_id,
-            "content": msg.ChatMessage.content,
+            "id": m.id,
+            "room_id": m.room_id,
+            "user_id": 0 if is_ai else m.user_id,
+            "content": "" if m.is_recalled else m.content,
+            "message_type": m.message_type or "text",
+            "attachment_url": "" if m.is_recalled else (m.attachment_url or ""),
+            "attachment_name": "" if m.is_recalled else (getattr(m, "attachment_name", "") or ""),
+            "attachment_size": 0 if m.is_recalled else (getattr(m, "attachment_size", 0) or 0),
+            "is_recalled": bool(m.is_recalled),
+            "quote": quote,
             "nickname": "AI" if is_ai else (msg.nickname or ""),
             "username": "AI" if is_ai else (msg.username or ""),
-            "created_at": msg.ChatMessage.created_at.isoformat()
-            if msg.ChatMessage.created_at
-            else None,
-            "display_order": msg.ChatMessage.id * 10,
+            "avatar": "" if is_ai else (msg.avatar or ""),
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+            "display_order": m.id * 10,
         })
 
     messages.sort(key=lambda item: item["display_order"])
@@ -300,3 +334,47 @@ async def get_room_messages(
             "page_size": page_size,
         },
     }
+
+
+@router.post("/rooms/{room_id}/upload", response_model=ApiResponse)
+async def upload_chat_image(
+    room_id: int,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """上传聊天图片，返回可用于发送消息的图片 URL（需先是房间成员）。"""
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    await _ensure_room_member_or_admin(db, room_id, current_user)
+
+    try:
+        url = await save_image(file, "chat_uploads", prefix=f"r{room_id}_")
+    except UploadError as exc:
+        return ApiResponse(code=400, message=str(exc))
+
+    return ApiResponse(data={"url": url})
+
+
+@router.post("/rooms/{room_id}/upload-file", response_model=ApiResponse)
+async def upload_chat_file(
+    room_id: int,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """上传聊天文件（任意受支持类型，按内容哈希去重）。返回 {url, name, size}。"""
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    await _ensure_room_member_or_admin(db, room_id, current_user)
+
+    try:
+        info = await save_upload_dedup(
+            db, file, subdir="chat_files", uploader_id=int(current_user["sub"])
+        )
+    except UploadError as exc:
+        return ApiResponse(code=400, message=str(exc))
+
+    return ApiResponse(data=info)

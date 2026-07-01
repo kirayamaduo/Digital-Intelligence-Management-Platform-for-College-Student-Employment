@@ -809,6 +809,11 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
     url = (source.url or "").lower()
 
     if source.scraper_type == "mock_job":
+        if not settings.ALLOW_MOCK_SOURCES:
+            return {
+                "found": 0, "inserted": 0, "skipped": True, "mock": True,
+                "reason": "mock 演示数据源已禁用（默认）。如需演示清洗管道，请在 .env 设置 ALLOW_MOCK_SOURCES=true",
+            }
         return await _mock_job_scrape(source, db)
     if "remoteok.com" in url:
         return await _scrape_remoteok(source, db)

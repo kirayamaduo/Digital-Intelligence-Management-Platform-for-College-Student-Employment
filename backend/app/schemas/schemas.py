@@ -23,6 +23,12 @@ class SendEmailCodeRequest(BaseModel):
     email: EmailStr
 
 
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr = Field(..., max_length=100)
+    code: str = Field(..., min_length=4, max_length=8, description="邮箱验证码")
+    new_password: str = Field(..., min_length=6)
+
+
 class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str
@@ -55,6 +61,7 @@ class UserOut(BaseModel):
     username: str
     email: str
     nickname: Optional[str] = None
+    avatar: Optional[str] = None
     role: str
     status: str
     is_verified: bool

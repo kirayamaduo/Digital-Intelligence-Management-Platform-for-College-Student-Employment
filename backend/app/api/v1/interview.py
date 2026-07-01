@@ -400,6 +400,26 @@ async def start_interview(
             position = job.title
     if profile_ctx:
         job_ctx = f"{profile_ctx}\n{job_ctx}".strip()
+
+    # 注入「岗位要求技能 vs 候选人技能缺口」，让面试官定向考察缺口能力
+    if body.job_id:
+        from ...models.models import User as _User
+        from ...services.job_match_service import extract_job_skills, normalize_user_skills
+        job = await db.get(DwdJobPost, body.job_id)
+        me = await db.get(_User, uid)
+        if job and me:
+            job_skills = extract_job_skills(job)
+            if job_skills:
+                have = {s.lower() for s in normalize_user_skills(me.skills if isinstance(me.skills, list) else [])}
+                gap = [s for s in job_skills if s.lower() not in have]
+                skill_line = f"\n【该岗位要求技能】{'、'.join(job_skills[:10])}"
+                if gap:
+                    skill_line += (
+                        f"\n【候选人可能欠缺】{'、'.join(gap[:8])}"
+                        "（请在合适轮次自然地考察这些技能的真实掌握程度，不要机械罗列）"
+                    )
+                job_ctx = f"{job_ctx}{skill_line}".strip()
+
     rag_hits = await search_knowledge(
         db,
         " ".join([position or "", profile_ctx or "", job_ctx or "", "面试 常见问题 岗位要求"]).strip(),

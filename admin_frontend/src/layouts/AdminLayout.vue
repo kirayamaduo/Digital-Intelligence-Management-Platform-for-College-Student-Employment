@@ -1,32 +1,39 @@
 <template>
-  <div class="admin-layout">
+  <div class="admin-layout" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <!-- 移动端遮罩 -->
     <div v-if="sidebarOpen" class="sidebar-overlay" @click="sidebarOpen = false"></div>
     <!-- 侧边栏 -->
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed, open: sidebarOpen }">
       <div class="sidebar-brand">
-        <h2 class="brand-title">数智职导</h2>
-        <p class="brand-subtitle">数据 · AI 中台</p>
+        <div class="brand-text">
+          <h2 class="brand-title">数智职导</h2>
+          <p class="brand-subtitle">数据 · AI 中台</p>
+        </div>
+        <button
+          class="collapse-btn"
+          :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          @click="toggleCollapse"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path :d="sidebarCollapsed ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'"/>
+          </svg>
+        </button>
       </div>
       <nav class="sidebar-nav">
         <div v-for="group in menuGroups" :key="group.title" class="nav-group">
           <div class="nav-group-title">{{ group.title }}</div>
-          <template v-for="item in group.items" :key="item.path || item.label">
-            <router-link
-              v-if="!item.disabled"
-              :to="item.path"
-              class="nav-item"
-              :class="{ active: currentPath === item.path }"
-            >
-              <span class="nav-icon" v-html="item.icon"></span>
-              <span class="nav-label">{{ item.label }}</span>
-            </router-link>
-            <span v-else class="nav-item nav-item-disabled">
-              <span class="nav-icon" v-html="item.icon"></span>
-              <span class="nav-label">{{ item.label }}</span>
-              <span class="nav-badge">规划中</span>
-            </span>
-          </template>
+          <router-link
+            v-for="item in group.items"
+            :key="item.path"
+            :to="item.path"
+            class="nav-item"
+            :class="{ active: currentPath === item.path }"
+            :title="sidebarCollapsed ? item.label : undefined"
+          >
+            <span class="nav-icon" v-html="item.icon"></span>
+            <span class="nav-label">{{ item.label }}</span>
+          </router-link>
         </div>
       </nav>
       <div class="sidebar-footer">
@@ -69,14 +76,19 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
-const sidebarCollapsed = ref(false)
+const sidebarCollapsed = ref(localStorage.getItem('admin_sidebar_collapsed') === '1')
 const sidebarOpen = ref(false)
 const currentDate = ref('')
 
 // 移动端：切换路由后自动收起抽屉
 watch(() => route.path, () => { sidebarOpen.value = false })
 
-type NavItem = { path: string; label: string; icon: string; disabled?: boolean }
+function toggleCollapse() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  localStorage.setItem('admin_sidebar_collapsed', sidebarCollapsed.value ? '1' : '0')
+}
+
+type NavItem = { path: string; label: string; icon: string }
 
 const ic = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
@@ -97,6 +109,8 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
       // 数据仓库：堆叠
       { path: '/warehouse', label: '数据仓库', icon: ic('<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/>') },
       { path: '/query-logs', label: '问数日志', icon: ic('<path d="M4 6h16v12H4z"/><path d="M8 10h8M8 14h5"/>') },
+      // 数智大屏：全屏可视化
+      { path: '/bigscreen', label: '数智大屏', icon: ic('<rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/><path d="M7 12l3-3 2 2 4-4"/>') },
     ],
   },
   {
@@ -118,8 +132,14 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
     items: [
       // 内容审核：盾牌对勾
       { path: '/review', label: '内容审核', icon: ic('<path d="M12 3.2l7 2.8v5c0 4.4-3 7.4-7 8.8-4-1.4-7-4.4-7-8.8V6z"/><path d="M9 11.8l2 2 4-4"/>') },
+      // 舆情分析：波形+放大镜
+      { path: '/opinion', label: '舆情分析', icon: ic('<path d="M3 12h3l2-5 3 10 2-7 2 4h4"/><circle cx="19" cy="17" r="2.4"/><path d="M20.8 18.8L23 21"/>') },
       // 讨论群组：双气泡
       { path: '/chat', label: '讨论群组', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
+      // 群组管理：盾牌+人
+      { path: '/groups', label: '群组管理', icon: ic('<path d="M12 3l7 2.5v5c0 4-3 6.8-7 8-4-1.2-7-4-7-8v-5z"/><circle cx="12" cy="10" r="1.8"/><path d="M9 15c0-1.6 1.3-2.6 3-2.6s3 1 3 2.6"/>') },
+      // 文件管理：文档
+      { path: '/files', label: '文件管理', icon: ic('<path d="M14 3v5h5"/><path d="M7 3h7l5 5v11a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>') },
     ],
   },
 ]
@@ -135,7 +155,11 @@ const pageTitle = computed(() => {
     '/agents': '数字员工管理',
     '/workflows': '工作流管理',
     '/review': '内容审核',
+    '/review': '内容审核',
+    '/opinion': '智能舆情分析',
     '/chat': '就业讨论群',
+    '/groups': '群组管理',
+    '/files': '文件管理',
     '/settings': '模型与设置',
     '/cleaning': '数据清洗',
     '/warehouse': '数据仓库',
@@ -191,7 +215,27 @@ onMounted(() => {
 .sidebar-brand {
   padding: 32px 24px 24px;
   border-bottom: 1px solid var(--border-light);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }
+
+.collapse-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.collapse-btn:hover { color: var(--text-primary); background: var(--bg-secondary); }
 
 .brand-title {
   font-size: 20px;
@@ -245,18 +289,6 @@ onMounted(() => {
 .nav-item.active {
   color: var(--accent-indigo);
   border-bottom-color: var(--accent-indigo);
-}
-
-.nav-item-disabled { color: var(--text-tertiary); cursor: default; opacity: 0.6; }
-.nav-item-disabled:hover { background: transparent; color: var(--text-tertiary); }
-.nav-badge {
-  margin-left: auto;
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  color: var(--text-tertiary);
-  border: 1px solid var(--border-light);
-  border-radius: 2px;
-  padding: 1px 5px;
 }
 
 .nav-icon {
@@ -319,6 +351,19 @@ onMounted(() => {
   padding: 32px 48px 48px;
 }
 
+/* 桌面折叠态：仅留图标，主内容区自适应 */
+.admin-layout.sidebar-collapsed .sidebar { width: 68px; }
+.admin-layout.sidebar-collapsed .main-content { margin-left: 68px; }
+.sidebar.collapsed .brand-text,
+.sidebar.collapsed .nav-label,
+.sidebar.collapsed .nav-group-title,
+.sidebar.collapsed .user-info,
+.sidebar.collapsed .sidebar-footer .btn-text { display: none; }
+.sidebar.collapsed .sidebar-brand { padding: 24px 0; justify-content: center; }
+.sidebar.collapsed .nav-item { justify-content: center; padding: 10px 0; gap: 0; }
+.sidebar.collapsed .sidebar-nav { padding: 12px 8px; }
+.sidebar.collapsed .sidebar-footer { padding: 16px 0; text-align: center; }
+
 /* 移动端顶栏 / 抽屉（桌面默认隐藏） */
 .mobile-topbar { display: none; }
 .sidebar-overlay { display: none; }
@@ -336,6 +381,15 @@ onMounted(() => {
     background: rgba(0, 0, 0, 0.35); z-index: 105;
   }
   .main-content { margin-left: 0; }
+  .collapse-btn { display: none; }
+  .admin-layout.sidebar-collapsed .sidebar { width: 240px; }
+  .admin-layout.sidebar-collapsed .main-content { margin-left: 0; }
+  .sidebar.collapsed .brand-text,
+  .sidebar.collapsed .nav-label,
+  .sidebar.collapsed .nav-group-title,
+  .sidebar.collapsed .user-info,
+  .sidebar.collapsed .sidebar-footer .btn-text { display: revert; }
+  .sidebar.collapsed .nav-item { justify-content: flex-start; padding: 10px 16px; gap: 12px; }
   .mobile-topbar {
     display: flex; align-items: center; gap: 12px;
     padding: 10px 16px; border-bottom: 1px solid var(--border-light);

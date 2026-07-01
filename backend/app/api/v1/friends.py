@@ -1,12 +1,12 @@
 """好友体系路由 — /api/v1/friends
 
-搜索用户、发起/处理好友申请、好友列表。
+搜索用户、发起/处理/撤回好友申请、好友列表、备注名。
 """
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select, or_, and_
+from sqlalchemy import select, or_, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import get_current_user
@@ -22,15 +22,35 @@ class FriendRequestBody(BaseModel):
     user_id: int = Field(..., ge=1)
 
 
+class RemarkBody(BaseModel):
+    remark: str = Field(default="", max_length=50)
+
+
 def _user_brief(u: User) -> dict:
     return {
         "id": u.id,
         "username": u.username,
         "nickname": u.nickname or u.username,
+        "avatar": u.avatar or "",
         "major": u.major,
         "target_city": u.target_city,
         "target_position": u.target_position,
     }
+
+
+def _remark_for(fr: Friendship, me: int) -> str:
+    """从 me 的视角取对该好友的备注名。"""
+    if fr.from_user_id == me:
+        return fr.from_remark or ""
+    return fr.to_remark or ""
+
+
+async def _load_users(db: AsyncSession, ids: list[int]) -> dict[int, User]:
+    """批量加载用户，避免 N+1 查询。"""
+    if not ids:
+        return {}
+    rows = (await db.execute(select(User).where(User.id.in_(set(ids))))).scalars().all()
+    return {u.id: u for u in rows}
 
 
 async def _relation(db: AsyncSession, me: int, other: int) -> str:
@@ -56,6 +76,35 @@ async def _relation(db: AsyncSession, me: int, other: int) -> str:
     return "pending_received"
 
 
+async def _relations_bulk(db: AsyncSession, me: int, others: list[int]) -> dict[int, str]:
+    """批量计算 me 与多位用户的关系态，避免逐个查询。"""
+    if not others:
+        return {}
+    ids = set(others)
+    rows = (await db.execute(
+        select(Friendship).where(
+            or_(
+                and_(Friendship.from_user_id == me, Friendship.to_user_id.in_(ids)),
+                and_(Friendship.to_user_id == me, Friendship.from_user_id.in_(ids)),
+            )
+        )
+    )).scalars().all()
+    out: dict[int, str] = {oid: "none" for oid in ids}
+    for row in rows:
+        other = row.to_user_id if row.from_user_id == me else row.from_user_id
+        if row.status == "accepted":
+            out[other] = "friend"
+        elif row.status == "rejected":
+            # 保留 none 语义之外的拒绝态仅在没有更强关系时生效
+            if out.get(other) == "none":
+                out[other] = "rejected"
+        elif row.from_user_id == me:
+            out[other] = "pending_sent"
+        else:
+            out[other] = "pending_received"
+    return out
+
+
 async def are_friends(db: AsyncSession, user_a: int, user_b: int) -> bool:
     """双方是否为已接受的好友关系。"""
     if user_a == user_b:
@@ -74,26 +123,35 @@ async def are_friends(db: AsyncSession, user_a: int, user_b: int) -> bool:
 
 @router.get("/search", response_model=ApiResponse)
 async def search_users(
-    q: str = Query(..., min_length=1, max_length=50),
+    q: str | None = Query(None, max_length=50),
+    major: str | None = Query(None, max_length=50),
+    city: str | None = Query(None, max_length=50),
+    position: str | None = Query(None, max_length=50),
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """按用户名/昵称搜索用户（排除自己）。"""
+    """按用户名/昵称关键词或画像维度（专业/意向城市/目标岗位）搜索用户（排除自己）。"""
     me = int(current_user["sub"])
-    kw = f"%{q.strip()}%"
-    rows = (await db.execute(
-        select(User)
-        .where(
-            User.status == UserStatus.ACTIVE,
-            User.id != me,
-            or_(User.username.like(kw), User.nickname.like(kw)),
-        )
-        .limit(20)
-    )).scalars().all()
-    out = []
-    for u in rows:
-        rel = await _relation(db, me, u.id)
-        out.append({**_user_brief(u), "relation": rel})
+    conds = [User.status == UserStatus.ACTIVE, User.id != me, User.username != "__ai__"]
+
+    q = (q or "").strip()
+    if q:
+        kw = f"%{q}%"
+        conds.append(or_(User.username.like(kw), User.nickname.like(kw)))
+    if major and major.strip():
+        conds.append(User.major.like(f"%{major.strip()}%"))
+    if city and city.strip():
+        conds.append(User.target_city.like(f"%{city.strip()}%"))
+    if position and position.strip():
+        conds.append(User.target_position.like(f"%{position.strip()}%"))
+
+    # 至少要有一个筛选条件，避免返回全表
+    if not (q or (major and major.strip()) or (city and city.strip()) or (position and position.strip())):
+        return ApiResponse(code=400, message="请输入关键词或选择筛选条件")
+
+    rows = (await db.execute(select(User).where(*conds).limit(30))).scalars().all()
+    rel_map = await _relations_bulk(db, me, [u.id for u in rows])
+    out = [{**_user_brief(u), "relation": rel_map.get(u.id, "none")} for u in rows]
     return ApiResponse(data=out)
 
 
@@ -166,12 +224,50 @@ async def incoming_requests(
     ])
 
 
+@router.get("/outgoing", response_model=ApiResponse)
+async def outgoing_requests(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """我发出的、尚待对方处理的好友申请。"""
+    me = int(current_user["sub"])
+    rows = (await db.execute(
+        select(Friendship, User)
+        .join(User, User.id == Friendship.to_user_id)
+        .where(Friendship.from_user_id == me, Friendship.status == "pending")
+        .order_by(Friendship.created_at.desc())
+    )).all()
+    return ApiResponse(data=[
+        {
+            "request_id": fr.id,
+            "created_at": fr.created_at.isoformat() if fr.created_at else None,
+            "user": _user_brief(u),
+        }
+        for fr, u in rows
+    ])
+
+
+@router.get("/pending-count", response_model=ApiResponse)
+async def pending_count(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """待我处理的好友申请数量（用于导航红点）。"""
+    me = int(current_user["sub"])
+    n = (await db.execute(
+        select(func.count(Friendship.id)).where(
+            Friendship.to_user_id == me, Friendship.status == "pending"
+        )
+    )).scalar_one()
+    return ApiResponse(data={"count": int(n or 0)})
+
+
 @router.get("", response_model=ApiResponse)
 async def list_friends(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """我的好友列表。"""
+    """我的好友列表（含备注名）。"""
     me = int(current_user["sub"])
     rows = (await db.execute(
         select(Friendship).where(
@@ -179,12 +275,14 @@ async def list_friends(
             or_(Friendship.from_user_id == me, Friendship.to_user_id == me),
         ).order_by(Friendship.updated_at.desc())
     )).scalars().all()
+
+    pairs = [(fr, fr.to_user_id if fr.from_user_id == me else fr.from_user_id) for fr in rows]
+    users = await _load_users(db, [fid for _, fid in pairs])
     friends = []
-    for fr in rows:
-        fid = fr.to_user_id if fr.from_user_id == me else fr.from_user_id
-        u = await db.get(User, fid)
+    for fr, fid in pairs:
+        u = users.get(fid)
         if u:
-            friends.append(_user_brief(u))
+            friends.append({**_user_brief(u), "remark": _remark_for(fr, me)})
     return ApiResponse(data=friends)
 
 
@@ -226,6 +324,52 @@ async def reject_request(
     fr.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return ApiResponse(message="已拒绝")
+
+
+@router.delete("/request/{request_id}", response_model=ApiResponse)
+async def cancel_request(
+    request_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """撤回我发出的、尚待处理的好友申请。"""
+    me = int(current_user["sub"])
+    fr = await db.get(Friendship, request_id)
+    if not fr or fr.from_user_id != me or fr.status != "pending":
+        return ApiResponse(code=404, message="申请不存在或已被处理")
+    await db.delete(fr)
+    await db.commit()
+    return ApiResponse(message="已撤回申请")
+
+
+@router.patch("/{user_id}/remark", response_model=ApiResponse)
+async def set_remark(
+    user_id: int,
+    body: RemarkBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """给某位好友设置/清除备注名（仅我可见）。"""
+    me = int(current_user["sub"])
+    fr = (await db.execute(
+        select(Friendship).where(
+            Friendship.status == "accepted",
+            or_(
+                and_(Friendship.from_user_id == me, Friendship.to_user_id == user_id),
+                and_(Friendship.from_user_id == user_id, Friendship.to_user_id == me),
+            ),
+        )
+    )).scalar_one_or_none()
+    if not fr:
+        return ApiResponse(code=404, message="好友关系不存在")
+    remark = (body.remark or "").strip()
+    if fr.from_user_id == me:
+        fr.from_remark = remark
+    else:
+        fr.to_remark = remark
+    fr.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return ApiResponse(message="备注已更新", data={"remark": remark})
 
 
 @router.delete("/{user_id}", response_model=ApiResponse)

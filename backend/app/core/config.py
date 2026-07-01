@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     # Scraper
     DEFAULT_USER_AGENT: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     SCRAPER_TIMEOUT: int = 30
+    # 演示用 mock 岗位数据源：默认关闭，避免假数据混入真实库；仅本地演示清洗管道时置 true
+    ALLOW_MOCK_SOURCES: bool = False
 
     # WebSocket
     WS_HEARTBEAT_INTERVAL: int = 30

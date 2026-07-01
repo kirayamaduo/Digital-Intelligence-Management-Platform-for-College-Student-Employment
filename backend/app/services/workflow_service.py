@@ -979,6 +979,9 @@ async def run_configured_workflow(
                     if not target_position and isinstance(resume, Resume):
                         target_position = resume.intended_position or ""
                     target_label, target_context = _target_job_context(job, target_position)
+                    target_context_hint = str((input_payload or {}).get("target_context_hint") or "").strip()
+                    if target_context_hint:
+                        target_context = f"{target_context}\n{target_context_hint}".strip()
                     context["target_job"] = job
                     context["target_label"] = target_label
                     context["target_context"] = target_context

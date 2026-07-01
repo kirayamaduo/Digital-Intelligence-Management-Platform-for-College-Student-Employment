@@ -81,6 +81,76 @@ QUESTIONS = [
             {"id": "d", "label": "作品集 / 个人品牌", "scores": {"creative": 2, "growth": 2}},
         ],
     },
+    {
+        "id": "q9",
+        "text": "课程作业或项目里，你最投入的环节是？",
+        "options": [
+            {"id": "a", "label": "把核心功能 / 算法真正跑起来", "scores": {"tech": 3, "growth": 1}},
+            {"id": "b", "label": "调研需求、梳理逻辑、写清楚文档", "scores": {"analytic": 2, "stable": 1}},
+            {"id": "c", "label": "分工协调、对接老师与同学", "scores": {"social": 2, "lead": 2}},
+            {"id": "d", "label": "界面、海报、汇报呈现等表达环节", "scores": {"creative": 3}},
+        ],
+    },
+    {
+        "id": "q10",
+        "text": "你更看重一份工作的哪一点？",
+        "options": [
+            {"id": "a", "label": "能持续学到硬技能、有成长空间", "scores": {"growth": 2, "tech": 1}},
+            {"id": "b", "label": "收入稳定、保障好、可长期", "scores": {"stable": 3}},
+            {"id": "c", "label": "能影响他人、带团队拿结果", "scores": {"lead": 2, "social": 1}},
+            {"id": "d", "label": "有自由发挥和创造空间", "scores": {"creative": 2, "growth": 1}},
+        ],
+    },
+    {
+        "id": "q11",
+        "text": "遇到一份枯燥但重要的任务，你会？",
+        "options": [
+            {"id": "a", "label": "拆成步骤，按部就班稳稳做完", "scores": {"stable": 3}},
+            {"id": "b", "label": "想办法用工具 / 脚本提效", "scores": {"tech": 2, "analytic": 1}},
+            {"id": "c", "label": "拉上同伴一起，边做边交流", "scores": {"social": 2}},
+            {"id": "d", "label": "先做完关键部分，剩下灵活处理", "scores": {"growth": 1, "lead": 1}},
+        ],
+    },
+    {
+        "id": "q12",
+        "text": "你阅读或关注的内容更偏向？",
+        "options": [
+            {"id": "a", "label": "技术文档、开源项目、工程实践", "scores": {"tech": 3}},
+            {"id": "b", "label": "行业报告、数据分析、商业案例", "scores": {"analytic": 3}},
+            {"id": "c", "label": "人物故事、沟通管理、社会话题", "scores": {"social": 2, "lead": 1}},
+            {"id": "d", "label": "设计、文创、内容创作类", "scores": {"creative": 3}},
+        ],
+    },
+    {
+        "id": "q13",
+        "text": "做选择时，你更依赖？",
+        "options": [
+            {"id": "a", "label": "数据和事实，量化对比", "scores": {"analytic": 3}},
+            {"id": "b", "label": "经验直觉与对人的判断", "scores": {"social": 2, "lead": 1}},
+            {"id": "c", "label": "可行性与风险，求稳妥", "scores": {"stable": 2, "analytic": 1}},
+            {"id": "d", "label": "兴趣和新鲜感，敢于试错", "scores": {"growth": 2, "creative": 1}},
+        ],
+    },
+    {
+        "id": "q14",
+        "text": "理想中毕业 1-2 年后的你，更可能是？",
+        "options": [
+            {"id": "a", "label": "在团队里能独立啃下技术任务的人", "scores": {"tech": 2, "growth": 1}},
+            {"id": "b", "label": "能用数据和分析支撑决策的人", "scores": {"analytic": 2, "lead": 1}},
+            {"id": "c", "label": "能推动项目、协调多方的人", "scores": {"lead": 2, "social": 1}},
+            {"id": "d", "label": "有稳定岗位、生活有节奏的人", "scores": {"stable": 3}},
+        ],
+    },
+    {
+        "id": "q15",
+        "text": "如果要在简历上突出一个标签，你希望是？",
+        "options": [
+            {"id": "a", "label": "技术扎实 / 工程能力强", "scores": {"tech": 3}},
+            {"id": "b", "label": "逻辑清晰 / 数据驱动", "scores": {"analytic": 3}},
+            {"id": "c", "label": "沟通到位 / 组织协调", "scores": {"social": 2, "lead": 1}},
+            {"id": "d", "label": "有创意 / 作品能打", "scores": {"creative": 3}},
+        ],
+    },
 ]
 
 DIMENSION_LABELS = {

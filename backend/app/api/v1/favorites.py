@@ -53,27 +53,6 @@ def _article_dict(art: DwdCareerArticles) -> dict:
     }
 
 
-async def _enrich(db: AsyncSession, fav: Favorite) -> dict | None:
-    item: dict | None = None
-    if fav.target_type == "job":
-        job = await db.get(DwdJobPost, fav.target_id)
-        if job:
-            item = _job_dict(job)
-    elif fav.target_type == "article":
-        art = await db.get(DwdCareerArticles, fav.target_id)
-        if art:
-            item = _article_dict(art)
-    if not item:
-        return None
-    return {
-        "id": fav.id,
-        "target_type": fav.target_type,
-        "target_id": fav.target_id,
-        "created_at": fav.created_at.isoformat() if fav.created_at else None,
-        "item": item,
-    }
-
-
 @router.get("", response_model=ApiResponse)
 async def list_favorites(
     target_type: str | None = Query(None, description="job / article，不传则全部"),
@@ -87,11 +66,36 @@ async def list_favorites(
             return ApiResponse(code=400, message="target_type 须为 job 或 article")
         q = q.where(Favorite.target_type == target_type)
     rows = (await db.execute(q)).scalars().all()
+
+    # 批量取回被收藏的岗位/资讯，避免逐条 db.get 的 N+1
+    job_ids = [f.target_id for f in rows if f.target_type == "job"]
+    article_ids = [f.target_id for f in rows if f.target_type == "article"]
+    job_map: dict[int, DwdJobPost] = {}
+    article_map: dict[int, DwdCareerArticles] = {}
+    if job_ids:
+        job_rows = (await db.execute(select(DwdJobPost).where(DwdJobPost.id.in_(job_ids)))).scalars().all()
+        job_map = {j.id: j for j in job_rows}
+    if article_ids:
+        art_rows = (await db.execute(select(DwdCareerArticles).where(DwdCareerArticles.id.in_(article_ids)))).scalars().all()
+        article_map = {a.id: a for a in art_rows}
+
     data = []
     for fav in rows:
-        row = await _enrich(db, fav)
-        if row:
-            data.append(row)
+        if fav.target_type == "job":
+            obj = job_map.get(fav.target_id)
+            item = _job_dict(obj) if obj else None
+        else:
+            obj = article_map.get(fav.target_id)
+            item = _article_dict(obj) if obj else None
+        # 目标已下架/删除时不再静默丢弃，而是返回占位，让用户能看到并自行移除
+        data.append({
+            "id": fav.id,
+            "target_type": fav.target_type,
+            "target_id": fav.target_id,
+            "created_at": fav.created_at.isoformat() if fav.created_at else None,
+            "available": item is not None,
+            "item": item,
+        })
     return ApiResponse(data=data)
 
 

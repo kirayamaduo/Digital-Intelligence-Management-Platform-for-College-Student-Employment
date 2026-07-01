@@ -28,6 +28,7 @@ class User(Base):
     email = Column(String(100), unique=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
     nickname = Column(String(50), default="")
+    avatar = Column(String(500), default="")
     role = Column(Enum(UserRole), default=UserRole.USER, nullable=False)
     status = Column(Enum(UserStatus), default=UserStatus.ACTIVE, nullable=False)
     is_verified = Column(Boolean, default=False)
@@ -220,6 +221,37 @@ class Agent(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
+class AgentConversation(Base):
+    """数字员工会话（一个用户与一个数字员工的一段持久化对话）。"""
+    __tablename__ = "agent_conversations"
+    __table_args__ = (
+        Index("idx_agent_conv_user_agent", "user_id", "agent_id", "last_message_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    agent_id = Column(Integer, ForeignKey("agents.id"), nullable=False)
+    title = Column(String(200), default="新会话")
+    last_message_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class AgentMessage(Base):
+    """数字员工会话内的一条消息（用户或数字员工），持久化后重启不丢、可回看。"""
+    __tablename__ = "agent_messages"
+    __table_args__ = (
+        Index("idx_agent_msg_conv", "conversation_id", "id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    conversation_id = Column(Integer, ForeignKey("agent_conversations.id"), nullable=False)
+    role = Column(String(20), default="user")   # user / assistant
+    content = Column(Text, default="")
+    tools = Column(JSON, default=list)          # assistant 消息的技能调用痕迹
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 # ---------- 工作流 ----------
 
 class WorkflowDefinition(Base):
@@ -299,7 +331,8 @@ class ChatRoom(Base):
     description = Column(String(500), default="")
     room_type = Column(String(20), default="group")  # group / match_group
     tags = Column(JSON, default=list)
-    is_active = Column(Boolean, default=True)
+    announcement = Column(String(1000), default="")  # 系统/管理员群公告
+    is_active = Column(Boolean, default=True)         # False = 已封禁/已解散
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -328,7 +361,38 @@ class ChatMessage(Base):
     room_id = Column(Integer, ForeignKey("chat_rooms.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(Text, nullable=False)
+    message_type = Column(String(20), default="text")  # text / image / file
+    attachment_url = Column(String(500), default="")
+    attachment_name = Column(String(255), default="")   # 原始文件名（file 类型用）
+    attachment_size = Column(Integer, default=0)         # 文件字节数（file 类型用）
+    reply_to_id = Column(Integer, ForeignKey("chat_messages.id"), nullable=True)
+    is_recalled = Column(Boolean, default=False)
+    recalled_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class UploadedFile(Base):
+    """上传文件登记表（按内容哈希去重存储 + 后台集中管理）。
+
+    同一份内容（sha256 相同）只在磁盘保留一份，重复上传只累加引用计数，
+    既满足"文件收发"，又满足后台"优化存储逻辑、避免重复存储"的要求。
+    """
+    __tablename__ = "uploaded_files"
+    __table_args__ = (
+        Index("idx_uploaded_sha", "sha256"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    sha256 = Column(String(64), unique=True, nullable=False)
+    url = Column(String(500), nullable=False)
+    original_name = Column(String(255), default="")
+    content_type = Column(String(120), default="")
+    size = Column(Integer, default=0)
+    category = Column(String(20), default="file")   # file / image
+    ref_count = Column(Integer, default=1)           # 被引用次数（重复上传 +1）
+    uploader_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    last_used_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 # ---------- 内容审核 ----------
@@ -366,11 +430,13 @@ class VectorRecord(Base):
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    ref_type = Column(String(30), nullable=False)   # user / job / article
+    ref_type = Column(String(30), nullable=False)   # user / job / article / room
     ref_id = Column(Integer, nullable=False)
     text = Column(Text, default="")                  # 原始文本（便于回溯/重建）
     vector = Column(JSON, default=list)              # 归一化后的浮点向量
     dim = Column(Integer, default=0)
+    # 向量来源：hash(内置哈希词袋，零配置) / ollama:<model>(如 ollama:bge-m3，真实语义向量)
+    backend = Column(String(50), default="hash")
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
@@ -443,6 +509,9 @@ class Friendship(Base):
     from_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     to_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     status = Column(String(20), default="pending")   # pending / accepted / rejected
+    # 好友备注名：各自视角独立。from_remark 为发起方给对方起的备注，to_remark 为接收方给对方起的备注。
+    from_remark = Column(String(50), default="")
+    to_remark = Column(String(50), default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 

@@ -4,11 +4,16 @@
     <div v-if="step === 'quiz'" class="card">
       <div class="card-header">
         <span class="card-title">职业定位测评</span>
-        <span class="tag tag-info">8 题 · 约 3 分钟</span>
+        <span class="tag tag-info">{{ questions.length || 15 }} 题 · 约 {{ estMinutes }} 分钟</span>
       </div>
       <p class="muted" style="margin-bottom:16px;font-size:13px;">
         基于兴趣与价值观的轻量测评，完成后由「职业规划师」结合你的画像与平台岗位数据生成解读报告。
       </p>
+
+      <div v-if="history.length" class="last-report-bar">
+        <span>你已有 {{ history.length }} 次测评记录</span>
+        <button class="btn btn-sm" @click="viewLast">查看上次报告</button>
+      </div>
 
       <div v-if="loadingQ" class="empty-state">加载题目…</div>
       <template v-else>
@@ -45,9 +50,10 @@
       <div class="card">
         <div class="card-header">
           <span class="card-title">测评报告</span>
-          <span class="tag tag-success">职业规划师解读</span>
+          <span class="tag" :class="aiLoading ? 'tag-info' : 'tag-success'">{{ aiLoading ? '职业规划师解读中…' : '职业规划师解读' }}</span>
         </div>
-        <p class="report-summary">{{ reportParsed.summary }}</p>
+        <p v-if="aiLoading && !reportParsed.summary" class="skeleton-line"></p>
+        <p v-else class="report-summary">{{ reportParsed.summary }}</p>
       </div>
 
       <div class="grid-2" style="margin-top:20px;">
@@ -60,13 +66,22 @@
         </div>
         <div class="card">
           <div class="card-header"><span class="card-title">系统推荐方向</span></div>
-          <div v-for="(d, i) in result?.directions || []" :key="d.key" class="dir-item">
+          <button v-for="(d, i) in result?.directions || []" :key="d.key" class="dir-item" @click="goJobs(d)">
             <span class="dir-rank">{{ i + 1 }}</span>
             <span>{{ d.name }}</span>
-            <span class="muted" style="margin-left:auto;font-size:12px;">匹配 {{ d.score }}</span>
-          </div>
+            <span class="muted" style="margin-left:auto;font-size:12px;">匹配 {{ d.score }} ›</span>
+          </button>
         </div>
       </div>
+
+      <template v-if="aiLoading && !reportParsed.strengths?.length">
+        <div class="card" style="margin-top:20px;">
+          <div class="card-header"><span class="card-title">AI 解读生成中</span></div>
+          <p class="skeleton-line"></p>
+          <p class="skeleton-line" style="width:80%;"></p>
+          <p class="skeleton-line" style="width:60%;"></p>
+        </div>
+      </template>
 
       <div class="card" style="margin-top:20px;" v-if="reportParsed.strengths?.length">
         <div class="card-header"><span class="card-title">核心优势</span></div>
@@ -91,9 +106,16 @@
         </ol>
       </div>
 
+      <div class="card" style="margin-top:16px;" v-if="reportParsed.risks?.length">
+        <div class="card-header"><span class="card-title">需要注意</span></div>
+        <ul class="action-list">
+          <li v-for="(r, i) in reportParsed.risks" :key="i">{{ r }}</li>
+        </ul>
+      </div>
+
       <div class="row" style="margin-top:20px;gap:12px;flex-wrap:wrap;">
-        <button class="btn btn-primary" @click="goAgents">与职业规划师深入交流</button>
-        <router-link to="/home" class="btn btn-sm">浏览匹配岗位</router-link>
+        <button class="btn btn-primary" @click="goAgents" :disabled="aiLoading">与职业规划师深入交流</button>
+        <button class="btn btn-sm" @click="goJobs(result?.directions?.[0])" :disabled="!result?.directions?.length">浏览匹配岗位</button>
         <button class="btn btn-sm" @click="retake">重新测评</button>
       </div>
     </div>
@@ -116,12 +138,14 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../../api'
+import { streamSse } from '../../utils/stream'
 
 const router = useRouter()
 const step = ref<'quiz' | 'report'>('quiz')
 const questions = ref<any[]>([])
 const loadingQ = ref(false)
 const submitting = ref(false)
+const aiLoading = ref(false)
 const answers = reactive<Record<string, string>>({})
 const currentIdx = ref(0)
 const result = ref<any>(null)
@@ -131,6 +155,7 @@ const err = ref('')
 const currentQ = computed(() => questions.value[currentIdx.value])
 const progressPct = computed(() => questions.value.length ? ((currentIdx.value + 1) / questions.value.length) * 100 : 0)
 const allAnswered = computed(() => questions.value.every(q => answers[q.id]))
+const estMinutes = computed(() => Math.max(3, Math.ceil((questions.value.length || 15) * 0.4)))
 
 const reportParsed = computed(() => {
   const raw = result.value?.ai_report
@@ -170,10 +195,6 @@ async function fetchHistory() {
   try {
     const res: any = await api.get('/api/v1/assessment/history')
     history.value = res.data || []
-    if (history.value.length && step.value === 'quiz') {
-      // 有历史则默认展示最近一次报告
-      loadHistory(history.value[0])
-    }
   } catch { history.value = [] }
 }
 
@@ -181,22 +202,46 @@ async function submit() {
   if (!allAnswered.value || submitting.value) return
   err.value = ''
   submitting.value = true
+  aiLoading.value = true
+  // 维度/方向本地秒出，AI 解读流式补全
+  result.value = { dimensions: [], directions: [], ai_report: '' }
+  let buffer = ''
   try {
-    const res: any = await api.post('/api/v1/assessment/submit', { answers: { ...answers } })
-    if (res.code !== 200) throw new Error(res.message)
-    result.value = res.data
-    step.value = 'report'
-    fetchHistory()
+    await streamSse('/api/v1/assessment/submit/stream', { answers: { ...answers } }, {
+      onEvent: (event, data) => {
+        if (event === 'scores') {
+          result.value = { ...result.value, dimensions: data.dimensions || [], directions: data.directions || [] }
+          step.value = 'report'
+        } else if (event === 'delta') {
+          buffer += data?.text || ''
+        } else if (event === 'done') {
+          result.value = data
+          aiLoading.value = false
+          fetchHistory()
+        }
+      },
+      onError: (message) => { err.value = message || '生成失败' },
+    })
+    // 兜底：若没有收到 done 但有缓冲文本
+    if (aiLoading.value && buffer) {
+      try { result.value = { ...result.value, ai_report: buffer } } catch { /* ignore */ }
+    }
   } catch (e: any) {
     err.value = e?.message || '提交失败'
   } finally {
     submitting.value = false
+    aiLoading.value = false
   }
 }
 
 function loadHistory(h: any) {
   result.value = h
+  aiLoading.value = false
   step.value = 'report'
+}
+
+function viewLast() {
+  if (history.value.length) loadHistory(history.value[0])
 }
 
 function retake() {
@@ -204,10 +249,20 @@ function retake() {
   currentIdx.value = 0
   Object.keys(answers).forEach(k => delete answers[k])
   result.value = null
+  aiLoading.value = false
+}
+
+function goJobs(d: any) {
+  const kw = (d?.name || '').split(/[\/、]/)[0].trim()
+  router.push({ path: '/home', query: kw ? { keyword: kw } : {} })
 }
 
 function goAgents() {
-  router.push('/agents')
+  const dirs = (result.value?.directions || []).map((x: any) => x.name).slice(0, 3).join('、')
+  const strengths = (reportParsed.value?.strengths || []).slice(0, 3).join('、')
+  const summary = reportParsed.value?.summary || ''
+  const prefill = `我刚完成职业测评。系统推荐方向：${dirs || '暂无'}。${strengths ? '核心优势：' + strengths + '。' : ''}${summary ? '总评：' + summary + ' ' : ''}请结合我的画像，给我三条具体、可执行的求职路线和下一步动作。`
+  router.push({ path: '/agents', query: { role: 'career', prefill } })
 }
 
 onMounted(() => { fetchQuestions(); fetchHistory() })
@@ -231,8 +286,24 @@ onMounted(() => { fetchQuestions(); fetchHistory() })
 .report-summary { font-size: 15px; line-height: 1.8; margin: 0; }
 .dim-row { margin-bottom: 12px; }
 .dim-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
-.dir-item { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border-light); }
+.dir-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 4px;
+  border: none; border-bottom: 1px solid var(--border-light); background: transparent;
+  text-align: left; font-size: 14px; cursor: pointer; color: var(--text-primary); transition: color .15s ease;
+}
+.dir-item:hover { color: var(--accent-vermilion); }
 .dir-item:last-child { border-bottom: none; }
+.last-report-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; margin-bottom: 16px; border: 1px dashed var(--border-light);
+  border-radius: 8px; font-size: 13px; color: var(--text-secondary); background: var(--bg-secondary);
+}
+.skeleton-line {
+  height: 14px; margin: 8px 0; border-radius: 6px;
+  background: linear-gradient(90deg, var(--border-light) 25%, rgba(0,0,0,0.04) 37%, var(--border-light) 63%);
+  background-size: 400% 100%; animation: shimmer 1.3s ease infinite;
+}
+@keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 .dir-rank {
   width: 22px; height: 22px; border-radius: 50%; background: var(--accent-vermilion); color: #fff;
   font-size: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;

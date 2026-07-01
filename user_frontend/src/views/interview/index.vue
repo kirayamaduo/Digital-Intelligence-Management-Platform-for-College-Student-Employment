@@ -72,7 +72,7 @@
               <input type="checkbox" v-model="webcamEnabled" />
               <span>开启（分析表情 / 眼神 / 出镜，需摄像头权限）</span>
             </label>
-            <div class="setup-hint" v-if="!isSecure">⚠ 当前为非 HTTPS 环境，摄像头/麦克风可能被浏览器禁用，请用 https://…:9443 访问。</div>
+            <div class="setup-hint muted">首次使用 HTTPS 时浏览器可能提示证书不受信任，点「高级 → 继续访问」即可（自签证书，连接仍加密）。</div>
           </div>
         </div>
 
@@ -303,6 +303,7 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../../api'
+import { crossPortRedirect, HTTPS_PORT } from '../../utils/portBridge'
 
 const route = useRoute()
 const presets = ['前端开发工程师', '后端开发工程师', '数据分析师', '产品经理', '人力资源专员']
@@ -331,7 +332,12 @@ const thinking = ref(false)
 const finishing = ref(false)
 const error = ref('')
 const history = ref<any[]>([])
-const isSecure = typeof window !== 'undefined' && (window.isSecureContext || location.hostname === 'localhost')
+/** HTTP 9178 下浏览器禁用摄像头/麦克风；自动跳到 HTTPS 9443，并携带 token 交接，避免在 9443 掉登录态 */
+function ensureSecureContext() {
+  if (typeof window === 'undefined') return
+  if (window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1') return
+  crossPortRedirect('https:', HTTPS_PORT, location.pathname + location.search)
+}
 
 /* ---------- 简单中英文案 ---------- */
 const I18N: Record<string, Record<string, string>> = {
@@ -628,7 +634,7 @@ function behaviorSummary() {
 async function startWebcam() {
   camError.value = ''
   if (!navigator.mediaDevices?.getUserMedia) {
-    camError.value = '当前环境不支持摄像头（需 HTTPS）。请用 https://…:9443 访问后重试。'
+    camError.value = '浏览器未开放摄像头 API，请确认已用 HTTPS 访问并允许权限。'
     return
   }
   camLoading.value = true
@@ -689,6 +695,7 @@ function exprEmoji(k: string) { return EXPR_EMOJI[k] ?? '🙂' }
 function pct(v: number | undefined) { return v == null ? '—' : Math.round(v * 100) + '%' }
 
 onMounted(() => {
+  ensureSecureContext()
   if (route.query.position) position.value = String(route.query.position)
   fetchHistory()
 })

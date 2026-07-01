@@ -25,6 +25,97 @@
       </div>
     </section>
 
+    <!-- 技能缺口雷达 -->
+    <div v-if="gap && (gap.top_demanded?.length || gap.gap?.length)" class="card gap-card">
+      <div class="card-header">
+        <span class="card-title">技能缺口雷达</span>
+        <span class="tag tag-info">
+          {{ gap.scoped_to_direction ? `目标方向 · ${gap.direction}` : '全站热门' }} · 分析 {{ gap.analyzed_jobs }} 个岗位
+        </span>
+      </div>
+      <div class="gap-body">
+        <div class="gap-ring-wrap">
+          <div class="gap-ring" :style="gapRingStyle">
+            <div class="gap-num">{{ gap.coverage }}<span style="font-size:14px;">%</span></div>
+            <div class="gap-cap">技能覆盖率</div>
+          </div>
+          <div class="muted" style="font-size:12px;text-align:center;margin-top:6px;">
+            你已具备市场需求技能的比例
+          </div>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div class="gap-block" v-if="topGap.length">
+            <div class="skill-label" style="color:var(--danger);">最该补齐（按岗位需求热度）</div>
+            <span v-for="g in topGap" :key="'g'+g.skill" class="tag tag-danger gap-tag">
+              {{ g.skill }}<i class="gap-count">{{ g.count }}</i>
+            </span>
+          </div>
+          <div class="gap-block" v-if="haveSkills.length">
+            <div class="skill-label" style="color:var(--success);">你已具备</div>
+            <span v-for="g in haveSkills" :key="'h'+g.skill" class="tag tag-success gap-tag">
+              {{ g.skill }}<i class="gap-count">{{ g.count }}</i>
+            </span>
+          </div>
+          <div class="hero-actions" style="margin-top:12px;">
+            <router-link to="/profile" class="btn btn-sm">更新我的技能</router-link>
+            <button class="btn btn-sm btn-primary" @click="genLearningPath" :disabled="pathLoading">
+              {{ pathLoading ? '生成中…' : (pathText ? '重新生成学习路径' : '生成技能提升路径') }}
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-if="pathText || pathLoading" class="path-area">
+        <div class="skill-label" style="color:var(--accent-vermilion);">AI 技能提升路径</div>
+        <div v-if="pathText" class="ai-markdown" v-html="pathHtml"></div>
+        <div v-else class="muted" style="font-size:13px;">正在基于你的技能缺口生成分阶段学习计划…</div>
+      </div>
+    </div>
+
+    <!-- 为你推荐的岗位（人岗匹配 + 技能缺口） -->
+    <h3 class="section-title">为你推荐的岗位 · 人岗匹配</h3>
+    <div v-if="loadingJobs" class="loading-stack"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
+    <div v-else-if="!jobs.length" class="state-panel">
+      <div class="state-icon">岗</div>
+      <div class="state-title">暂无匹配岗位</div>
+      <div class="state-copy">完善目标岗位、意向城市和技能标签后，系统会按适配度为你排序岗位并给出技能缺口。</div>
+      <div class="hero-actions" style="justify-content:center;">
+        <router-link to="/profile" class="btn btn-sm">完善画像</router-link>
+        <router-link to="/home" class="btn btn-primary btn-sm">去浏览岗位</router-link>
+      </div>
+    </div>
+    <div v-else class="agent-grid" style="margin-bottom:32px;">
+      <div v-for="j in jobs" :key="j.id" class="match-card">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;">
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:16px;font-family:var(--font-serif);cursor:pointer;" @click="goJob(j)">{{ j.title }}</div>
+            <div class="muted" style="font-size:12px;margin-top:4px;">
+              {{ [j.company, j.city].filter(Boolean).join(' · ') || '—' }}
+              <span v-if="salaryText(j)" style="color:var(--accent-vermilion);margin-left:6px;">{{ salaryText(j) }}</span>
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <div class="match-score" :class="scoreClass(j.match_score)">{{ j.match_score }}</div>
+            <div class="muted" style="font-size:11px;">适配分</div>
+          </div>
+        </div>
+        <div class="muted" style="font-size:13px;">{{ j.reason }}</div>
+        <div v-if="j.matched_skills?.length">
+          <div class="skill-label" style="color:var(--success);">已具备</div>
+          <span v-for="s in j.matched_skills" :key="'m'+s" class="tag tag-success" style="margin:3px;">{{ s }}</span>
+        </div>
+        <div v-if="j.missing_skills?.length">
+          <div class="skill-label" style="color:var(--danger);">技能缺口</div>
+          <span v-for="s in j.missing_skills" :key="'x'+s" class="tag tag-danger" style="margin:3px;">{{ s }}</span>
+        </div>
+        <div class="row" style="justify-content:flex-end;gap:8px;">
+          <button class="btn btn-sm" @click="goJob(j)">查看详情</button>
+          <button class="btn btn-sm btn-primary" @click="trackJob(j)" :disabled="trackLoading === j.id">
+            {{ trackLoading === j.id ? '添加中…' : (j._tracked ? '已加入' : '加入追踪') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 推荐同学 -->
     <h3 class="section-title">相似画像 · 推荐同学</h3>
     <div v-if="loadingUsers" class="loading-stack"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
@@ -41,7 +132,7 @@
       <div v-for="u in users" :key="u.id" class="match-card">
         <div class="row" style="justify-content:space-between;align-items:flex-start;">
           <div class="row">
-            <div class="agent-avatar" style="margin-bottom:0;">{{ (u.nickname || u.username || '同').slice(0,1) }}</div>
+            <UserAvatar :src="u.avatar" :name="u.nickname || u.username || '同'" :size="40" />
             <div>
               <div style="font-weight:600;">{{ u.nickname || u.username }}</div>
               <div class="muted" style="font-size:12px;">{{ [u.major, u.target_city].filter(Boolean).join(' · ') || '—' }}</div>
@@ -115,6 +206,9 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
+import UserAvatar from '../../components/UserAvatar.vue'
+import { streamSse } from '../../utils/stream'
+import { renderAiMarkdown } from '../../utils/markdown'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -124,6 +218,21 @@ const users = ref<any[]>([])
 const loadingUsers = ref(false)
 const dmLoading = ref<number | null>(null)
 const applyLoading = ref<number | null>(null)
+const jobs = ref<any[]>([])
+const loadingJobs = ref(false)
+const trackLoading = ref<number | null>(null)
+const gap = ref<any>(null)
+
+const topGap = computed(() => (gap.value?.gap || []).slice(0, 8))
+const haveSkills = computed(() => (gap.value?.have || []).slice(0, 8))
+const pathText = ref('')
+const pathLoading = ref(false)
+const pathHtml = computed(() => renderAiMarkdown(pathText.value))
+const gapRingStyle = computed(() => {
+  const c = gap.value?.coverage || 0
+  const color = c >= 60 ? 'var(--success)' : c >= 30 ? 'var(--accent-gold, #B8975A)' : 'var(--danger)'
+  return { background: `conic-gradient(${color} ${c * 3.6}deg, var(--border-light, #eee) 0deg)` }
+})
 
 const profileText = computed(() => {
   const u: any = authStore.user || {}
@@ -140,6 +249,63 @@ async function fetchUsers() {
   loadingUsers.value = true
   try { const res: any = await api.get('/api/v1/portal/recommended-users'); users.value = res.data || [] }
   catch { users.value = [] } finally { loadingUsers.value = false }
+}
+
+async function fetchJobs() {
+  loadingJobs.value = true
+  try {
+    const res: any = await api.get('/api/v1/portal/recommended-jobs', { params: { limit: 8 } })
+    jobs.value = res.data?.items || []
+  } catch { jobs.value = [] } finally { loadingJobs.value = false }
+}
+
+async function fetchGap() {
+  try {
+    const res: any = await api.get('/api/v1/portal/skill-gap')
+    gap.value = res.code === 200 ? res.data : null
+  } catch { gap.value = null }
+}
+
+async function genLearningPath() {
+  if (pathLoading.value) return
+  pathLoading.value = true
+  pathText.value = ''
+  try {
+    await streamSse('/api/v1/career/learning-path/stream', { focus: '' }, {
+      onDelta: (t) => { pathText.value += t },
+      onError: () => { if (!pathText.value) pathText.value = '生成失败，请稍后重试。' },
+    })
+  } catch {
+    if (!pathText.value) pathText.value = '生成失败，请稍后重试。'
+  } finally {
+    pathLoading.value = false
+  }
+}
+
+function salaryText(j: any): string {
+  const min = j.salary_min ? Math.round(j.salary_min) : ''
+  const max = j.salary_max ? Math.round(j.salary_max) : ''
+  if (!min && !max) return ''
+  return `${min}${min && max ? '-' : ''}${max}K`
+}
+
+function scoreClass(s: number): string {
+  if (s >= 75) return 'score-high'
+  if (s >= 50) return 'score-mid'
+  return 'score-low'
+}
+
+function goJob(j: any) {
+  router.push(`/jobs/${j.id}`)
+}
+
+async function trackJob(j: any) {
+  if (trackLoading.value || j._tracked) return
+  trackLoading.value = j.id
+  try {
+    const res: any = await api.post('/api/v1/applications', { job_id: j.id, status: 'saved' })
+    if (res.code === 200) j._tracked = true
+  } catch { /* ignore */ } finally { trackLoading.value = null }
 }
 
 async function joinAndGo(r: any) {
@@ -170,5 +336,23 @@ async function applyFriend(u: any) {
   }
 }
 
-onMounted(() => { fetchUsers(); fetchRecommended() })
+onMounted(() => { fetchGap(); fetchJobs(); fetchUsers(); fetchRecommended() })
 </script>
+
+<style scoped>
+.skill-label { font-size: 12px; font-weight: 600; margin: 6px 0 2px; }
+.match-score.score-high { color: var(--success); }
+.match-score.score-mid { color: var(--accent-gold, #B8975A); }
+.match-score.score-low { color: var(--text-tertiary); }
+.gap-card { margin-bottom: 24px; }
+.gap-body { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
+.gap-ring-wrap { flex: 0 0 auto; }
+.gap-ring { position: relative; width: 104px; height: 104px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.gap-ring::before { content: ''; position: absolute; width: 80px; height: 80px; border-radius: 50%; background: var(--bg-card, #fff); }
+.gap-num { font-size: 26px; font-weight: 700; z-index: 1; }
+.gap-cap { font-size: 11px; color: var(--text-tertiary); z-index: 1; }
+.gap-block { margin-bottom: 10px; }
+.gap-tag { margin: 3px; display: inline-flex; align-items: center; gap: 4px; }
+.gap-count { font-style: normal; font-size: 11px; opacity: 0.7; }
+.path-area { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border-color, #e0dfdb); }
+</style>

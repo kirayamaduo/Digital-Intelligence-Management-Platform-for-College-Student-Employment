@@ -591,24 +591,60 @@ async def optimize_resume(
     user_id = int(current_user["sub"])
     r = await _get_owned(db, resume_id, user_id)
     if not r:
-        return ApiResponse(code=404, message="?????")
+        return ApiResponse(code=404, message="简历不存在")
 
     content = _get_content(r)
+    resume_text = _content_to_text(content)
     headline = ""
     if isinstance(content, dict):
         basics = content.get("basics") if isinstance(content.get("basics"), dict) else {}
         headline = str(basics.get("headline") or "").strip()
 
+    job_ctx = ""
+    target_label = body.target_position or content.get("basics", {}).get("headline") or "目标岗位"
+    if body.target_job_id:
+        job = await db.get(DwdJobPost, body.target_job_id)
+        if job:
+            target_label = f"{job.title} @ {job.company}"
+            salary = ""
+            if job.salary_min or job.salary_max:
+                salary = f"{job.salary_min or ''}-{job.salary_max or ''}K"
+            job_ctx = (
+                f"目标岗位：{job.title}\n公司：{job.company}\n城市：{job.city}\n"
+                f"学历要求：{job.education}\n经验要求：{job.experience}\n"
+                f"薪资：{salary}\n岗位描述/要求：{job.description or '（无）'}"
+            )
+            # 注入岗位要求技能与「简历里尚未体现的技能」，让建议直击关键词缺口
+            try:
+                from ...services.job_match_service import extract_job_skills
+                job_skills = extract_job_skills(job)
+                if job_skills:
+                    resume_lower = resume_text.lower()
+                    missing_in_resume = [s for s in job_skills if s.lower() not in resume_lower]
+                    job_ctx += f"\n岗位要求技能：{'、'.join(job_skills[:12])}"
+                    if missing_in_resume:
+                        job_ctx += (
+                            f"\n简历中尚未体现的岗位技能：{'、'.join(missing_in_resume[:10])}"
+                            "（若候选人确实具备，建议在技能/项目中补充这些关键词以通过 ATS 与初筛）"
+                        )
+            except Exception:  # noqa: BLE001
+                pass
+    if not job_ctx and body.target_position:
+        job_ctx = f"目标岗位方向：{body.target_position}"
+
     workflow_output = await run_workflow_by_code(
         db,
         code=RESUME_OPTIMIZATION_WORKFLOW_CODE,
         user_id=user_id,
-        query=body.target_position or headline or r.intended_position or "resume optimization",
+        query=target_label or body.target_position or headline or r.intended_position or "resume optimization",
         trigger_mode="user_action",
         input_payload={
             "resume_id": resume_id,
             "target_job_id": body.target_job_id,
             "target_position": body.target_position,
+            "target_label": target_label,
+            "target_context_hint": job_ctx,
+            "resume_text_preview": resume_text[:1200],
         },
     )
     return ApiResponse(data=workflow_output.get("result") or {})

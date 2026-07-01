@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...ai.llm_service import llm_service
@@ -33,6 +33,10 @@ router = APIRouter(prefix="/api/v1/career", tags=["求职闭环"])
 
 
 class PlanBody(BaseModel):
+    focus: str = Field("", max_length=120)
+
+
+class LearningPathBody(BaseModel):
     focus: str = Field("", max_length=120)
 
 
@@ -149,9 +153,10 @@ def _readiness_score(profile_score: int, resume: dict, apps: dict, interviews: d
     return max(0, min(100, score))
 
 
-def _journey(profile_score: int, resume: dict, apps: dict, interviews: dict) -> list[dict[str, Any]]:
+def _journey(profile_score: int, resume: dict, apps: dict, interviews: dict, assessment_count: int = 0) -> list[dict[str, Any]]:
     offer_count = apps["counts"].get("offer", 0)
     return [
+        {"key": "assessment", "label": "测评", "done": assessment_count > 0, "status": f"{assessment_count} 次" if assessment_count else "待定位"},
         {"key": "profile", "label": "画像", "done": profile_score >= 100, "status": f"{profile_score}%"},
         {"key": "resume", "label": "简历", "done": resume["count"] > 0, "status": f"{resume['count']} 份"},
         {"key": "job", "label": "岗位", "done": apps["count"] > 0, "status": f"{apps['count']} 个追踪"},
@@ -256,29 +261,29 @@ def _next_actions(
 
 
 async def _recommended_jobs(db: AsyncSession, user: User, applied_ids: set[int], limit: int = 6) -> list[dict[str, Any]]:
-    stmt = select(DwdJobPost)
-    clauses = []
-    if user.target_city:
-        clauses.append(DwdJobPost.city.like(f"%{user.target_city}%"))
-    terms = [user.target_position] if user.target_position else []
-    skills = user.skills if isinstance(user.skills, list) else []
-    terms.extend(str(s) for s in skills[:4] if s)
-    for term in terms:
-        like = f"%{term}%"
-        clauses.append(or_(DwdJobPost.title.like(like), DwdJobPost.category.like(like), DwdJobPost.description.like(like)))
-    if clauses:
-        stmt = stmt.where(or_(*clauses))
-    if applied_ids:
-        stmt = stmt.where(DwdJobPost.id.notin_(applied_ids))
-    rows = (await db.execute(stmt.order_by(DwdJobPost.created_at.desc()).limit(limit))).scalars().all()
-    if len(rows) < limit:
-        seen = {j.id for j in rows} | applied_ids
-        fallback_stmt = select(DwdJobPost)
-        if seen:
-            fallback_stmt = fallback_stmt.where(DwdJobPost.id.notin_(seen))
-        fallback = (await db.execute(fallback_stmt.order_by(DwdJobPost.created_at.desc()).limit(limit - len(rows)))).scalars().all()
-        rows.extend(fallback)
-    return [_job_card(j) for j in rows[:limit]]
+    """按画像给岗位打「适配分 + 技能缺口」并排序（复用统一的人岗匹配服务）。
+
+    在保留原有岗位卡片字段（title/company/city/salary/url 等）的基础上，
+    额外附带 match_score、matched_skills、missing_skills、reason，
+    让首页「岗位雷达」也能展示适配度与技能缺口。
+    """
+    from ...services.job_match_service import recommend_jobs as _match_jobs
+
+    scored = await _match_jobs(db, user, limit=limit, exclude_ids=applied_ids)
+    cards: list[dict[str, Any]] = []
+    for item in scored:
+        job = await db.get(DwdJobPost, item["id"])
+        if not job:
+            continue
+        card = _job_card(job)
+        card.update({
+            "match_score": item["match_score"],
+            "matched_skills": item["matched_skills"],
+            "missing_skills": item["missing_skills"],
+            "reason": item["reason"],
+        })
+        cards.append(card)
+    return cards
 
 
 async def build_copilot_payload(db: AsyncSession, user_id: int) -> dict[str, Any]:
@@ -338,7 +343,7 @@ async def build_copilot_payload(db: AsyncSession, user_id: int) -> dict[str, Any
             } if assessments else None,
         },
         "favorite_jobs": favorite_count,
-        "journey": _journey(profile_score, resume, app_summary, interview),
+        "journey": _journey(profile_score, resume, app_summary, interview, len(assessments)),
         "next_actions": _next_actions(user, profile_score, resume, app_summary, interview, len(assessments)),
         "recommended_jobs": await _recommended_jobs(db, user, applied_ids),
         "rag_hits": rag_hits,
@@ -430,6 +435,89 @@ async def career_plan_stream(
                 },
                 output_payload={"answer": answer, "rag_hits": (payload.get("rag_hits") or [])[:5]},
                 admin_summary={"business_module": "career", "rag_hit_count": len(payload.get("rag_hits") or [])},
+            )
+            await db.commit()
+            yield sse("done", {"answer": answer})
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def _learning_path_prompt(gap: dict[str, Any], user: User, focus: str = "") -> str:
+    direction = gap.get("direction") or (user.target_position or user.major or "目标方向")
+    top_gap = [g["skill"] for g in (gap.get("gap") or [])[:6]]
+    have = [g["skill"] for g in (gap.get("have") or [])[:6]]
+    demand = "、".join(
+        f"{g['skill']}({g['count']})" for g in (gap.get("top_demanded") or [])[:8]
+    )
+    return (
+        "你是大学生就业平台里的职业规划师。请基于该学生的技能缺口，给出一份务实、可执行的技能提升路径。"
+        "要求：中文；不要使用 Markdown 粗体星号或夸张符号；聚焦最该补齐的技能，按优先级排序；"
+        "给出分阶段计划（例如第 1-2 周 / 第 3-4 周），每个技能说明：为什么要学（结合岗位需求）、学到什么程度、"
+        "推荐的学习动作（免费/公开资源方向即可，不要编造具体链接）、如何在简历/项目中体现。"
+        "最后给一句如何验证已掌握（例如做一个小项目或通过一次模拟面试）。\n\n"
+        f"目标方向：{direction}\n"
+        f"当前技能覆盖率：{gap.get('coverage')}%（分析了 {gap.get('analyzed_jobs')} 个岗位）\n"
+        f"岗位最需要的技能（括号为需求热度）：{demand or '暂无'}\n"
+        f"学生已具备：{'、'.join(have) or '暂无'}\n"
+        f"最该补齐（按需求热度）：{'、'.join(top_gap) or '暂无'}\n"
+        f"学生额外关注点：{focus or '未指定'}\n"
+    )
+
+
+@router.post("/learning-path/stream")
+async def learning_path_stream(
+    body: LearningPathBody,
+    current_user: dict = Depends(get_current_user),
+):
+    """技能缺口 → 学习路径：基于技能缺口雷达生成分阶段技能提升方案（流式）。"""
+    from ...services.job_match_service import analyze_skill_gap
+
+    user_id = int(current_user["sub"])
+
+    async def event_stream():
+        async with async_session_factory() as db:
+            user = await db.get(User, user_id)
+            if not user:
+                msg = "没有找到用户信息，无法生成学习路径。"
+                yield sse("delta", {"text": msg})
+                yield sse("done", {"answer": msg})
+                return
+            gap = await analyze_skill_gap(db, user)
+            yield sse("snapshot", gap)
+            if not (gap.get("gap") or gap.get("top_demanded")):
+                msg = "暂时没有分析到明确的技能缺口，建议先完善目标岗位与技能标签。"
+                yield sse("delta", {"text": msg})
+                yield sse("done", {"answer": msg})
+                return
+            answer_parts: list[str] = []
+            async for chunk in llm_service.stream_chat(
+                messages=[{"role": "user", "content": _learning_path_prompt(gap, user, body.focus.strip())}],
+                temperature=0.4,
+                source="career",
+            ):
+                answer_parts.append(chunk)
+                yield sse("delta", {"text": chunk})
+            answer = "".join(answer_parts)
+            await record_user_event(
+                db,
+                user_id=user_id,
+                event_type="career_plan",
+                source="career",
+                title="生成技能提升路径",
+                content=(body.focus or f"技能缺口学习路径：{gap.get('direction') or ''}"),
+                metadata={"rag_candidate": False, "coverage": gap.get("coverage"),
+                          "gap": [g["skill"] for g in (gap.get("gap") or [])[:6]]},
+            )
+            await record_business_workflow_run(
+                db,
+                code="career_copilot_workflow_v1",
+                user_id=user_id,
+                trigger_type="user_request",
+                trigger_payload={"focus": body.focus, "stage": "learning_path"},
+                input_payload={"coverage": gap.get("coverage"), "direction": gap.get("direction"),
+                               "gap": [g["skill"] for g in (gap.get("gap") or [])[:8]]},
+                output_payload={"answer": answer},
+                admin_summary={"business_module": "career", "stage": "learning_path", "coverage": gap.get("coverage")},
             )
             await db.commit()
             yield sse("done", {"answer": answer})

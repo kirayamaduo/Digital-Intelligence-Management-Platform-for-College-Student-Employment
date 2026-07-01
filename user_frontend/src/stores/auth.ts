@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { authApi } from '../api/auth'
+import { clearAuthAndRedirect } from '../api/index'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
@@ -33,7 +34,8 @@ export const useAuthStore = defineStore('auth', () => {
       const res: any = await authApi.getProfile()
       user.value = res.data
     } catch {
-      logout()
+      // access 过期时拦截器会自动 refresh 并重试；refresh 也失败才会跳转登录。
+      // 网络抖动等临时错误不应清 token。
     }
   }
 
@@ -42,7 +44,7 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem('refresh_token')
     user.value = null
     isLoggedIn.value = false
-    window.location.href = `${import.meta.env.BASE_URL}login`
+    clearAuthAndRedirect()
   }
 
   function checkAuth() {
