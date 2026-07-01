@@ -316,7 +316,13 @@ function checkOnboarding() {
     showOnboarding.value = true
     return
   }
-  showOnboarding.value = !localStorage.getItem(onboardingKey(u.id))
+  const key = onboardingKey(u.id)
+  if (!localStorage.getItem(key)) {
+    localStorage.setItem(key, '1')
+    showOnboarding.value = true
+    return
+  }
+  showOnboarding.value = false
 }
 
 function finishOnboarding() {

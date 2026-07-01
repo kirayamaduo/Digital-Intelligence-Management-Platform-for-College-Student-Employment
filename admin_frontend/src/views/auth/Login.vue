@@ -59,15 +59,16 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
 import NeuralCanvas from '../../components/NeuralCanvas.vue'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const username = ref('')
 const password = ref('')
-const error = ref('')
+const error = ref(route.query.reason === 'admin-only' ? '管理端仅限管理员账号登录，普通用户请前往学生端。' : '')
 const loading = ref(false)
 
 async function handleLogin() {

@@ -71,6 +71,7 @@ import { ref, onMounted, onUnmounted, nextTick, computed } from 'vue'
 import * as echarts from 'echarts'
 import 'echarts-wordcloud'
 import api from '../../api'
+import { bottomLegend, chartColors, chartGrid, pieSeriesLayout } from '../../utils/chartTheme'
 
 const days = ref(7)
 const data = ref<any>({})
@@ -99,13 +100,13 @@ function render() {
     const c = echarts.init(sentimentRef.value); charts.push(c)
     c.setOption({
       tooltip: { trigger: 'item' },
-      legend: { bottom: 0 },
+      legend: bottomLegend(['正向', '中性', '负向']),
       series: [{
-        type: 'pie', radius: ['40%', '68%'],
+        type: 'pie', ...pieSeriesLayout(),
         data: [
-          { name: '正向', value: s.positive || 0, itemStyle: { color: '#6b8e5a' } },
-          { name: '中性', value: s.neutral || 0, itemStyle: { color: '#5a7b9a' } },
-          { name: '负向', value: s.negative || 0, itemStyle: { color: '#c23b22' } },
+          { name: '正向', value: s.positive || 0, itemStyle: { color: chartColors.success } },
+          { name: '中性', value: s.neutral || 0, itemStyle: { color: chartColors.info } },
+          { name: '负向', value: s.negative || 0, itemStyle: { color: chartColors.danger } },
         ],
       }],
     })
@@ -114,7 +115,8 @@ function render() {
     const c = echarts.init(trendRef.value); charts.push(c)
     const t = data.value.trend || []
     c.setOption({
-      tooltip: { trigger: 'axis' }, grid: { left: 40, right: 20, top: 20, bottom: 30 },
+      tooltip: { trigger: 'axis' },
+      grid: chartGrid({ top: 20, bottom: 34 }),
       xAxis: { type: 'category', data: t.map((x: any) => x.date.slice(5)) },
       yAxis: { type: 'value' },
       series: [{ type: 'line', smooth: true, data: t.map((x: any) => x.value),

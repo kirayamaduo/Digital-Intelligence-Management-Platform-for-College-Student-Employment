@@ -85,7 +85,7 @@ import * as echarts from 'echarts'
 import 'echarts-gl'
 import 'echarts-wordcloud'
 import api from '../../api'
-import { chartColors, chartPalette } from '../../utils/chartTheme'
+import { bottomLegend, chartColors, chartGrid, chartPalette, pieSeriesLayout } from '../../utils/chartTheme'
 
 const router = useRouter()
 const overview = ref<any>({ total_jobs: 0, total_users: 0, total_applications: 0, total_rooms: 0, total_messages: 0, total_resumes: 0, total_interviews: 0, total_cities: 0 })
@@ -174,11 +174,10 @@ function renderCharts(d: any) {
     const c = echarts.init(catRef.value); charts.push(c)
     c.setOption({
       tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-      legend: { type: 'scroll', bottom: 0, textStyle: { color: chartColors.textSecondary, fontSize: 11 } },
+      legend: bottomLegend((d.categories || []).map((x: any) => x.name)),
       series: [{
-        type: 'pie', radius: ['42%', '66%'], center: ['50%', '44%'], avoidLabelOverlap: true, minAngle: 6,
+        type: 'pie', ...pieSeriesLayout(),
         itemStyle: { borderColor: '#fbfaf7', borderWidth: 2 },
-        label: { show: false }, labelLine: { show: false },
         data: (d.categories || []).map((x: any, i: number) => ({ name: x.name, value: x.value, itemStyle: { color: palette[i % palette.length] } })),
       }],
     })
@@ -188,7 +187,7 @@ function renderCharts(d: any) {
     const c = echarts.init(salaryRef.value); charts.push(c)
     const items = (d.salary || []).slice(0, 8).reverse()
     c.setOption({
-      grid: { left: 70, right: 24, top: 10, bottom: 20 },
+      grid: chartGrid({ left: 76, right: 24, top: 12, bottom: 24 }),
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       xAxis: { type: 'value', ...axisCommon() },
       yAxis: { type: 'category', data: items.map((x: any) => x.category), ...axisCommon(), splitLine: { show: false } },
@@ -200,7 +199,7 @@ function renderCharts(d: any) {
   if (trendRef.value) {
     const c = echarts.init(trendRef.value); charts.push(c)
     c.setOption({
-      grid: { left: 40, right: 20, top: 16, bottom: 24 },
+      grid: chartGrid({ left: 44, right: 20, top: 16, bottom: 28 }),
       tooltip: { trigger: 'axis' },
       xAxis: { type: 'category', data: (d.trend || []).map((x: any) => x.date.slice(5)), ...axisCommon(), splitLine: { show: false } },
       yAxis: { type: 'value', ...axisCommon() },
@@ -228,7 +227,7 @@ function renderCharts(d: any) {
     const c = echarts.init(cityRef.value); charts.push(c)
     const items = (d.cities || []).slice(0, 10).reverse()
     c.setOption({
-      grid: { left: 60, right: 24, top: 10, bottom: 20 },
+      grid: chartGrid({ left: 68, right: 24, top: 12, bottom: 24 }),
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
       xAxis: { type: 'value', ...axisCommon() },
       yAxis: { type: 'category', data: items.map((x: any) => x.name), ...axisCommon(), splitLine: { show: false } },

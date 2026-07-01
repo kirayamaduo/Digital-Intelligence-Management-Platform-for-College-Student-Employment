@@ -62,7 +62,7 @@
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
-import { chartColors, chartPalette, chartBaseOption } from '../../utils/chartTheme'
+import { bottomLegend, chartColors, chartGrid, chartPalette, chartBaseOption, pieSeriesLayout, topLegend } from '../../utils/chartTheme'
 
 const ods = ref<any>({ total: 0, processed: 0, unprocessed: 0 })
 const dwd = ref<any>({ jobs: 0, articles: 0, city_dist: [], category_dist: [], education_dist: [], salary_dist: [] })
@@ -82,13 +82,11 @@ function pie(el: HTMLDivElement | undefined, data: any[], name: string) {
   const c = echarts.init(el); charts.push(c)
   c.setOption({
     tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-    legend: { type: 'scroll', bottom: 0, textStyle: { color: chartColors.textSecondary } },
+    legend: bottomLegend(data.map((d: any) => d.name)),
     color: chartPalette().concat([chartColors.success, chartColors.textTertiary]),
     series: [{
-      name, type: 'pie', radius: ['38%', '66%'], center: ['50%', '46%'],
-      avoidLabelOverlap: true,
+      name, type: 'pie', ...pieSeriesLayout(),
       itemStyle: { borderColor: '#fff', borderWidth: 2 },
-      label: { color: chartColors.textSecondary, formatter: '{b}\n{c}' },
       data,
     }],
   })
@@ -104,6 +102,7 @@ function bar(el: HTMLDivElement | undefined, data: any[], color: string, horizon
   c.setOption({
     ...chartBaseOption(),
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    grid: chartGrid({ top: 20, bottom: 34, left: horizontal ? 68 : 44 }),
     xAxis: horizontal ? valAxis : catAxis,
     yAxis: horizontal ? { ...catAxis, data: cats } : valAxis,
     series: [{ type: 'bar', data: vals, barWidth: '52%', itemStyle: { color, borderRadius: horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0] } }],
@@ -116,7 +115,8 @@ function renderTrend() {
   const t = dws.value.daily_trend || []
   c.setOption({
     ...chartBaseOption(),
-    legend: { data: ['入库记录', '成功', '失败'], textStyle: { color: chartColors.textSecondary } },
+    legend: topLegend(['入库记录', '成功', '失败']),
+    grid: chartGrid({ top: 54, bottom: 34 }),
     xAxis: { type: 'category', data: t.map((x: any) => x.date), axisLine: { lineStyle: { color: chartColors.border } }, axisLabel: { color: chartColors.textTertiary } },
     yAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: chartColors.borderLight } }, axisLabel: { color: chartColors.textTertiary } },
     series: [

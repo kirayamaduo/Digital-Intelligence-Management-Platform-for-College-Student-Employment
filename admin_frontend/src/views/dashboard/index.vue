@@ -137,7 +137,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
-import { chartColors, chartPalette } from '../../utils/chartTheme'
+import { chartColors, chartGrid, chartPalette, topLegend } from '../../utils/chartTheme'
 
 type Metric = { label: string; value: string | number; note: string }
 
@@ -265,8 +265,8 @@ function renderTrend(rows: any[] = []) {
   if (!trendChart) trendChart = echarts.init(trendChartRef.value)
   trendChart.setOption({
     tooltip: { trigger: 'axis' },
-    legend: { data: ['成功', '失败'], textStyle: { color: chartColors.textSecondary } },
-    grid: { left: 32, right: 20, top: 42, bottom: 28, containLabel: true },
+    legend: topLegend(['成功', '失败']),
+    grid: chartGrid({ top: 54, bottom: 30 }),
     xAxis: { type: 'category', data: rows.map((d) => d.date?.slice(5) || d.date), ...baseAxis() },
     yAxis: { type: 'value', ...baseAxis() },
     series: [
@@ -281,7 +281,7 @@ function renderLocation(rows: any[] = []) {
   if (!locationChart) locationChart = echarts.init(locationChartRef.value)
   locationChart.setOption({
     tooltip: { trigger: 'axis' },
-    grid: { left: 32, right: 16, top: 24, bottom: 30, containLabel: true },
+    grid: chartGrid({ top: 22, right: 18, bottom: 34 }),
     xAxis: { type: 'category', data: rows.map((d) => d.city), ...baseAxis() },
     yAxis: { type: 'value', ...baseAxis() },
     series: [{ type: 'bar', data: rows.map((d) => d.count || 0), itemStyle: { color: chartColors.info }, barWidth: '44%' }],

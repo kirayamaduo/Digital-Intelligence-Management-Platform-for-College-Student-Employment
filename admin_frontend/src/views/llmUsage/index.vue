@@ -69,7 +69,7 @@
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
-import { chartColors, chartPalette, chartBaseOption } from '../../utils/chartTheme'
+import { bottomLegend, chartColors, chartGrid, chartPalette, chartBaseOption, pieSeriesLayout, topLegend } from '../../utils/chartTheme'
 
 const days = ref(14)
 const summary = ref({ calls: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_yuan: 0 })
@@ -103,8 +103,8 @@ function renderCharts(data: any) {
     c.setOption({
       ...chartBaseOption(),
       tooltip: { trigger: 'axis' },
-      legend: { data: ['Token', '成本(¥)'], bottom: 0 },
-      grid: { left: 48, right: 48, top: 24, bottom: 48 },
+      legend: topLegend(['Token', '成本(¥)']),
+      grid: chartGrid({ left: 52, right: 52, top: 56, bottom: 36 }),
       xAxis: { type: 'category', data: data.daily.map((d: any) => d.date.slice(5)) },
       yAxis: [
         { type: 'value', name: 'Token' },
@@ -125,8 +125,9 @@ function renderCharts(data: any) {
     c.setOption({
       ...chartBaseOption(),
       tooltip: { trigger: 'item' },
+      legend: bottomLegend(items.map((x) => x[nameKey] || x.provider || x.label)),
       series: [{
-        type: 'pie', radius: ['38%', '68%'],
+        type: 'pie', ...pieSeriesLayout(),
         data: items.map((x, i) => ({
           name: x[nameKey] || x.provider || x.label,
           value: x.total_tokens,

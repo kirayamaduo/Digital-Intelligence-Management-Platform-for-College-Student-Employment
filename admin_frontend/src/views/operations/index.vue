@@ -188,7 +188,7 @@
 import { computed, onMounted, onBeforeUnmount, nextTick, ref } from 'vue'
 import * as echarts from 'echarts'
 import api from '../../api'
-import { chartColors } from '../../utils/chartTheme'
+import { chartColors, chartGrid, topLegend } from '../../utils/chartTheme'
 
 const loading = ref(false)
 const summary = ref<any>({})
@@ -249,7 +249,7 @@ function renderCharts() {
     funnelChart.setOption({
       tooltip: { trigger: 'item', formatter: '{b}: {c} 人' },
       series: [{
-        type: 'funnel', top: 10, bottom: 10, left: '5%', width: '90%',
+        type: 'funnel', top: 18, bottom: 18, left: '5%', width: '90%',
         minSize: '20%', sort: 'descending', gap: 2,
         label: { show: true, position: 'inside', formatter: '{b} {c}' },
         itemStyle: { borderColor: '#fff', borderWidth: 1 },
@@ -265,8 +265,8 @@ function renderCharts() {
     const names = skills.map((x: any) => x.skill)
     skillChart.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      legend: { data: ['岗位需求', '学生具备'], top: 0, textStyle: { color: chartColors.textSecondary } },
-      grid: { left: '3%', right: '4%', bottom: '3%', top: 36, containLabel: true },
+      legend: topLegend(['岗位需求', '学生具备']),
+      grid: chartGrid({ top: 54, bottom: 24 }),
       xAxis: { type: 'value', axisLabel: { color: chartColors.textTertiary } },
       yAxis: {
         type: 'category', data: names, inverse: true,

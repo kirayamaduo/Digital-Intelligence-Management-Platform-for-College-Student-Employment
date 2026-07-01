@@ -33,6 +33,52 @@ export const chartPalette = () => [
 export function chartBaseOption() {
   return {
     tooltip: { trigger: 'axis' },
-    grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+    grid: chartGrid(),
+  }
+}
+
+export function chartGrid(extra: Record<string, unknown> = {}) {
+  return {
+    left: 44,
+    right: 28,
+    top: 56,
+    bottom: 36,
+    containLabel: true,
+    ...extra,
+  }
+}
+
+export function topLegend(data?: string[]) {
+  return {
+    type: 'scroll',
+    top: 4,
+    left: 'center',
+    data,
+    itemWidth: 12,
+    itemHeight: 8,
+    textStyle: { color: chartColors.textSecondary, fontSize: 12 },
+  }
+}
+
+export function bottomLegend(data?: string[]) {
+  return {
+    type: 'scroll',
+    bottom: 0,
+    left: 'center',
+    data,
+    itemWidth: 12,
+    itemHeight: 8,
+    textStyle: { color: chartColors.textSecondary, fontSize: 12 },
+  }
+}
+
+export function pieSeriesLayout() {
+  return {
+    radius: ['34%', '58%'],
+    center: ['50%', '42%'],
+    avoidLabelOverlap: true,
+    minAngle: 4,
+    label: { show: false },
+    labelLine: { show: false },
   }
 }

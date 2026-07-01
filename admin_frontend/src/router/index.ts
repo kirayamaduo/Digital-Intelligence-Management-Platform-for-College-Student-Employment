@@ -1,5 +1,25 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+function tokenRole(token: string | null) {
+  if (!token) return ''
+  try {
+    const payload = token.split('.')[1]
+    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')
+    const json = decodeURIComponent(
+      Array.from(atob(padded), c => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`).join('')
+    )
+    return JSON.parse(json)?.role || ''
+  } catch {
+    return ''
+  }
+}
+
+function clearAuth() {
+  localStorage.removeItem('access_token')
+  localStorage.removeItem('refresh_token')
+}
+
 const routes = [
   {
     path: '/login',
@@ -47,11 +67,22 @@ const router = createRouter({
 })
 
 router.beforeEach((to, _from, next) => {
-  if (to.meta.requiresAuth && !localStorage.getItem('access_token')) {
-    next('/login')
-  } else {
+  if (!to.meta.requiresAuth) {
     next()
+    return
   }
+  const token = localStorage.getItem('access_token')
+  if (!token) {
+    next('/login')
+    return
+  }
+  const role = tokenRole(token)
+  if (role && role !== 'admin') {
+    clearAuth()
+    next({ path: '/login', query: { reason: 'admin-only' } })
+    return
+  }
+  next()
 })
 
 export default router
