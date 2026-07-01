@@ -2,7 +2,6 @@
   <div class="cleaning-page page-container">
     <div class="page-head">
       <div>
-        <h2 class="section-title">数据清洗</h2>
         <p class="page-subtitle">从业务场景生成清洗工作流，执行后直接查看本批次清洗前后样本。</p>
       </div>
       <div class="head-actions">

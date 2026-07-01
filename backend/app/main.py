@@ -40,9 +40,16 @@ async def persist_chat_message(
     attachment_name: str = "",
     attachment_size: int = 0,
     reply_to_id: Optional[int] = None,
-) -> tuple[int, datetime]:
-    """Persist one chat message and optionally run moderation for user messages."""
+) -> tuple[int, datetime, dict]:
+    """Persist one chat message and optionally run moderation for user messages.
+
+    Returns (message_id, created_at, moderation_result). moderation_result is `{}`
+    when moderation didn't run; otherwise it includes `blocked` — True means the
+    message was flagged as medium/high risk and hidden pending admin review
+    (caller must not broadcast it to the room).
+    """
     created_at = created_at or datetime.now(timezone.utc)
+    moderation_result: dict = {}
     async with async_session_factory() as session:
         hidden_at: Optional[datetime] = None
         hidden_reason: Optional[str] = None
@@ -104,18 +111,22 @@ async def persist_chat_message(
             try:
                 from .services.moderation_service import moderate_chat_message
 
-                await moderate_chat_message(
+                moderation_result = await moderate_chat_message(
                     session,
                     message_id=msg.id,
                     user_id=user_id,
                     content=content,
                     source="chat",
                 )
+                # 中/高风险：拦截发送，消息落库但对其他成员隐藏，等管理员审核后再放行。
+                if moderation_result.get("blocked") and hidden_at is None:
+                    msg.hidden_at = datetime.now(timezone.utc)
+                    msg.hidden_reason = "moderation_pending"
             except Exception as exc:
                 print(f"[moderation] analyze error: {exc}")
 
         await session.commit()
-        return msg.id, msg.created_at
+        return msg.id, msg.created_at, moderation_result
 
 
 async def authenticate_ws_user(websocket: WebSocket, auth_data: dict) -> tuple[int, str, str, str]:
@@ -428,7 +439,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
 
                 created_at = datetime.now(timezone.utc)
                 try:
-                    message_id, created_at = await persist_chat_message(
+                    message_id, created_at, moderation_result = await persist_chat_message(
                         room_id=room_id,
                         user_id=user_id,
                         content=content,
@@ -443,6 +454,18 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                 except Exception as exc:
                     print(f"[chat-message-db] save error: {exc}")
                     await websocket.send_json({"type": "error", "message": "消息保存失败，请稍后重试"})
+                    continue
+
+                if moderation_result.get("blocked"):
+                    # 违规内容：不广播给房间任何人（包括发送者自己看到的消息列表），
+                    # 只提醒发送者本人；管理员在审核工作台处理后才会放行或最终驳回。
+                    await websocket.send_json({
+                        "type": "moderation_blocked",
+                        "id": message_id,
+                        "client_id": client_id,
+                        "risk_category": moderation_result.get("risk_category", ""),
+                        "message": "你的发言涉及违规风险，已被系统拦截，需管理员审核通过后才能发送给其他人。",
+                    })
                     continue
 
                 reply_preview = await _load_reply_preview(room_id, reply_to_id)
@@ -546,7 +569,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                 })
                                 reply = workflow_result.get("natural_language_advice", "") or "工作流已完成，但暂无可展示建议。"
                                 persisted = f"[{agent.name}] {reply}"
-                                rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                                rid, ts, _ = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
                                 await manager.broadcast(room_id, {
                                     "type": "agent_reply_done",
                                     "client_id": client_id,
@@ -581,7 +604,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     )
                                 reply = result.get("natural_language_advice", "") or "工作流已完成，但暂无可展示建议。"
                                 persisted = f"[{agent.name}] {reply}"
-                                rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                                rid, ts, _ = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
                                 await manager.broadcast(room_id, {
                                     "type": "agent_reply_done",
                                     "client_id": client_id,
@@ -631,7 +654,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
 
                             reply = "".join(reply_parts).strip() or "（无回复）"
                             persisted = f"[{agent.name}] {reply}"
-                            rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                            rid, ts, _ = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
                             await manager.broadcast(room_id, {
                                 "type": "agent_reply_done",
                                 "client_id": client_id,
@@ -662,7 +685,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                             if not reply:
                                 return
                             persisted = f"[{name}] {reply}"
-                            rid, ts = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
+                            rid, ts, _ = await persist_chat_message(room_id=room_id, user_id=None, content=persisted)
                             await manager.broadcast(room_id, {
                                 "type": "agent_reply", "id": rid, "agent_name": name,
                                 "agent_id": agent_id, "content": persisted, "reply_to": content,

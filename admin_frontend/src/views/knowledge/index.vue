@@ -1,6 +1,5 @@
 <template>
   <div class="knowledge-page page-container">
-    <h2 class="section-title">知识库管理</h2>
     <p class="muted" style="margin:-6px 0 18px;font-size:13px;">
       将政策资讯切片向量化，构建 RAG 检索库，供用户端「政策问答」与「政策解读专员」检索增强使用。
     </p>
@@ -104,7 +103,7 @@ async function rebuild() {
   rebuilding.value = true
   rebuildMsg.value = ''
   try {
-    const res: any = await api.post('/api/v1/knowledge/rebuild', {})
+    const res: any = await api.post('/api/v1/knowledge/rebuild', {}, { timeout: 120000 })
     if (res.code !== 200) throw new Error(res.message || '重建失败')
     rebuildOk.value = true
     rebuildMsg.value = `已索引 ${res.data.documents} 篇文档 / ${res.data.chunks} 个切片`

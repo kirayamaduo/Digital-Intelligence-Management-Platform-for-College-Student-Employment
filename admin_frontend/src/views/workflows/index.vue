@@ -2,7 +2,6 @@
   <div class="workflows-page">
     <div class="toolbar">
       <div>
-        <h2>工作流管理</h2>
         <p>面向大量工作流的库视图。普通创建用于手动定义节点；工作流生成会先产出可编辑草稿，启用后由内置执行器按安全节点自动运行。</p>
       </div>
       <div class="toolbar-actions">

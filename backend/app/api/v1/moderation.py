@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from datetime import datetime, timezone
 
 from ...db.database import get_db
-from ...models.models import ModerationRecord, ChatMessage, User as UserModel
+from ...models.models import ModerationRecord, ChatMessage, ChatRoomMember, User as UserModel, UserStatus
 from ...core.security import require_admin
 
 router = APIRouter(prefix="/api/v1/moderation", tags=["Moderation"])
@@ -38,6 +38,7 @@ async def list_records(
         select(
             ModerationRecord,
             ChatMessage.content.label("message_content"),
+            ChatMessage.hidden_reason.label("message_hidden_reason"),
             UserModel.id.label("user_id"),
             UserModel.username,
             UserModel.nickname,
@@ -62,6 +63,7 @@ async def list_records(
             "analysis": mr.analysis or "",
             "reviewed": mr.reviewed,
             "action_taken": mr.action_taken,
+            "blocked": r.message_hidden_reason == "moderation_pending",
             "username": r.username,
             "nickname": r.nickname,
             "created_at": mr.created_at.isoformat() if mr.created_at else None,
@@ -88,6 +90,7 @@ async def list_pending_records(
         select(
             ModerationRecord,
             ChatMessage.content.label("message_content"),
+            ChatMessage.hidden_reason.label("message_hidden_reason"),
             UserModel.id.label("user_id"),
             UserModel.username,
             UserModel.nickname,
@@ -112,6 +115,7 @@ async def list_pending_records(
             "analysis": mr.analysis or "",
             "reviewed": mr.reviewed,
             "action_taken": mr.action_taken,
+            "blocked": r.message_hidden_reason == "moderation_pending",
             "username": r.username,
             "nickname": r.nickname,
             "created_at": mr.created_at.isoformat() if mr.created_at else None,
@@ -128,7 +132,15 @@ async def take_action(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_admin),
 ):
-    """Take action on a moderation record: ignore, warn, mute, ban."""
+    """处理一条审核记录：ignore（通过）/ warn（警告）/ mute（禁言）/ ban（封号）。
+
+    - 若该消息此前因中/高风险被系统拦截（`hidden_reason == moderation_pending`，
+      对其他成员不可见）：ignore 会真正放行——取消隐藏并广播给房间，消息才第一次
+      送达其他成员；warn/mute/ban 则维持拦截，消息永远不会送达。
+    - 若该消息当时是低风险、已经正常送达（仅留痕待抽查）：ignore 保持原样；
+      warn/mute/ban 视为"事后认定违规"，会撤回该消息（其他成员将不再看到）。
+    - mute/ban 会分别对发言用户在该房间禁言 / 全局封号，不再只是留痕通知。
+    """
     valid_actions = {"ignore", "warn", "mute", "ban"}
     action_type = body.action
     if action_type not in valid_actions:
@@ -138,32 +150,93 @@ async def take_action(
     if not record:
         raise HTTPException(status_code=404, detail="Moderation record not found")
 
+    msg = await db.get(ChatMessage, record.message_id)
+    was_blocked = bool(msg and msg.hidden_reason == "moderation_pending")
+    released = False
+
+    if msg:
+        if action_type == "ignore":
+            if was_blocked:
+                msg.hidden_at = None
+                msg.hidden_reason = None
+                released = True
+        else:
+            # 违规成立：曾被拦截的维持拦截，已送达的转为撤回（对其他成员不再可见）。
+            if msg.hidden_at is None:
+                msg.hidden_at = datetime.now(timezone.utc)
+            msg.hidden_reason = "moderation_rejected"
+
+    sender = await db.get(UserModel, msg.user_id) if msg and msg.user_id else None
+
+    if action_type == "mute" and msg and sender:
+        member = (await db.execute(
+            select(ChatRoomMember).where(
+                ChatRoomMember.room_id == msg.room_id,
+                ChatRoomMember.user_id == msg.user_id,
+            )
+        )).scalar_one_or_none()
+        if member:
+            member.is_muted = True
+    elif action_type == "ban" and sender:
+        sender.status = UserStatus.BANNED
+
     record.reviewed = True
     record.action_taken = action_type
     record.reviewed_at = datetime.now(timezone.utc)
     await db.commit()
 
-    # 通知被处理的发言用户（忽略不通知）
-    if action_type != "ignore":
+    if released and msg:
         try:
-            from ...models.models import ChatMessage
-            from ...services.notification_service import notify
-            msg = await db.get(ChatMessage, record.message_id)
-            if msg and msg.user_id:
-                action_label = {"warn": "警告", "mute": "禁言", "ban": "封禁"}.get(action_type, action_type)
+            from ...services.ws_manager import manager
+            await manager.broadcast(msg.room_id, {
+                "type": "message",
+                "id": msg.id,
+                "room_id": msg.room_id,
+                "user_id": msg.user_id,
+                "username": sender.username if sender else "",
+                "avatar": (sender.avatar or "") if sender else "",
+                "content": msg.content,
+                "message_type": msg.message_type,
+                "attachment_url": msg.attachment_url or "",
+                "attachment_name": msg.attachment_name or "",
+                "attachment_size": msg.attachment_size or 0,
+                "quote": None,
+                "timestamp": msg.created_at.isoformat(),
+                "display_order": msg.id * 10,
+                "client_id": None,
+            })
+        except Exception as exc:  # noqa: BLE001
+            print(f"[moderation] broadcast released message 跳过: {exc}")
+
+    # 通知发言用户
+    try:
+        from ...services.notification_service import notify
+        if msg and msg.user_id:
+            if action_type == "ignore":
+                if was_blocked:
+                    await notify(
+                        db, msg.user_id,
+                        title="你的发言审核通过",
+                        content="你之前被拦截的一条发言经管理员审核通过，已正常发送给其他成员。",
+                        ntype="moderation", link="/chat",
+                    )
+            else:
+                action_label = {"warn": "警告", "mute": "禁言", "ban": "封号"}.get(action_type, action_type)
+                delivery_note = "该消息未能送达其他成员。" if was_blocked else "该消息已被撤回，其他成员将无法再看到。"
                 await notify(
                     db, msg.user_id,
                     title=f"你的发言被处理：{action_label}",
-                    content=f"你在讨论区的一条发言被判定为「{record.risk_category or '违规'}」，已执行{action_label}。请遵守社区规范。",
+                    content=f"你的一条发言被判定为「{record.risk_category or '违规'}」，已执行{action_label}。{delivery_note}请遵守社区规范。",
                     ntype="moderation", link="/chat",
                 )
-        except Exception:
-            pass
+    except Exception:
+        pass
 
     return {"code": 200, "data": {
         "id": record.id,
         "reviewed": record.reviewed,
         "action_taken": record.action_taken,
+        "released": released,
         "message": f"Action '{action_type}' applied",
     }}
 

@@ -1,6 +1,5 @@
 <template>
   <div class="groups-page">
-    <h2 class="section-title">群组管理</h2>
     <p class="muted" style="margin:-6px 0 18px;font-size:13px;">
       对讨论群进行集中治理：发布系统公告、封禁 / 解封、解散群组，以及查看成员、禁言、移出。
     </p>

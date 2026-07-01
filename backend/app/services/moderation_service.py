@@ -30,6 +30,10 @@ KEYWORD_RULES: list[tuple[str, str, list[str]]] = [
 
 LEVEL_ORDER = {"normal": 0, "low": 1, "medium": 2, "high": 3}
 
+# 中/高风险直接拦截发送（不落到其他成员可见的房间），低风险仅留痕供事后抽查，
+# 避免"加我微信"之类的低置信度误判把正常聊天也拦掉。
+BLOCKING_LEVELS = {"medium", "high"}
+
 # 手机号常被用空格/点号打散规避正则（如 "138.1234.5678"、"138 1234 5678"），
 # 去掉常见分隔符后在「紧凑文本」上再做一次匹配，弥补 CONTACT_PATTERNS 里手机号
 # 正则只兼容 "-"/空格分隔的局限。
@@ -68,8 +72,10 @@ def analyze_content_safety(content: str, *, source: str = "chat") -> dict[str, A
 
     if risk_level == "normal":
         analysis = "未命中平台规则，暂不进入人工审核。"
+    elif risk_level in BLOCKING_LEVELS:
+        analysis = f"命中{category}规则：{', '.join(dict.fromkeys(hits))}。来源：{source}。已自动拦截发送，等待管理员审核后才会放行给其他成员。"
     else:
-        analysis = f"命中{category}规则：{', '.join(dict.fromkeys(hits))}。来源：{source}。建议管理员复核上下文后处理。"
+        analysis = f"命中{category}规则：{', '.join(dict.fromkeys(hits))}。来源：{source}。风险较低，已正常发送，建议管理员抽查复核。"
 
     return {
         "risk_level": risk_level,
@@ -77,6 +83,7 @@ def analyze_content_safety(content: str, *, source: str = "chat") -> dict[str, A
         "analysis": analysis,
         "matched_rules": list(dict.fromkeys(hits)),
         "confidence": round(random.uniform(0.82, 0.97), 3) if risk_level != "normal" else 0.7,
+        "blocked": risk_level in BLOCKING_LEVELS,
     }
 
 

@@ -1,5 +1,9 @@
 <template>
   <div class="review-page">
+    <p style="font-size:12.5px;color:var(--text-tertiary);margin:0 0 16px;line-height:1.6;">
+      中/高风险发言现已在发送时自动拦截（不会送达其他成员），仅提醒发言人本人；需在此「通过并放行」后才会真正送达。
+      低风险发言仍照常送达，仅留痕供抽查——对这类记录点「警告/禁言/封号」会追溯撤回该消息。
+    </p>
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);">
       <div class="card stat-card" @click="filterLevel = ''">
         <div class="stat-value">{{ stats.total }}</div>
@@ -36,6 +40,7 @@
             <th>违规类别</th>
             <th>消息内容</th>
             <th>分析</th>
+            <th>拦截状态</th>
             <th>处理状态</th>
             <th>时间</th>
             <th>操作</th>
@@ -59,16 +64,22 @@
               {{ record.analysis || '-' }}
             </td>
             <td>
+              <span v-if="record.blocked" class="tag tag-danger" style="font-size:12px;">
+                {{ record.reviewed ? (record.action_taken === 'ignore' ? '已放行' : '已驳回') : '已拦截·待放行' }}
+              </span>
+              <span v-else style="font-size:13px;color:var(--text-tertiary);">未拦截（已送达）</span>
+            </td>
+            <td>
               <span v-if="record.reviewed" style="color:var(--success);font-size:13px;">已处理</span>
               <span v-else style="color:var(--warning);font-size:13px;">待审核</span>
             </td>
             <td style="font-size:13px;color:var(--text-tertiary);">{{ formatDate(record.created_at) }}</td>
             <td>
               <template v-if="!record.reviewed">
-                <button class="btn btn-text btn-sm" style="color:var(--success);" @click="takeAction(record.id, 'ignore')">通过</button>
-                <button class="btn btn-text btn-sm" style="color:var(--warning);" @click="takeAction(record.id, 'warn')">警告</button>
-                <button class="btn btn-text btn-sm" style="color:var(--danger);" @click="takeAction(record.id, 'mute')">禁言</button>
-                <button class="btn btn-text btn-sm" style="color:var(--danger);" @click="takeAction(record.id, 'ban')">封号</button>
+                <button class="btn btn-text btn-sm" style="color:var(--success);" :title="record.blocked ? '内容无问题，放行发送给其他成员' : '内容无问题，无需处理'" @click="takeAction(record.id, 'ignore')">{{ record.blocked ? '通过并放行' : '通过' }}</button>
+                <button class="btn btn-text btn-sm" style="color:var(--warning);" title="判定违规：警告用户，消息不会送达/将被撤回" @click="takeAction(record.id, 'warn')">警告</button>
+                <button class="btn btn-text btn-sm" style="color:var(--danger);" title="判定违规：禁言该用户在本群/单聊的发言" @click="takeAction(record.id, 'mute')">禁言</button>
+                <button class="btn btn-text btn-sm" style="color:var(--danger);" title="判定违规：封禁该用户账号" @click="takeAction(record.id, 'ban')">封号</button>
               </template>
               <span v-else style="font-size:13px;color:var(--text-tertiary);font-family:var(--font-sans);">
                 {{ actionLabels[record.action_taken] || record.action_taken }}
@@ -76,7 +87,7 @@
             </td>
           </tr>
           <tr v-if="records.length === 0">
-            <td colspan="8" style="text-align:center;padding:48px;color:var(--text-tertiary);">暂无审核记录</td>
+            <td colspan="9" style="text-align:center;padding:48px;color:var(--text-tertiary);">暂无审核记录</td>
           </tr>
         </tbody>
       </table>
@@ -123,7 +134,7 @@ const riskLabels: Record<string, string> = {
 }
 
 const actionLabels: Record<string, string> = {
-  ignore: '已通过', warn: '已警告', mute: '已禁言', ban: '已封号',
+  ignore: '已通过/放行', warn: '已警告并驳回', mute: '已禁言并驳回', ban: '已封号并驳回',
 }
 
 async function fetchRecords() {

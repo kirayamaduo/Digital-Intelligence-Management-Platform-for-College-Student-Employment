@@ -128,11 +128,18 @@ def _normalize_education(value: str | None) -> str:
     return text
 
 
-def _aggregate_dimension(rows, normalizer, fallback: str, limit: int | None = None) -> list[dict]:
+def _aggregate_dimension(
+    rows, normalizer, fallback: str, limit: int | None = None, exclude: set[str] | None = None
+) -> list[dict]:
     bucket: dict[str, int] = {}
     for value, count in rows:
         name = normalizer(value) if normalizer else _clean_dim(value, fallback)
         bucket[name] = bucket.get(name, 0) + int(count or 0)
+    if exclude:
+        # 城市等地理维度里的“未知”不是一个真实地点，留在榜单/地图里只是噪声，
+        # 挤占真实城市的展示位——这里从可视化聚合里剔除，但不影响 DWD 明细数据本身。
+        for name in exclude:
+            bucket.pop(name, None)
     items = [{"name": name, "value": value} for name, value in bucket.items()]
     items.sort(key=lambda item: item["value"], reverse=True)
     return items[:limit] if limit else items
@@ -241,7 +248,7 @@ async def get_warehouse_overview(
         .group_by(DwdJobPost.city)
         .order_by(func.count(DwdJobPost.id).desc())
     )).all()
-    city_dist = _aggregate_dimension(city_rows, _normalize_city, "未知", 10)
+    city_dist = _aggregate_dimension(city_rows, _normalize_city, "未知", 10, exclude={"未知"})
 
     cat_rows = (await db.execute(
         select(DwdJobPost.category, func.count(DwdJobPost.id))
@@ -335,7 +342,7 @@ async def get_location_stats(
     )).all()
     stats = [
         LocationStat(city=item["name"], count=item["value"], longitude=None, latitude=None)
-        for item in _aggregate_dimension(rows, _normalize_city, "未知", 20)
+        for item in _aggregate_dimension(rows, _normalize_city, "未知", 20, exclude={"未知"})
     ]
     return ApiResponse(data=[s.model_dump() for s in stats])
 

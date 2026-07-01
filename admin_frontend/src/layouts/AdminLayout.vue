@@ -155,7 +155,6 @@ const pageTitle = computed(() => {
     '/agents': '数字员工管理',
     '/workflows': '工作流管理',
     '/review': '内容审核',
-    '/review': '内容审核',
     '/opinion': '智能舆情分析',
     '/chat': '就业讨论群',
     '/groups': '群组管理',

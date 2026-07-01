@@ -1,6 +1,7 @@
 """AI大模型服务 - LLM分发层"""
 from typing import Any, AsyncIterator, Optional
 import asyncio
+import time
 import httpx
 import json
 from ..core.config import settings
@@ -12,6 +13,9 @@ class LLMService:
     INVALID_KEYS = frozenset({"your-key-here", "sk-your-key", "", "none"})
 
     def __init__(self):
+        # Ollama Embeddings 短期熔断：服务不在线时避免每个知识切片都重复等待一次网络超时
+        # （知识库重建可能有几百个切片，逐个等 30s 会直接把重建请求拖到前端/网关超时）。
+        self._ollama_embed_offline_until: float = 0.0
         self.providers = {
             "deepseek": {
                 "api_key": settings.DEEPSEEK_API_KEY or "",
@@ -92,23 +96,32 @@ class LLMService:
             return {"online": False, "models": [], "error": str(exc)[:200]}
 
     async def embed_text(self, text: str, model: Optional[str] = None) -> list[float]:
-        """调用 Ollama OpenAI 兼容 Embeddings 接口；失败时返回空列表。"""
+        """调用 Ollama OpenAI 兼容 Embeddings 接口；失败时返回空列表。
+
+        带短期熔断：一旦探测到 Ollama 不在线，60s 内直接跳过网络请求（回退哈希向量），
+        避免批量重建知识库时对着不在线的服务逐条切片等超时，拖垮整个重建请求。
+        """
         embed_model = model or settings.OLLAMA_EMBEDDING_MODEL
         if not embed_model:
             return []
+        now = time.monotonic()
+        if now < self._ollama_embed_offline_until:
+            return []
         base = settings.OLLAMA_BASE_URL.rstrip("/")
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
+            async with httpx.AsyncClient(timeout=8) as client:
                 resp = await client.post(
                     f"{base}/embeddings",
                     json={"model": embed_model, "input": text},
                 )
                 if resp.status_code != 200:
+                    self._ollama_embed_offline_until = time.monotonic() + 60
                     return []
                 data = resp.json()
                 emb = data.get("data", [{}])[0].get("embedding")
                 return [float(x) for x in emb] if emb else []
         except Exception:
+            self._ollama_embed_offline_until = time.monotonic() + 60
             return []
 
     def _demo_response(self, messages: list[dict]) -> str:

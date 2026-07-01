@@ -1,6 +1,5 @@
 <template>
   <div class="warehouse-page page-container">
-    <h2 class="section-title">数据仓库</h2>
     <p class="muted" style="margin:-6px 0 18px;font-size:13px;">
       ODS（原始采集）→ DWD（清洗明细）→ DWS（主题汇总）三层数仓的规模与分布概览。
     </p>

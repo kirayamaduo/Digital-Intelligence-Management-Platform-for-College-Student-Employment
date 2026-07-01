@@ -1,6 +1,5 @@
 <template>
   <div class="query-logs-page">
-    <h2 class="section-title">智能问数日志</h2>
     <p class="muted" style="margin-bottom:16px;font-size:13px;">
       查看全站用户的自然语言问数记录、生成 SQL 与执行结果（管理员 FR-QUERY-007）。
     </p>

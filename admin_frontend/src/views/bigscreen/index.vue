@@ -150,7 +150,9 @@ function drawWorldGeoJson(
   const features = Array.isArray(geojson?.features) ? geojson.features : []
   features.forEach((feature: any) => {
     const adminName = String(feature?.properties?.ADMIN || feature?.properties?.NAME || '')
-    if (chinaOnly && adminName !== 'China') return
+    // Natural Earth 把台湾拆成独立 Admin-0 要素（ADMIN: 'Taiwan'），
+    // 标红时需要一并包含，否则地图上台湾会缺色，看起来像"漏标"。
+    if (chinaOnly && adminName !== 'China' && adminName !== 'Taiwan') return
     const geometry = feature?.geometry
     if (!geometry) return
     const polygons = geometry.type === 'Polygon'

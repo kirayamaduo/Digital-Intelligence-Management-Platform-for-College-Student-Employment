@@ -1,6 +1,5 @@
 <template>
   <div class="llm-usage-page">
-    <h2 class="section-title">Token 用量统计</h2>
     <p class="muted" style="margin:-6px 0 18px;font-size:13px;">
       统计近 {{ days }} 天 LLM API 调用量与估算成本（基于官方单价近似值，仅供运营参考）。
     </p>

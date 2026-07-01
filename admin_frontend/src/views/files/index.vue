@@ -1,6 +1,5 @@
 <template>
   <div class="files-page">
-    <h2 class="section-title">文件管理</h2>
     <p class="muted" style="margin:-6px 0 18px;font-size:13px;">
       聊天与上传文件按内容哈希去重存储，同一份内容只保留一份磁盘副本，重复上传只累加引用次数。
     </p>

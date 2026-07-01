@@ -114,6 +114,9 @@
           <button class="quote-bar-close" @click="cancelQuote" aria-label="取消引用">✕</button>
         </div>
         <p v-if="uploadError" style="color:var(--danger);font-size:12px;padding:0 24px;margin:6px 0 0;">{{ uploadError }}</p>
+        <p v-if="moderationNotice" class="moderation-notice">
+          ⚠️ {{ moderationNotice }}
+        </p>
         <div v-if="pendingImages.length" class="pending-strip">
           <div v-for="img in pendingImages" :key="img.id" class="pending-thumb">
             <img :src="img.previewUrl" alt="待发送图片" />
@@ -199,6 +202,8 @@ const current = ref<any>(null)
 const members = ref<any[]>([])
 const messages = ref<any[]>([])
 const newMessage = ref('')
+const moderationNotice = ref('')
+let pendingModerationText: { clientId: string; text: string } | null = null
 const agents = ref<any[]>([])
 const msgBox = ref<HTMLDivElement>()
 const showCreate = ref(false)
@@ -317,6 +322,9 @@ function connectWS(roomId: number) {
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
+      if (pendingModerationText && data.client_id === pendingModerationText.clientId) {
+        pendingModerationText = null
+      }
       upsert({
         id: data.id,
         client_id: data.client_id,
@@ -330,6 +338,13 @@ function connectWS(roomId: number) {
         created_at: data.timestamp,
         display_order: data.display_order,
       })
+    } else if (data.type === 'moderation_blocked') {
+      moderationNotice.value = data.message || '你的发言涉及违规风险，已被系统拦截，需管理员审核通过后才能发送给其他人。'
+      // 把被拦截的文字还给输入框，方便修改后再发，而不是让用户以为消息凭空消失
+      if (pendingModerationText && pendingModerationText.clientId === data.client_id && !newMessage.value.trim()) {
+        newMessage.value = pendingModerationText.text
+      }
+      pendingModerationText = null
     } else if (data.type === 'recall') {
       const idx = messages.value.findIndex(m => m.id === data.id)
       if (idx >= 0) {
@@ -398,6 +413,7 @@ async function send() {
   const hasText = !!newMessage.value.trim()
   if (!hasText && !pendingImages.value.length) return
 
+  moderationNotice.value = ''
   sending.value = true
   try {
     // 先按顺序把暂存图片逐张上传并发送
@@ -414,11 +430,13 @@ async function send() {
     // 再发文字（如果有）
     if (hasText && ws && wsConnected.value) {
       localMessageSeq += 1
+      const clientId = `user-msg-${Date.now()}-${localMessageSeq}`
+      pendingModerationText = { clientId, text: newMessage.value }
       ws.send(JSON.stringify({
         type: 'message',
         message_type: 'text',
         content: newMessage.value,
-        client_id: `user-msg-${Date.now()}-${localMessageSeq}`,
+        client_id: clientId,
         reply_to_id: quoting.value?.id || null,
       }))
       newMessage.value = ''
@@ -911,6 +929,16 @@ onUnmounted(() => { if (ws) ws.close(); clearPendingImages(); document.removeEve
   background: rgba(0, 0, 0, 0.45);
 }
 .pending-mask-error { background: rgba(200, 60, 40, 0.6); }
+.moderation-notice {
+  margin: 6px 24px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(200, 60, 40, 0.08);
+  border: 1px solid rgba(200, 60, 40, 0.28);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
 .pending-remove {
   position: absolute;
   top: 2px;
