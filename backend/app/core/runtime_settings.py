@@ -20,6 +20,9 @@ DEFAULTS = {
     "enable_auto_group_match": True,
     "auto_match_tags": ["target_city", "target_position", "major"],
     "scheduler_enabled": True,             # 数据采集定时调度总开关
+    "relay_token_version": 0,              # 转发助手令牌版本号，重置令牌时+1使旧令牌失效，0=从未生成过
+    "relay_token_issued_at": "",           # 最近一次生成转发令牌的时间（审计展示，不影响校验）
+    "relay_token_issued_by": "",           # 最近一次生成转发令牌的管理员用户名
 }
 
 _cache: dict = dict(DEFAULTS)

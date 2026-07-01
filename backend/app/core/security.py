@@ -46,6 +46,18 @@ def create_token_pair(user_id: int, role: str) -> Tuple[str, str]:
     return create_access_token(data), create_refresh_token(data)
 
 
+def create_relay_token(user_id: int, version: int) -> str:
+    """转发助手令牌：不复用登录会话的短期 access token，长有效期（约10年），
+    通过 `ver` 与 runtime_settings.relay_token_version 比对实现"重置即失效"，不需要黑名单。"""
+    to_encode = {
+        "sub": str(user_id),
+        "type": "relay",
+        "ver": version,
+        "exp": datetime.now(timezone.utc) + timedelta(days=3650),
+    }
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> dict:

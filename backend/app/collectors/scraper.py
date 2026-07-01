@@ -58,6 +58,14 @@ def _proxy_mode_for_source(source) -> str:
     return mode if mode in ("auto", "always", "never") else "auto"
 
 
+def _relay_mode_for_source(source) -> str:
+    """auto=直连（和可选代理）都失败时，若管理员本机转发助手在线则最后试一次；never=不使用转发助手。"""
+    if source is None:
+        return "auto"
+    mode = str(_source_selector_config(source).get("relay_mode") or "auto").strip().lower()
+    return mode if mode in ("auto", "never") else "auto"
+
+
 def _looks_like_network_error(message: str) -> bool:
     low = (message or "").lower()
     return any(hint in low for hint in _NETWORK_ERROR_HINTS)
@@ -120,7 +128,29 @@ async def _fetch_html_with_fallback(
                 "network_profile": "error", "used_proxy": bool(proxy),
             }
 
+    relay_mode = _relay_mode_for_source(source)
+    tried_relay = False
+    if relay_mode != "never":
+        from ..services import relay_service
+        if relay_service.registry.is_available():
+            tried_relay = True
+            relay_result = await relay_service.registry.request_fetch(url, headers=request_headers, timeout=timeout)
+            if relay_result.get("available") and not relay_result.get("error"):
+                return {
+                    "html": relay_result.get("text") or "",
+                    "status": relay_result.get("status_code"),
+                    "final_url": url,
+                    "error": None,
+                    "network_profile": "relay",
+                    "used_proxy": False,
+                    "via_relay": True,
+                }
+
     hint = "已尝试代理仍无法连接" if tried_proxy else "未配置代理"
+    if tried_relay:
+        hint += "；转发助手在线但抓取失败或超时"
+    elif relay_mode != "never":
+        hint += "；转发助手当前离线"
     return {
         "html": "", "status": None, "final_url": url,
         "error": f"网络不可达: {url}（TCP连接超时/被拒绝，疑似目标站点按IP段屏蔽了云服务器出口，并非页面反爬；{hint}）",
@@ -654,7 +684,7 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
     except Exception as e:
         await db.rollback()
         return {"found": 0, "inserted": 0, "error": str(e)[:200], "type": "job"}
-    return {"found": len(jobs), "inserted": len(jobs), "via": via, "type": "job"}
+    return {"found": len(jobs), "inserted": len(jobs), "via": via, "via_relay": fetched.get("via_relay", False), "type": "job"}
 
 
 async def _fetch_page_with_browser(url: str, wait_ms: int = 1200, *, proxy: Optional[str] = None) -> dict:
@@ -721,7 +751,10 @@ async def _fetch_page_with_browser(url: str, wait_ms: int = 1200, *, proxy: Opti
 
 
 async def _fetch_page_with_browser_fallback(url: str, wait_ms: int = 1200, *, source=None) -> dict:
-    """浏览器渲染版的代理回退：直连遇到网络层错误时，若配置了代理则自动重试一次。"""
+    """浏览器渲染版的代理回退：直连遇到网络层错误时，若配置了代理则自动重试一次；
+    仍失败则在转发助手在线时，最后尝试让助手做一次纯 HTTP 抓取（不在助手本机跑无头浏览器）。
+    这种情况下返回的 html 未经 JS 渲染，通过 via_relay/rendered=False 如实标记，
+    避免让上层误以为这是一次完整的浏览器渲染结果。"""
     proxy_mode = _proxy_mode_for_source(source)
     configured_proxy = _configured_proxy_url() if proxy_mode != "never" else None
 
@@ -729,11 +762,36 @@ async def _fetch_page_with_browser_fallback(url: str, wait_ms: int = 1200, *, so
         return await _fetch_page_with_browser(url, wait_ms, proxy=configured_proxy)
 
     first = await _fetch_page_with_browser(url, wait_ms)
-    if not first.get("error") or not first.get("network_error") or proxy_mode != "auto" or not configured_proxy:
+    if not first.get("error") or not first.get("network_error"):
         return first
-    retried = await _fetch_page_with_browser(url, wait_ms, proxy=configured_proxy)
-    if retried.get("error"):
-        retried["error"] = f"直连与代理均无法渲染该页面：{retried['error']}"
+
+    retried = first
+    if proxy_mode == "auto" and configured_proxy:
+        retried = await _fetch_page_with_browser(url, wait_ms, proxy=configured_proxy)
+        if retried.get("error"):
+            retried["error"] = f"直连与代理均无法渲染该页面：{retried['error']}"
+        if not retried.get("error") or not retried.get("network_error"):
+            return retried
+
+    relay_mode = _relay_mode_for_source(source)
+    if relay_mode != "never":
+        from ..services import relay_service
+        if relay_service.registry.is_available():
+            relay_result = await relay_service.registry.request_fetch(
+                url, headers={"User-Agent": settings.DEFAULT_USER_AGENT}, timeout=_effective_timeout(),
+            )
+            if relay_result.get("available") and not relay_result.get("error"):
+                return {
+                    "html": relay_result.get("text") or "",
+                    "status": relay_result.get("status_code"),
+                    "error": None,
+                    "used_proxy": False,
+                    "via_relay": True,
+                    "rendered": False,
+                }
+            retried["error"] = f"{retried.get('error')}；转发助手在线但抓取失败或超时"
+        else:
+            retried["error"] = f"{retried.get('error')}；转发助手当前离线"
     return retried
 
 
@@ -789,12 +847,13 @@ def _sort_articles_for_stable_history(articles: list[dict]) -> list[dict]:
 async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
     """Browser-rendered crawler for public policy/news pages."""
     rendered = await _fetch_page_with_browser_fallback(source.url, source=source)
+    was_rendered = rendered.get("rendered", True)
     if rendered.get("error"):
         return {
             "found": 0,
             "inserted": 0,
             "error": rendered["error"],
-            "rendered": True,
+            "rendered": was_rendered,
             "type": "article",
             "source": source.name,
         }
@@ -805,7 +864,7 @@ async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
             "inserted": 0,
             "blocked": True,
             "error": "页面渲染后仍疑似为空壳、登录页或验证码页，已停止入库",
-            "rendered": True,
+            "rendered": was_rendered,
             "type": "article",
             "source": source.name,
         }
@@ -824,7 +883,8 @@ async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
     articles = _sort_articles_for_stable_history(articles)
     result = await _add_article_records(source, db, articles)
     result.update({
-        "rendered": True,
+        "rendered": was_rendered,
+        "via_relay": rendered.get("via_relay", False),
         "source": source.name,
         "status": rendered.get("status"),
         "pages": page_count,
@@ -836,12 +896,13 @@ async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
 async def _scrape_browser_jobs(source: DataSource, db: AsyncSession) -> dict:
     """Browser-rendered crawler for public job pages that need JS rendering."""
     rendered = await _fetch_page_with_browser_fallback(source.url, source=source)
+    was_rendered = rendered.get("rendered", True)
     if rendered.get("error"):
         return {
             "found": 0,
             "inserted": 0,
             "error": rendered["error"],
-            "rendered": True,
+            "rendered": was_rendered,
             "type": "job",
             "source": source.name,
         }
@@ -852,7 +913,7 @@ async def _scrape_browser_jobs(source: DataSource, db: AsyncSession) -> dict:
             "inserted": 0,
             "blocked": True,
             "error": "页面渲染后仍疑似为空壳、登录页或验证码页，已停止入库",
-            "rendered": True,
+            "rendered": was_rendered,
             "type": "job",
             "source": source.name,
         }
@@ -863,7 +924,13 @@ async def _scrape_browser_jobs(source: DataSource, db: AsyncSession) -> dict:
         jobs = _regex_fallback_jobs(text, source.name, source.url)
         via = "regex"
     result = await _add_job_records(source, db, jobs, source.url)
-    result.update({"rendered": True, "via": via, "source": source.name, "status": rendered.get("status")})
+    result.update({
+        "rendered": was_rendered,
+        "via_relay": rendered.get("via_relay", False),
+        "via": via,
+        "source": source.name,
+        "status": rendered.get("status"),
+    })
     return result
 
 

@@ -1,34 +1,28 @@
-"""采集执行器 — 单数据源「采集 → 自动清洗 → 质量评估 → 告警」的统一入口。
+"""Unified collection runner: collect -> auto-clean -> quality gate -> alert."""
 
-被两处复用：
-- 管理端手动触发（datacollection.trigger_scrape）
-- 定时调度器（scheduler.tick）按 frequency 自动采集
-
-把原先散在 API 里的清洗钩子集中到这里，并补上数据质量告警：当一次采集的
-失败率（清洗 errors + 抓取失败）或重复率过高时，向管理员推送站内通知。
-"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sqlalchemy import delete, func
+from ..models.models import (
+    CollectionTask,
+    DataSource,
+    DwdJobPost,
+    DwsLocationStats,
+    DwsSourceDailyStats,
+    OddsCollectedRecord,
+)
 
-from ..models.models import CollectionTask, DataSource, OddsCollectedRecord, DwdJobPost, DwsLocationStats, DwsSourceDailyStats
-
-# 质量告警阈值
-ALERT_MIN_SAMPLE = 5       # 样本过小不告警，避免噪声
-CLEAN_ERROR_RATE = 0.30    # 清洗错误率超过 30% 告警
-DUP_RATE = 0.60            # 重复率超过 60% 告警（说明采集源在重复产出）
+ALERT_MIN_SAMPLE = 5
+CLEAN_ERROR_RATE = 0.30
+DUP_RATE = 0.60
 
 _JOB_TYPES = ("mock_job", "job", "real_job")
-
-# 网络冷却：只有「排除代理重试后依然网络不可达」的数据源才会被冷却跳过轮询，
-# 避免误伤 HTTP 层反爬（已有 AI 生成配方在跟进）或临时慢的源。
 _COOLDOWN_AFTER_TIMEOUTS = 2
 _COOLDOWN_HOURS = 6
 
@@ -44,17 +38,20 @@ def _source_config_with_failure(
     network_profile: Optional[str],
     error_message: str,
     now: datetime,
+    via_relay: bool = False,
 ) -> dict:
     cfg = dict(source_config or {})
-    if network_profile:
-        cfg["network_profile"] = network_profile
     if status == "success":
         cfg.pop("consecutive_timeout_count", None)
         cfg.pop("cooldown_until", None)
         cfg.pop("last_failure_reason", None)
+        cfg.pop("network_profile", None)  # 成功即代表当前可达，清掉上次失败留下的“不可达”旧标记
+        cfg["last_fetch_via"] = "relay" if via_relay else "direct"
         return cfg
+    if network_profile:
+        cfg["network_profile"] = network_profile
 
-    cfg["last_failure_reason"] = (error_message or "采集失败")[:300]
+    cfg["last_failure_reason"] = (error_message or "collection failed")[:300]
     if network_profile == "unreachable":
         count = int(cfg.get("consecutive_timeout_count") or 0) + 1
         cfg["consecutive_timeout_count"] = count
@@ -71,12 +68,7 @@ def _local_stat_date():
 
 
 def _source_snapshot(source: DataSource) -> SimpleNamespace:
-    """Return a plain object for scraper use.
-
-    Scrapers may commit while running. Keeping an ORM DataSource instance alive
-    across those commits is fragile under AsyncSession because later attribute
-    access can attempt implicit IO and raise greenlet_spawn errors.
-    """
+    """Detach source fields before scraper commits to avoid implicit async IO."""
     return SimpleNamespace(
         id=source.id,
         name=source.name,
@@ -92,7 +84,7 @@ def _source_snapshot(source: DataSource) -> SimpleNamespace:
 
 
 async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
-    """清洗本次采集新增、未处理的 ODS 记录，返回清洗统计。"""
+    """Clean newly collected job-like ODS records for one source."""
     from .cleaner import batch_clean_and_save
     from .data_cleaning_router import job_payload
 
@@ -106,13 +98,17 @@ async def _auto_clean(db: AsyncSession, source_id: int) -> Optional[dict]:
             .limit(200)
         )
     ).scalars().all()
+
     input_records: list[dict] = []
     for item in raw_items:
         data = job_payload(item)
         if not data:
             continue
+        data["_ods_id"] = item.id
+        data["_raw_preview"] = (item.raw_content or "")[:300]
         input_records.append(data)
         item.processed = True
+
     if not input_records:
         return None
     return await batch_clean_and_save(db, input_records)
@@ -127,6 +123,7 @@ async def _route_uncleaned_records(
     scrape: dict,
     clean_stats: Optional[dict],
 ) -> None:
+    """Route only collected-but-not-cleanable data to the cleaning task board."""
     from .data_cleaning_router import classify_raw_record, create_cleaning_task, samples_from_records
 
     raw_items = (
@@ -146,9 +143,28 @@ async def _route_uncleaned_records(
             source_id=source_id,
             task_id=task_id,
             data_type="unknown",
-            title=f"{source_name} 未识别数据清洗策略",
-            reason="采集成功但未匹配现有岗位/资讯/知识库清洗链路，需要管理员与 AI 生成新策略。",
+            title=f"{source_name} unclassified collected records",
+            reason="Collection succeeded, but these records did not match an existing job/article/knowledge cleaning route.",
             samples=samples_from_records(unknown_items),
+            priority="high",
+            recommended_workflow="agent_generate_cleaning_workflow",
+        )
+
+    failed_samples: list[dict] = []
+    if clean_stats:
+        failed_samples = [
+            *(clean_stats.get("failed_samples") or []),
+            *(clean_stats.get("rejected_samples") or []),
+        ]
+    if failed_samples:
+        await create_cleaning_task(
+            db,
+            source_id=source_id,
+            task_id=task_id,
+            data_type="job",
+            title=f"{source_name} auto cleaning failed records",
+            reason="Collection succeeded, but some records failed automatic cleaning or quality gates. Admin and AI should create a new reusable cleaning strategy.",
+            samples=failed_samples,
             priority="high",
             recommended_workflow="agent_generate_cleaning_workflow",
         )
@@ -163,58 +179,41 @@ async def _route_uncleaned_records(
                 source_id=source_id,
                 task_id=task_id,
                 data_type="job",
-                title=f"{source_name} 岗位清洗质量复核",
-                reason=f"自动清洗质量门禁未通过：错误 {errors}/{total}，重复 {duplicates}/{total}。",
-                samples=[],
+                title=f"{source_name} job cleaning quality review",
+                reason=f"Automatic cleaning quality gate failed: errors {errors}/{total}, duplicates {duplicates}/{total}.",
+                samples=failed_samples,
                 priority="high",
                 recommended_workflow="clean_internal_job_pipeline_agent",
             )
 
-    if scrape.get("error") and not scrape.get("inserted"):
-        data_type = "crawl" if scrape.get("blocked") else (scrape.get("type") or "unknown")
-        await create_cleaning_task(
-            db,
-            source_id=source_id,
-            task_id=task_id,
-            data_type=data_type,
-            title=f"{source_name} 数据策略待制定",
-            reason=(scrape.get("error") or "未匹配现有自动入库链路，需要调整采集或清洗策略。")[:500],
-            samples=[],
-            priority="high",
-            recommended_workflow="agent_generate_collection_workflow",
-        )
-
 
 async def _maybe_alert(db: AsyncSession, source_name: str, scrape: dict, clean: Optional[dict]) -> Optional[str]:
-    """根据采集/清洗结果评估数据质量，必要时通知管理员。返回告警文案（无则 None）。"""
+    """Notify admins about collection or cleaning quality issues."""
     from .notification_service import notify_admins
 
     reason: Optional[str] = None
-
-    # 1) 抓取被反爬拦截或直接失败
     if scrape.get("blocked"):
-        reason = scrape.get("error") or "目标站点疑似反爬，未采集到数据"
+        reason = scrape.get("error") or "target site blocked collection"
     elif scrape.get("error") and not scrape.get("inserted"):
         reason = scrape.get("error")
 
-    # 2) 清洗质量
     if reason is None and clean:
         total = clean.get("total", 0) or 0
         if total >= ALERT_MIN_SAMPLE:
             errors = clean.get("errors", 0) or 0
             dups = clean.get("duplicates_skipped", 0) or 0
             if errors / total > CLEAN_ERROR_RATE:
-                reason = f"清洗错误率偏高（{errors}/{total}），疑似源页面结构变化"
+                reason = f"cleaning error rate is high ({errors}/{total})"
             elif dups / total > DUP_RATE:
-                reason = f"重复率偏高（{dups}/{total}），采集源可能重复产出"
+                reason = f"duplicate rate is high ({dups}/{total})"
 
     if reason is None:
         return None
 
     await notify_admins(
         db,
-        title=f"数据质量告警 · {source_name}",
-        content=f"数据源「{source_name}」采集质量异常：{reason}",
+        title=f"Data quality alert - {source_name}",
+        content=f"Data source '{source_name}' needs attention: {reason}",
         ntype="crawl",
         link="/datacollection",
     )
@@ -249,11 +248,11 @@ async def _refresh_dws(db: AsyncSession, source_id: int, source_name: str, statu
     ).all()
     await db.execute(delete(DwsLocationStats).where(DwsLocationStats.stat_date == stat_date))
     for city, count in city_rows:
-        db.add(DwsLocationStats(stat_date=stat_date, city=city or "未知", job_count=int(count or 0)))
+        db.add(DwsLocationStats(stat_date=stat_date, city=city or "unknown", job_count=int(count or 0)))
 
 
 async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger: str = "manual") -> dict:
-    """执行一次数据源采集，落任务记录、自动清洗、质量告警；返回结果摘要。"""
+    """Run one source collection and its downstream auto-cleaning workflow."""
     from ..collectors.scraper import run_scraper
 
     source_id = source.id
@@ -261,6 +260,7 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     source_scraper_type = source.scraper_type
     source_config = dict(source.selector_config or {})
     scraper_source = _source_snapshot(source)
+
     task = CollectionTask(source_id=source_id, status="running", started_at=_now())
     db.add(task)
     await db.flush()
@@ -290,6 +290,7 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
             network_profile=scrape.get("network_profile"),
             error_message=error_message,
             now=finished_at,
+            via_relay=bool(scrape.get("via_relay")),
         )
         await db.execute(
             update(CollectionTask)
@@ -354,6 +355,7 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
             "duplicates_skipped": clean_stats.get("duplicates_skipped", 0),
             "rejected_non_job": clean_stats.get("rejected_non_job", 0),
             "errors": clean_stats.get("errors", 0),
+            "quality_gate": clean_stats.get("quality_gate"),
         } if clean_stats else None,
         "alert": alert,
         "trigger": trigger,

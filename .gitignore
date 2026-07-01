@@ -17,6 +17,7 @@ dist-ssr/
 # ---- Environment / secrets ----
 .env
 .env.*
+!.env.example
 
 # ---- Local databases ----
 *.db

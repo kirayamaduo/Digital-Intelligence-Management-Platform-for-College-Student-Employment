@@ -127,6 +127,7 @@
               <span class="status-dot" :class="sourceStatusClass(source)"></span>
               {{ sourceStatusText(source) }}
               <div v-if="source.last_failure_reason" class="source-hint">{{ source.last_failure_reason }}</div>
+              <div v-else-if="source.last_fetch_via === 'relay'" class="source-hint">上次通过本机转发助手抓取成功</div>
             </td>
             <td class="muted">{{ formatDate(source.last_run_at) }}</td>
             <td class="muted">{{ nextRunText(source) }}</td>
@@ -208,6 +209,10 @@
           <strong>{{ probeResult.ok ? '可采集' : '暂不可采集' }}</strong>
           <span>{{ probeResult.ok ? `解析到 ${probeResult.articles_found} 条，采样 ${probeResult.pages_sampled}/${probeResult.pages_detected} 页` : probeResult.error }}</span>
         </div>
+        <div v-if="probeResult?.classification || probeResult?.anti_crawl_action" class="probe-result" :class="{ failed: probeResult?.needs_anti_crawl }">
+          <strong>反爬判断</strong>
+          <span>{{ antiCrawlProbeText }}</span>
+        </div>
         <div v-if="probeResult?.samples?.length" class="sample-list">
           <div v-for="item in probeResult.samples" :key="item.url || item.title" class="sample-item">
             <strong>{{ item.title }}</strong>
@@ -234,6 +239,21 @@ const showProbe = ref(false)
 const probeBusy = ref(false)
 const probeForm = reactive({ url: 'https://www.gov.cn/zhengce/', max_pages: 3 })
 const probeResult = ref<any>(null)
+const antiCrawlProbeText = computed(() => {
+  const result = probeResult.value || {}
+  if (result.classification === 'missing_runtime') return '浏览器运行环境缺失，请先安装或修复 Playwright/Chromium'
+  if (result.classification === 'parse_empty') return '页面可打开，但未识别到有效文章链接，需要补充解析规则'
+  if (result.anti_crawl_action === 'allow_with_recipe') {
+    return result.validation?.improved
+      ? '疑似反爬，已触发反反爬工作流并验证有改善'
+      : '疑似反爬，已生成反反爬方案，建议人工复核后入库'
+  }
+  if (result.classification === 'login_wall') return '站点需要登录，不适合自动公开采集'
+  if (result.classification === 'network_unreachable') return '网络不可达，建议检查服务器出口或代理配置'
+  if (result.classification === 'network_error') return '网络异常，建议重试或换代理'
+  if (result.classification === 'anti_bot') return '疑似反爬，已进入配方生成流程'
+  return result.ok ? '未发现明显反爬阻断' : '未触发反反爬工作流'
+})
 
 const newSource = reactive({
   name: '',

@@ -251,6 +251,54 @@ async def update_settings(
     return {"code": 200, "message": "设置已更新", "data": data}
 
 
+# ----- 管理员本机转发代理（relay agent）-----
+# 网络层被目标站点按 IP 段屏蔽时，把抓取任务转发给管理员本机运行的 tools/relay_agent/，
+# 用其真实出口 IP 完成请求，不涉及任何代理/翻墙服务。令牌与登录会话完全独立。
+
+@router.get("/relay/status")
+async def get_relay_status(
+    admin: dict = Depends(require_admin),
+):
+    """转发助手在线状态 + 最近一次令牌生成的审计信息（不回显令牌明文）。"""
+    from ...services import relay_service
+
+    data = relay_service.registry.status()
+    data["token_issued"] = int(runtime_settings.get("relay_token_version", 0) or 0) > 0
+    data["token_issued_at"] = runtime_settings.get("relay_token_issued_at", "")
+    data["token_issued_by"] = runtime_settings.get("relay_token_issued_by", "")
+    return {"code": 200, "data": data}
+
+
+@router.post("/relay/token")
+async def create_relay_token_endpoint(
+    admin: dict = Depends(require_admin),
+):
+    """生成/重置转发助手令牌：旧令牌立即失效（版本号+1）。明文令牌只在本次响应中返回一次，
+    刷新页面后无法再次查看，需要立即复制到 tools/relay_agent/.env 的 RELAY_TOKEN。"""
+    from datetime import datetime, timezone
+    from ...core.security import create_relay_token
+    from ...models.models import User
+
+    user_id = int(admin.get("sub"))
+    async with async_session_factory() as session:
+        user = await session.get(User, user_id)
+        username = user.username if user else f"用户{user_id}"
+
+    next_version = int(runtime_settings.get("relay_token_version", 0) or 0) + 1
+    token = create_relay_token(user_id, next_version)
+    issued_at = datetime.now(timezone.utc).isoformat()
+    await runtime_settings.set_many(async_session_factory, {
+        "relay_token_version": next_version,
+        "relay_token_issued_at": issued_at,
+        "relay_token_issued_by": username,
+    })
+    return {
+        "code": 200,
+        "message": "转发令牌已生成，请立即复制，刷新后不再显示",
+        "data": {"token": token, "issued_at": issued_at, "issued_by": username},
+    }
+
+
 # ----- 知识库向量化 -----
 
 @router.get("/knowledge/stats")

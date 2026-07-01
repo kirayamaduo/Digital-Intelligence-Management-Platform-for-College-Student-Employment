@@ -74,6 +74,48 @@
 
     <div class="card section-card">
       <div class="card-header">
+        <span class="card-title">本机转发助手</span>
+      </div>
+      <div class="form-group">
+        <div class="provider-status">
+          <span :style="{ color: relayOnline ? 'var(--success)' : 'var(--text-tertiary)' }">
+            <span class="status-dot" :class="relayOnline ? '' : 'inactive'"></span>
+            {{ relayOnline ? `在线 ${relayStatus.connected_count} 个助手` : '离线' }}
+          </span>
+          <span v-if="relayStatus.token_issued" class="muted">
+            令牌由 {{ relayStatus.token_issued_by || '未知' }} 于 {{ formatTime(relayStatus.token_issued_at) }} 生成
+          </span>
+          <span v-else class="muted">尚未生成转发令牌</span>
+        </div>
+        <div v-if="relayStatus.connections?.length" class="relay-conn-list">
+          <div v-for="(conn, idx) in relayStatus.connections" :key="idx" class="relay-conn-row">
+            <span class="status-dot"></span>
+            <span>{{ conn.agent_name }}</span>
+            <span class="muted">已连接 {{ Math.round(conn.connected_seconds) }}s</span>
+          </div>
+        </div>
+        <div class="field-help">
+          当服务器直连目标站点在网络层被屏蔽时，会自动尝试把抓取任务转发给这里在线的助手，
+          用其真实出口 IP 完成请求（仅纯 HTTP 抓取，不涉及任何代理/翻墙服务）。安装与运行方式见
+          <code>tools/relay_agent/README.md</code>。
+        </div>
+        <div class="inline-row" style="margin-top: 10px;">
+          <button type="button" class="btn btn-sm" :disabled="relayTokenLoading" @click="createRelayToken">
+            {{ relayTokenLoading ? '生成中...' : (relayStatus.token_issued ? '重置转发令牌' : '生成转发令牌') }}
+          </button>
+        </div>
+        <div v-if="newRelayToken" class="relay-token-box">
+          <div class="relay-token-warning">请立即复制到 tools/relay_agent/.env 的 RELAY_TOKEN，刷新页面后将不再显示！</div>
+          <div class="inline-row">
+            <input class="form-input" readonly :value="newRelayToken" @click="($event.target as HTMLInputElement).select()" />
+            <button type="button" class="btn btn-sm" @click="copyRelayToken">{{ relayTokenCopied ? '已复制' : '复制' }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card section-card">
+      <div class="card-header">
         <span class="card-title">群组智能匹配规则</span>
       </div>
       <form @submit.prevent="saveMatchingRules">
@@ -215,7 +257,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import api from '../../api'
 import { formatBeijingTime } from '../../utils/time'
 
@@ -301,6 +343,43 @@ async function saveSettings() {
     await api.put('/api/v1/admin/settings', { settings: settings.value })
     saved.value = true
     setTimeout(() => { saved.value = false }, 2000)
+  } catch {}
+}
+
+const relayStatus = ref<any>({ connected_count: 0, connections: [], token_issued: false, token_issued_at: '', token_issued_by: '' })
+const relayOnline = computed(() => (relayStatus.value.connected_count || 0) > 0)
+const relayTokenLoading = ref(false)
+const newRelayToken = ref('')
+const relayTokenCopied = ref(false)
+let relayPollTimer: ReturnType<typeof setInterval> | null = null
+
+async function fetchRelayStatus() {
+  try {
+    const res: any = await api.get('/api/v1/admin/relay/status')
+    relayStatus.value = res.data || relayStatus.value
+  } catch {}
+}
+
+async function createRelayToken() {
+  if (relayTokenLoading.value) return
+  if (relayStatus.value.token_issued && !confirm('重置后旧令牌会立即失效，本机转发助手需要用新令牌重新配置，确定继续吗？')) return
+  relayTokenLoading.value = true
+  relayTokenCopied.value = false
+  try {
+    const res: any = await api.post('/api/v1/admin/relay/token')
+    newRelayToken.value = res.data?.token || ''
+    await fetchRelayStatus()
+  } catch {} finally {
+    relayTokenLoading.value = false
+  }
+}
+
+async function copyRelayToken() {
+  if (!newRelayToken.value) return
+  try {
+    await navigator.clipboard.writeText(newRelayToken.value)
+    relayTokenCopied.value = true
+    setTimeout(() => { relayTokenCopied.value = false }, 2000)
   } catch {}
 }
 
@@ -398,6 +477,12 @@ onMounted(() => {
   fetchOllamaStatus()
   fetchSkills()
   fetchLogs()
+  fetchRelayStatus()
+  relayPollTimer = setInterval(fetchRelayStatus, 10000)
+})
+
+onUnmounted(() => {
+  if (relayPollTimer) clearInterval(relayPollTimer)
 })
 </script>
 
@@ -483,5 +568,31 @@ onMounted(() => {
 .proxy-test-url {
   min-width: 180px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.relay-conn-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.relay-conn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.relay-token-box {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--danger, #e5484d);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.relay-token-warning {
+  color: var(--danger, #e5484d);
+  font-size: 12px;
+  font-weight: 600;
 }
 </style>

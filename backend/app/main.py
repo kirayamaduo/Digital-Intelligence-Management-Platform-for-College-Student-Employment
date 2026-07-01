@@ -1,6 +1,6 @@
 """FastAPI 应用入口"""
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
@@ -14,12 +14,13 @@ from .models.models import (
     ChatMessage as ChatMsgModel,
     ChatRoom,
     ChatRoomMember,
-    ModerationRecord,
     User,
     UserRole,
     UserStatus,
 )
 from .services.ws_manager import manager
+from .services import relay_service
+from .core import runtime_settings
 from .skills import builtin_skills  # noqa: register built-in skills at startup
 from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment, search, career, workflows
 from sqlalchemy import select
@@ -81,16 +82,15 @@ async def persist_chat_message(
 
         if run_moderation and user_id is not None and content:
             try:
-                from .skills.registry import registry
-                safety_result = await registry.execute("analyze_message_safety", content=content)
-                risk_level = safety_result.get("risk_level", "normal")
-                if risk_level != "normal":
-                    session.add(ModerationRecord(
-                        message_id=msg.id,
-                        risk_level=risk_level,
-                        risk_category=safety_result.get("risk_category", ""),
-                        analysis=safety_result.get("analysis", ""),
-                    ))
+                from .services.moderation_service import moderate_chat_message
+
+                await moderate_chat_message(
+                    session,
+                    message_id=msg.id,
+                    user_id=user_id,
+                    content=content,
+                    source="chat",
+                )
             except Exception as exc:
                 print(f"[moderation] analyze error: {exc}")
 
@@ -672,6 +672,72 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
             await websocket.send_json({"type": "error", "message": f"服务异常: {str(e)[:100]}"})
         except Exception:
             pass
+
+
+@app.websocket("/ws/relay-agent")
+async def websocket_relay_agent(websocket: WebSocket):
+    """管理员本机转发助手（tools/relay_agent/）的长连接：当服务器直连目标站点在网络层
+    被屏蔽时，scraper.py 会通过 relay_service 把抓取任务转发给这里在线的助手，用助手所在
+    网络的真实出口 IP 完成请求。鉴权走专用的 relay 类型 JWT（见 create_relay_token），
+    与登录会话的 access token 完全独立，可在设置页随时重置使旧令牌失效。"""
+    await websocket.accept()
+    conn_id: Optional[str] = None
+    try:
+        auth_data = await websocket.receive_json()
+        if auth_data.get("type") != "auth":
+            await websocket.send_json({"type": "error", "message": "请先认证"})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+        token = auth_data.get("token") or websocket.query_params.get("token")
+        if not token:
+            await websocket.send_json({"type": "error", "message": "未提供认证令牌"})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+        try:
+            try:
+                payload = decode_token(token)
+            except HTTPException as exc:
+                raise ValueError(exc.detail or "Token无效或已过期")
+            if payload.get("type") != "relay":
+                raise ValueError("Token类型错误")
+            current_version = int(runtime_settings.get("relay_token_version", 0) or 0)
+            if current_version <= 0 or int(payload.get("ver", -1)) != current_version:
+                raise ValueError("令牌已被重置，请在设置页重新生成")
+            user_id = int(payload["sub"])
+        except Exception as exc:
+            await websocket.send_json({"type": "error", "message": str(exc) or "认证失败"})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+
+        agent_name = str(auth_data.get("agent_name") or "未命名助手")[:64]
+        conn_id = relay_service.registry.register(websocket, agent_name, user_id)
+        await websocket.send_json({"type": "auth_ok"})
+
+        while True:
+            data = await websocket.receive_json()
+            msg_type = data.get("type")
+            if msg_type == "ping":
+                relay_service.registry.touch(conn_id)
+                await websocket.send_json({"type": "pong"})
+            elif msg_type == "fetch_result":
+                relay_service.registry.touch(conn_id)
+                request_id = data.get("request_id")
+                if request_id:
+                    relay_service.registry.resolve(request_id, {
+                        "status_code": data.get("status_code"),
+                        "headers": data.get("headers") or {},
+                        "text": data.get("text") or "",
+                        "error": data.get("error"),
+                    })
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        print(f"[relay-agent] WebSocket error: {e}")
+    finally:
+        if conn_id:
+            relay_service.registry.unregister(conn_id)
 
 
 # ---------- 静态文件服务 ----------

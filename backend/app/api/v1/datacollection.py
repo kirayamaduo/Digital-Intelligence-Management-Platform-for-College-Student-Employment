@@ -9,7 +9,7 @@ from typing import Optional
 
 from ...db.database import get_db
 from ...models.models import (
-    DataSource, CollectionTask, OddsCollectedRecord,
+    DataSource, CollectionTask, OddsCollectedRecord, CleaningTask,
     DwdJobPost, DwsSourceDailyStats, DwsLocationStats
 )
 from ...schemas.schemas import DataSourceCreate, DataSourceUpdate, ApiResponse
@@ -126,11 +126,13 @@ async def list_sources(
                 "last_run_at": s.last_run_at,
                 "next_due_at": scheduler.next_due_at(s) if s.status == "active" else None,
                 "proxy_mode": (s.selector_config or {}).get("proxy_mode", "auto"),
+                "relay_mode": (s.selector_config or {}).get("relay_mode", "auto"),
                 "network_profile": (s.selector_config or {}).get("network_profile"),
                 "has_scraper_recipe": bool((s.selector_config or {}).get("scraper_recipe")),
                 "cooldown_until": (s.selector_config or {}).get("cooldown_until"),
                 "consecutive_timeout_count": (s.selector_config or {}).get("consecutive_timeout_count", 0),
                 "last_failure_reason": (s.selector_config or {}).get("last_failure_reason", ""),
+                "last_fetch_via": (s.selector_config or {}).get("last_fetch_via", ""),
                 "created_at": s.created_at,
             }
             for s in sources
@@ -199,7 +201,11 @@ async def create_source(
 
     message = "数据源创建成功"
     if probe.get("classification") == "network_unreachable":
-        message = "数据源已创建，但当前网络无法连接该站点（疑似被目标按IP段屏蔽），建议在设置页配置出站代理后重新检测"
+        message = (
+            "数据源已创建，但当前网络无法连接该站点（疑似被目标按IP段屏蔽）。"
+            "可在设置页配置出站代理，或运行「本机转发助手」（tools/relay_agent/）后点击「重新检测」，"
+            "系统会在助手在线时自动尝试用其网络转发"
+        )
     elif recipe:
         improved = (pipeline.get("validation") or {}).get("improved")
         message = (
@@ -273,9 +279,16 @@ async def analyze_source(
     await db.execute(update(DataSource).where(DataSource.id == source_id).values(selector_config=cfg))
     await db.commit()
 
+    detect_message = "重新检测完成"
+    if probe.get("classification") == "network_unreachable":
+        detect_message = (
+            "重新检测完成：仍无法连接（疑似被目标按IP段屏蔽）。"
+            "可配置出站代理，或运行「本机转发助手」上线后再次点击重新检测"
+        )
+
     return {
         "code": 200,
-        "message": "重新检测完成",
+        "message": detect_message,
         "data": {
             "network_profile": probe.get("classification"),
             "recipe": recipe,
@@ -310,11 +323,13 @@ async def seed_government_browser_sources(
     created = []
     skipped = []
     for item in GOVERNMENT_BROWSER_SOURCES:
-        exists = await db.execute(select(DataSource).where(DataSource.url == item["url"]))
+        exists = await db.execute(select(DataSource).where(DataSource.url == item["url"]).limit(1))
         existing = exists.scalar_one_or_none()
         if existing:
             cfg = dict(existing.selector_config or {})
             cfg.setdefault("max_pages", item.get("selector_config", {}).get("max_pages", 5))
+            cfg.setdefault("proxy_mode", "auto")
+            cfg.setdefault("anti_crawl_probe_required", True)
             existing.selector_config = cfg
             existing.scraper_type = item["scraper_type"]
             existing.frequency = item["frequency"]
@@ -325,7 +340,11 @@ async def seed_government_browser_sources(
             url=item["url"],
             scraper_type=item["scraper_type"],
             frequency=item["frequency"],
-            selector_config=item.get("selector_config") or {},
+            selector_config={
+                **(item.get("selector_config") or {}),
+                "proxy_mode": "auto",
+                "anti_crawl_probe_required": True,
+            },
             status="active",
         )
         db.add(ds)
@@ -370,6 +389,19 @@ async def delete_source(
     source = result.scalar_one_or_none()
     if not source:
         raise HTTPException(status_code=404, detail="数据源不存在")
+    task_ids = [
+        row[0]
+        for row in (
+            await db.execute(select(CollectionTask.id).where(CollectionTask.source_id == source_id))
+        ).all()
+    ]
+    if task_ids:
+        await db.execute(delete(OddsCollectedRecord).where(OddsCollectedRecord.task_id.in_(task_ids)))
+        await db.execute(delete(CleaningTask).where(CleaningTask.task_id.in_(task_ids)))
+    await db.execute(delete(OddsCollectedRecord).where(OddsCollectedRecord.source_id == source_id))
+    await db.execute(delete(CleaningTask).where(CleaningTask.source_id == source_id))
+    await db.execute(delete(CollectionTask).where(CollectionTask.source_id == source_id))
+    await db.execute(delete(DwsSourceDailyStats).where(DwsSourceDailyStats.source_id == source_id))
     await db.delete(source)
     await db.commit()
     return {"code": 200, "message": "删除成功"}
@@ -529,6 +561,7 @@ async def scheduler_run_now(
 @router.post("/sources/probe-browser")
 async def probe_browser_source(
     body: BrowserProbeRequest,
+    db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
     """测试公开站点是否适合 Browser Harness 采集，不写入数据库。"""
@@ -538,17 +571,44 @@ async def probe_browser_source(
         _looks_blocked,
         parse_policy_articles,
     )
+    from ...services import anti_crawl_service
+
+    async def anti_crawl_probe(error: str, blocked: bool = False) -> dict:
+        pipeline = await anti_crawl_service.run_anti_crawl_pipeline(
+            db,
+            source_name="browser_probe",
+            url=str(body.url),
+            proxy_mode="auto",
+            admin_user_id=_admin_user_id(admin),
+        )
+        probe = pipeline.get("probe") or {}
+        classification = probe.get("classification")
+        action = pipeline.get("action")
+        return {
+            "ok": False,
+            "blocked": bool(blocked or classification == "anti_bot"),
+            "classification": classification,
+            "anti_crawl_action": action,
+            "needs_anti_crawl": action == "allow_with_recipe",
+            "recipe": pipeline.get("recipe"),
+            "validation": pipeline.get("validation"),
+            "error": probe.get("error") or error,
+        }
 
     max_pages = max(1, min(int(body.max_pages or 3), 10))
     first = await _fetch_page_with_browser(str(body.url), wait_ms=500)
     if first.get("error"):
-        return {"code": 200, "message": "测试完成", "data": {"ok": False, "error": first.get("error")}}
+        if first.get("missing_runtime"):
+            data = {"ok": False, "classification": "missing_runtime", "error": first.get("error")}
+        else:
+            data = await anti_crawl_probe(first.get("error") or "browser render failed")
+        return {"code": 200, "message": "测试完成", "data": data}
     html = first.get("html") or ""
     if _looks_blocked(html):
         return {
             "code": 200,
             "message": "测试完成",
-            "data": {"ok": False, "blocked": True, "error": "页面疑似为空壳、登录页或验证码页"},
+            "data": await anti_crawl_probe("page looks empty, login gated, or captcha protected", blocked=True),
         }
     page_urls = _discover_pagination_urls(html, str(body.url), max_pages)
     articles = await parse_policy_articles(html, "probe", str(body.url))
@@ -580,6 +640,9 @@ async def probe_browser_source(
             "pages_sampled": sampled_pages,
             "articles_found": len({item.get("url") or item.get("title") for item in articles}),
             "samples": samples,
+            "classification": "ok" if samples else "parse_empty",
+            "anti_crawl_action": "allow",
+            "needs_anti_crawl": False,
             "error": "" if samples else "页面可渲染，但未解析到有效文章链接",
         },
     }
