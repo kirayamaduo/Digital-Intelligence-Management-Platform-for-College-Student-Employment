@@ -37,6 +37,10 @@ def _job_raw_filter():
     )
 
 
+def _manual_cleaning_task_filter():
+    return CleaningTask.data_type != "crawl"
+
+
 def _raw_to_job_payload(item: OddsCollectedRecord) -> dict | None:
     raw = (item.raw_content or "").strip()
     if not raw:
@@ -323,11 +327,17 @@ async def _ensure_internal_cleaning_workflow(db: AsyncSession) -> WorkflowDefini
     mermaid = _workflow_mermaid({"recommended_toolkit": "internal_job_pipeline"})
     if workflow:
         changed = False
-        if workflow.workflow_type != "data_cleaning":
-            workflow.workflow_type = "data_cleaning"
+        if workflow.workflow_type != "system":
+            workflow.workflow_type = "system"
             changed = True
-        if not workflow.definition:
-            workflow.definition = definition
+        current_definition = workflow.definition if isinstance(workflow.definition, dict) else {}
+        if not current_definition.get("system_protected") or not current_definition.get("managed_by_system"):
+            workflow.definition = {
+                **(current_definition or definition),
+                "system_protected": True,
+                "managed_by_system": True,
+                "system_scope": code,
+            }
             changed = True
         if not workflow.mermaid:
             workflow.mermaid = mermaid
@@ -338,12 +348,12 @@ async def _ensure_internal_cleaning_workflow(db: AsyncSession) -> WorkflowDefini
     workflow = WorkflowDefinition(
         code=code,
         name="结构化岗位数据清洗与标准化流水线",
-        workflow_type="data_cleaning",
+        workflow_type="system",
         source="builtin",
         version="1.0.0",
         description="自动清洗 ODS 岗位记录，标准化字段、去重、入库并回流知识库。",
         trigger_modes=["collect_then_auto_clean", "admin_manual", "batch"],
-        definition=definition,
+        definition={**definition, "system_protected": True, "managed_by_system": True, "system_scope": code},
         mermaid=mermaid,
         status="active",
     )
@@ -491,6 +501,8 @@ async def _run_internal_cleaning(db: AsyncSession) -> dict:
         if not data:
             item.processed = True
             continue
+        data["_ods_id"] = item.id
+        data["_raw_preview"] = (item.raw_content or "")[:300]
         input_records.append(data)
         if len(input_samples) < 8:
             input_samples.append({
@@ -529,6 +541,53 @@ async def _run_internal_cleaning(db: AsyncSession) -> dict:
     ]
     stats["input_samples"] = input_samples
     return stats
+
+
+async def _create_quality_task_if_needed(
+    db: AsyncSession,
+    stats: dict,
+    *,
+    title: str = "Manual cleaning quality review",
+    source_id: int | None = None,
+    task_id: int | None = None,
+) -> None:
+    gate = stats.get("quality_gate") or {}
+    if gate.get("passed", True):
+        return
+    samples = stats.get("failed_samples") or stats.get("rejected_samples") or []
+    reason = (
+        f"Cleaning quality gate failed: errors {stats.get('errors', 0)}/"
+        f"{stats.get('total', 0)}, rejected {stats.get('rejected_non_job', 0)}."
+    )
+    existing = (
+        await db.execute(
+            select(CleaningTask)
+            .where(
+                CleaningTask.status.in_(["pending", "planning"]),
+                CleaningTask.data_type == "job",
+                CleaningTask.reason == reason,
+            )
+            .order_by(desc(CleaningTask.created_at))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.samples = samples or existing.samples
+        existing.sample_count = max(existing.sample_count or 0, len(samples))
+        existing.priority = "high"
+        return
+    db.add(CleaningTask(
+        source_id=source_id,
+        task_id=task_id,
+        data_type="job",
+        title=title,
+        reason=reason,
+        status="pending",
+        priority="high",
+        sample_count=len(samples),
+        samples=samples,
+        recommended_workflow="agent_generate_cleaning_workflow",
+    ))
 
 
 @router.get("/rules")
@@ -734,7 +793,10 @@ async def cleaning_workflow_status(
         .where(OddsCollectedRecord.processed == False, _job_raw_filter())
     ) or 0
     pending_tasks = await db.scalar(
-        select(func.count(CleaningTask.id)).where(CleaningTask.status.in_(["pending", "planning"]))
+        select(func.count(CleaningTask.id)).where(
+            CleaningTask.status.in_(["pending", "planning"]),
+            _manual_cleaning_task_filter(),
+        )
     ) or 0
     active_cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
     running_runs = (
@@ -845,6 +907,7 @@ async def run_cleaning_workflow(
     try:
         if mode == "internal":
             result = await _run_internal_cleaning(db)
+            await _create_quality_task_if_needed(db, result, title=f"{workflow.name} quality review")
             output = {
                 "execution_mode": "internal",
                 "message": "已运行内置岗位清洗管道",
@@ -952,12 +1015,15 @@ async def ai_cleaning_assistant(
             if not data:
                 item.processed = True
                 continue
+            data["_ods_id"] = item.id
+            data["_raw_preview"] = (item.raw_content or "")[:300]
             input_records.append(data)
             item.processed = True
 
         if not input_records:
             return {"code": 200, "data": {"message": "没有待清洗的数据", "total": 0}}
         stats = await batch_clean_with_rules(db, input_records)
+        await _create_quality_task_if_needed(db, stats)
         return {"code": 200, "data": {
             "message": f"清洗完成：{stats['cleaned']} 条入库，{stats['duplicates_skipped']} 条去重",
             "total": stats["total"],
@@ -1010,6 +1076,8 @@ async def run_rule_cleaning(
             if not data:
                 item.processed = True
                 continue
+            data["_ods_id"] = item.id
+            data["_raw_preview"] = (item.raw_content or "")[:300]
             input_records.append(data)
             item.processed = True
 
@@ -1017,6 +1085,7 @@ async def run_rule_cleaning(
         return {"code": 200, "data": {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "samples": []}}
 
     stats = await batch_clean_with_rules(db, input_records)
+    await _create_quality_task_if_needed(db, stats)
     samples_result = await db.execute(select(DwdJobPost).order_by(DwdJobPost.created_at.desc()).limit(5))
     stats["samples"] = [
         {
@@ -1039,7 +1108,12 @@ async def list_cleaning_tasks(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
-    query = select(CleaningTask).order_by(desc(CleaningTask.created_at)).limit(min(max(limit, 1), 100))
+    query = (
+        select(CleaningTask)
+        .where(_manual_cleaning_task_filter())
+        .order_by(desc(CleaningTask.created_at))
+        .limit(min(max(limit, 1), 100))
+    )
     if status == "open":
         query = query.where(CleaningTask.status.in_(["pending", "planning"]))
     elif status != "all":

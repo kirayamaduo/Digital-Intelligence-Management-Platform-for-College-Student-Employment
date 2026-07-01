@@ -13,7 +13,7 @@
         <div class="card-header" style="padding-bottom:12px;margin-bottom:12px;">
           <div>
             <span class="card-title">{{ agent.name }}</span>
-            <span class="tag" style="margin-left:8px;">{{ roleLabels[agent.role_type] || agent.role_type }}</span>
+            <span class="tag" style="margin-left:8px;">{{ roleLabel(agent.role_type) }}</span>
           </div>
           <span class="status-dot" :class="agent.status === 'active' ? '' : 'inactive'"></span>
         </div>
@@ -38,7 +38,7 @@
           </button>
           <button class="btn btn-sm btn-primary" @click="talkToAgent(agent)">对话</button>
           <button class="btn btn-text btn-sm" @click="editAgent(agent)">编辑</button>
-          <button class="btn btn-text btn-sm" style="color:var(--danger);" @click="deleteAgent(agent.id)">删除</button>
+          <button class="btn btn-text btn-sm" style="color:var(--danger);" @click="deleteAgent(agent)">删除</button>
         </div>
         
         <!-- 对话区域 -->
@@ -91,28 +91,34 @@
     </div>
 
     <!-- 创建对话框 -->
-    <div v-if="showAddDialog" class="dialog-overlay" @click.self="showAddDialog = false">
+    <div v-if="showAddDialog" class="dialog-overlay" @click.self="closeAgentDialog">
       <div class="card dialog-card compact">
         <div class="card-header">
-          <span class="card-title">创建数字员工</span>
-          <button class="btn btn-text" @click="showAddDialog = false">关闭</button>
+          <span class="card-title">{{ editingAgentId ? '编辑数字员工' : '创建数字员工' }}</span>
+          <button class="btn btn-text" @click="closeAgentDialog">关闭</button>
         </div>
         <p class="dialog-help">
-          这里是手动创建入口：填写员工名称、分类、模型、技能和系统提示词即可上线一个可对话的数字员工。
+          {{ editingAgentId ? '修改员工名称、分类、模型、技能和系统提示词后保存。' : '这里是手动创建入口：填写员工名称、分类、模型、技能和系统提示词即可上线一个可对话的数字员工。' }}
         </p>
-        <form @submit.prevent="createAgent">
+        <form @submit.prevent="submitAgent">
           <div class="form-group">
             <label class="form-label">名称</label>
             <input v-model="form.name" class="form-input" required placeholder="如：政策解读专员" />
           </div>
           <div class="form-group">
             <label class="form-label">角色类型</label>
-            <input v-model="form.role_type" class="form-input" list="agent-role-options" placeholder="可选择，也可输入自定义分类，如 scholarship_advisor" />
-            <datalist id="agent-role-options">
+            <select v-model="form.role_type" class="form-input">
               <option v-for="item in roleTypeOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
-            </datalist>
+              <option value="__custom__">自定义分类</option>
+            </select>
+            <input
+              v-if="form.role_type === '__custom__'"
+              v-model="form.customRoleType"
+              class="form-input role-custom-input"
+              placeholder="输入自定义分类，如 scholarship_advisor"
+            />
             <div style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">
-              当前显示名：{{ roleLabels[form.role_type] || form.role_type || '未填写' }}
+              当前显示名：{{ currentRoleDisplay }}
             </div>
           </div>
           <div class="form-group">
@@ -144,8 +150,8 @@
             <textarea v-model="form.system_prompt" class="form-input" placeholder="设定AI角色的行为和知识边界..." rows="4"></textarea>
           </div>
           <div style="display:flex;gap:12px;justify-content:flex-end;">
-            <button type="button" class="btn" @click="showAddDialog = false">取消</button>
-            <button type="submit" class="btn btn-primary">创建</button>
+            <button type="button" class="btn" @click="closeAgentDialog">取消</button>
+            <button type="submit" class="btn btn-primary">{{ editingAgentId ? '保存' : '创建' }}</button>
           </div>
         </form>
       </div>
@@ -154,7 +160,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import api from '../../api'
 import type { Agent } from '../../types'
 
@@ -165,6 +171,7 @@ const showGeneratorDialog = ref(false)
 const generating = ref(false)
 const generatorPrompt = ref('')
 const generatorMessage = ref('')
+const editingAgentId = ref<number | null>(null)
 const talkingAgent = ref<number | null>(null)
 const agentConversations = ref<Record<number, {role:string;content:string}[]>>({})
 const chatInputs = ref<Record<number, string>>({})
@@ -172,9 +179,11 @@ const chatInputs = ref<Record<number, string>>({})
 const form = reactive({
   name: '',
   role_type: 'policy_analyst',
+  customRoleType: '',
   model: 'deepseek-chat',
   selectedSkills: [] as string[],
   system_prompt: '',
+  status: 'active',
 })
 
 const roleLabels: Record<string, string> = {
@@ -189,17 +198,45 @@ const roleLabels: Record<string, string> = {
 const roleTypeOptions = Object.entries(roleLabels).map(([value, label]) => ({ value, label }))
 const availableSkills = ref<any[]>([])
 
+function roleLabel(roleType: string) {
+  if (!roleType) return '未分类'
+  return roleLabels[roleType] || `自定义：${roleType.replace(/_/g, ' ')}`
+}
+
+function normalizeRoleType(value: string) {
+  return (value || '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 50) || 'custom_agent'
+}
+
+function selectedRoleType() {
+  return form.role_type === '__custom__'
+    ? normalizeRoleType(form.customRoleType)
+    : form.role_type
+}
+
+const currentRoleDisplay = computed(() => roleLabel(selectedRoleType()))
+
 function resetForm() {
   form.name = ''
   form.role_type = 'policy_analyst'
+  form.customRoleType = ''
   form.model = 'deepseek-chat'
   form.selectedSkills = []
   form.system_prompt = ''
+  form.status = 'active'
+  editingAgentId.value = null
 }
 
 function openCreateDialog() {
   resetForm()
   showAddDialog.value = true
+}
+
+function closeAgentDialog() {
+  showAddDialog.value = false
+  resetForm()
 }
 
 async function fetchSkills() {
@@ -216,16 +253,22 @@ async function fetchAgents() {
   try { const res: any = await api.get('/api/v1/agents'); agents.value = res.data || [] } catch {}
 }
 
-async function createAgent() {
+async function submitAgent() {
+  const payload: any = {
+    name: form.name,
+    role_type: selectedRoleType(),
+    model: form.model,
+    skills: form.selectedSkills,
+    system_prompt: form.system_prompt,
+  }
   try {
-    await api.post('/api/v1/agents', {
-      name: form.name,
-      role_type: form.role_type,
-      model: form.model,
-      skills: form.selectedSkills,
-      system_prompt: form.system_prompt,
-    })
-    showAddDialog.value = false
+    if (editingAgentId.value) {
+      payload.status = form.status
+      await api.put(`/api/v1/agents/${editingAgentId.value}`, payload)
+    } else {
+      await api.post('/api/v1/agents', payload)
+    }
+    closeAgentDialog()
     resetForm()
     fetchAgents()
   } catch {}
@@ -246,10 +289,19 @@ async function generateAgentDraft() {
     }
     const draft = res.data || {}
     form.name = draft.name || ''
-    form.role_type = draft.role_type || 'policy_analyst'
+    const draftRole = draft.role_type || 'policy_analyst'
+    if (roleLabels[draftRole]) {
+      form.role_type = draftRole
+      form.customRoleType = ''
+    } else {
+      form.role_type = '__custom__'
+      form.customRoleType = draftRole
+    }
     form.model = draft.model || 'deepseek-chat'
     form.selectedSkills = Array.isArray(draft.skills) ? draft.skills : []
     form.system_prompt = draft.system_prompt || ''
+    form.status = 'active'
+    editingAgentId.value = null
     generatorMessage.value = res.message || '已生成数字员工草稿'
     showGeneratorDialog.value = false
     showAddDialog.value = true
@@ -260,8 +312,10 @@ async function generateAgentDraft() {
   }
 }
 
-async function deleteAgent(id: number) {
-  try { await api.delete(`/api/v1/agents/${id}`); fetchAgents() } catch {}
+async function deleteAgent(agent: Agent) {
+  const ok = window.confirm(`确认删除数字员工「${agent.name}」吗？删除后不可恢复。`)
+  if (!ok) return
+  try { await api.delete(`/api/v1/agents/${agent.id}`); fetchAgents() } catch {}
 }
 
 function talkToAgent(agent: Agent) {
@@ -292,11 +346,19 @@ async function sendMessage(agent: Agent) {
 }
 
 function editAgent(agent: Agent) {
+  editingAgentId.value = agent.id
   form.name = agent.name
-  form.role_type = agent.role_type
+  if (roleLabels[agent.role_type]) {
+    form.role_type = agent.role_type
+    form.customRoleType = ''
+  } else {
+    form.role_type = '__custom__'
+    form.customRoleType = agent.role_type
+  }
   form.model = agent.model
   form.selectedSkills = (agent.skills || []).slice()
   form.system_prompt = agent.system_prompt || ''
+  form.status = agent.status || 'active'
   showAddDialog.value = true
 }
 
@@ -330,5 +392,9 @@ onMounted(() => { fetchAgents(); fetchSkills() })
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.7;
+}
+
+.role-custom-input {
+  margin-top: 8px;
 }
 </style>

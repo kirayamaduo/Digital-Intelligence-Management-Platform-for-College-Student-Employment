@@ -113,46 +113,159 @@ const CITY_COORDS: Record<string, [number, number]> = {
   大连: [121.62, 38.92], 宁波: [121.55, 29.88], 沈阳: [123.43, 41.80], 无锡: [120.30, 31.57],
   东莞: [113.75, 23.02], 珠海: [113.55, 22.27], 佛山: [113.12, 23.02], 南昌: [115.86, 28.68],
   贵阳: [106.71, 26.65], 南宁: [108.37, 22.82], 哈尔滨: [126.53, 45.80], 石家庄: [114.51, 38.04],
+  绵阳: [104.73, 31.47],
 }
 
-/** 生成一张纸媒浅色地球贴图（暖白海洋 + 淡墨经纬网格），与平台浅色风一致。 */
-function makeGlobeTexture(): string {
+const WORLD_GEO_URL = '/geo/ne_110m_admin_0_countries.json'
+let globeTextureCache: Promise<{ baseTexture: string; heightTexture: string }> | undefined
+
+function projectLngLat(lng: number, lat: number, width: number, height: number): [number, number] {
+  return [((lng + 180) / 360) * width, ((90 - lat) / 180) * height]
+}
+
+function drawGeoRing(ctx: CanvasRenderingContext2D, ring: number[][], width: number, height: number) {
+  let previousLng: number | undefined
+  ring.forEach((coord, index) => {
+    const lng = Number(coord[0])
+    const lat = Number(coord[1])
+    const [x, y] = projectLngLat(lng, lat, width, height)
+    const wrapped = previousLng !== undefined && Math.abs(lng - previousLng) > 180
+    if (index === 0 || wrapped) ctx.moveTo(x, y)
+    else ctx.lineTo(x, y)
+    previousLng = lng
+  })
+}
+
+function drawWorldGeoJson(
+  ctx: CanvasRenderingContext2D,
+  geojson: any,
+  width: number,
+  height: number,
+  fill: string,
+  stroke: string,
+  chinaOnly = false,
+) {
+  const features = Array.isArray(geojson?.features) ? geojson.features : []
+  features.forEach((feature: any) => {
+    const adminName = String(feature?.properties?.ADMIN || feature?.properties?.NAME || '')
+    if (chinaOnly && adminName !== 'China') return
+    const geometry = feature?.geometry
+    if (!geometry) return
+    const polygons = geometry.type === 'Polygon'
+      ? [geometry.coordinates]
+      : geometry.type === 'MultiPolygon'
+        ? geometry.coordinates
+        : []
+    if (!polygons.length) return
+
+    ctx.beginPath()
+    polygons.forEach((polygon: number[][][]) => {
+      polygon.forEach(ring => drawGeoRing(ctx, ring, width, height))
+    })
+    ctx.closePath()
+    ctx.fillStyle = fill
+    ctx.fill('evenodd')
+    ctx.strokeStyle = stroke
+    ctx.lineWidth = chinaOnly ? 2.2 : 0.9
+    ctx.stroke()
+  })
+}
+
+function makeGlobeTexture(geojson: any, heightOnly = false): string {
   const c = document.createElement('canvas')
-  c.width = 1024; c.height = 512
+  c.width = 1200; c.height = 600
   const ctx = c.getContext('2d')!
-  const grd = ctx.createLinearGradient(0, 0, 0, 512)
-  grd.addColorStop(0, '#dbe4ea'); grd.addColorStop(0.5, '#cdd9e1'); grd.addColorStop(1, '#c2d0d9')
-  ctx.fillStyle = grd; ctx.fillRect(0, 0, 1024, 512)
-  ctx.strokeStyle = 'rgba(90,123,154,0.22)'; ctx.lineWidth = 1
-  for (let x = 0; x <= 1024; x += 1024 / 24) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke() }
-  for (let y = 0; y <= 512; y += 512 / 12) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1024, y); ctx.stroke() }
+
+  if (heightOnly) {
+    ctx.fillStyle = '#050505'
+    ctx.fillRect(0, 0, c.width, c.height)
+    drawWorldGeoJson(ctx, geojson, c.width, c.height, '#7e7e7e', '#7e7e7e')
+    drawWorldGeoJson(ctx, geojson, c.width, c.height, '#b6b6b6', '#b6b6b6', true)
+    return c.toDataURL()
+  }
+
+  const sea = ctx.createLinearGradient(0, 0, 0, c.height)
+  sea.addColorStop(0, '#d7e1e7')
+  sea.addColorStop(0.48, '#c9d6de')
+  sea.addColorStop(1, '#b7c7d2')
+  ctx.fillStyle = sea
+  ctx.fillRect(0, 0, c.width, c.height)
+
+  ctx.strokeStyle = 'rgba(90,123,154,0.16)'
+  ctx.lineWidth = 1
+  for (let x = 0; x <= c.width; x += c.width / 24) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, c.height); ctx.stroke() }
+  for (let y = 0; y <= c.height; y += c.height / 12) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(c.width, y); ctx.stroke() }
+
+  drawWorldGeoJson(ctx, geojson, c.width, c.height, 'rgba(218, 212, 188, 0.86)', 'rgba(111, 121, 104, 0.56)')
+  drawWorldGeoJson(ctx, geojson, c.width, c.height, 'rgba(194, 59, 34, 0.18)', 'rgba(194, 59, 34, 0.78)', true)
+
+  ctx.fillStyle = 'rgba(255,255,255,0.10)'
+  for (let i = 0; i < 420; i += 1) ctx.fillRect(Math.random() * c.width, Math.random() * c.height, 1, 1)
   return c.toDataURL()
 }
 
-function renderGlobe(cities: any[]) {
+async function getGlobeTextures() {
+  if (!globeTextureCache) {
+    globeTextureCache = fetch(WORLD_GEO_URL)
+      .then(res => {
+        if (!res.ok) throw new Error(`Failed to load globe geojson: ${res.status}`)
+        return res.json()
+      })
+      .then(geojson => ({
+        baseTexture: makeGlobeTexture(geojson),
+        heightTexture: makeGlobeTexture(geojson, true),
+      }))
+  }
+  return globeTextureCache
+}
+
+async function renderGlobe(cities: any[]) {
   if (!globeRef.value) return
+  const textures = await getGlobeTextures()
   const points = cities
     .filter(c => CITY_COORDS[c.name])
-    .map(c => ({ name: c.name, value: [...CITY_COORDS[c.name], c.value] }))
-  const maxV = Math.max(1, ...cities.map(c => c.value))
+    .map(c => ({ name: c.name, rawValue: Number(c.value) || 0, value: [...CITY_COORDS[c.name], 0] }))
+  const maxV = Math.max(1, ...points.map(c => c.rawValue))
+  const topCityNames = new Set(points.slice().sort((a, b) => b.rawValue - a.rawValue).slice(0, 6).map(c => c.name))
   const c = echarts.init(globeRef.value)
   charts.push(c)
   c.setOption({
     backgroundColor: 'transparent',
+    tooltip: {
+      formatter: (p: any) => `${p.name}<br/>岗位数：${p.data?.rawValue ?? p.value?.[2] ?? 0}`,
+    },
     globe: {
-      baseTexture: makeGlobeTexture(),
+      baseTexture: textures.baseTexture,
       shading: 'color',
       environment: 'none',
-      globeRadius: 90,
-      atmosphere: { show: true, color: 'rgba(120,150,180,0.30)' },
-      viewControl: { autoRotate: true, autoRotateSpeed: 8, distance: 185, alpha: 30, beta: 110, rotateSensitivity: 2 },
+      globeRadius: 92,
+      atmosphere: { show: true, color: 'rgba(90,150,180,0.14)' },
+      viewControl: {
+        autoRotate: true,
+        autoRotateSpeed: 1.8,
+        distance: 185,
+        alpha: 28,
+        beta: 110,
+        rotateSensitivity: 1.4,
+        zoomSensitivity: 0.6,
+      },
     },
     series: [
       {
-        type: 'scatter3D', coordinateSystem: 'globe',
-        symbolSize: (val: any) => 6 + (val[2] / maxV) * 22,
-        itemStyle: { color: chartColors.vermilion, opacity: 0.92, borderColor: '#fff', borderWidth: 0.8 },
-        label: { show: true, formatter: (p: any) => p.data.name, textStyle: { color: chartColors.textSecondary, fontSize: 11, borderWidth: 0, backgroundColor: 'transparent' }, distance: 4 },
+        type: 'scatter3D',
+        coordinateSystem: 'globe',
+        symbolSize: (_val: any, params: any) => 4 + (Number(params?.data?.rawValue || 0) / maxV) * 10,
+        itemStyle: { color: chartColors.vermilion, opacity: 0.95, borderColor: '#fff', borderWidth: 0.8 },
+        label: {
+          show: true,
+          formatter: (p: any) => topCityNames.has(p.data.name) ? p.data.name : '',
+          distance: 0,
+          textStyle: { color: chartColors.textSecondary, fontSize: 11, borderWidth: 0, backgroundColor: 'rgba(251,250,247,0.72)' },
+        },
+        emphasis: {
+          label: { show: true, formatter: (p: any) => `${p.data.name} ${p.data.rawValue}` },
+          itemStyle: { color: chartColors.gold, opacity: 0.98 },
+        },
         data: points,
       },
     ],
@@ -245,7 +358,7 @@ async function load() {
     ticker.value = d.ticker || []
     await nextTick()
     charts.forEach(c => c.dispose()); charts.length = 0
-    renderGlobe(d.cities || [])
+    await renderGlobe(d.cities || [])
     renderCharts(d)
   } catch { /* ignore */ }
 }

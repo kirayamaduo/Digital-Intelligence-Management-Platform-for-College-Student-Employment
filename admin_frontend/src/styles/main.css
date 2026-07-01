@@ -184,6 +184,20 @@ a:hover {
   border-color: var(--text-primary);
   background: var(--bg-secondary);
 }
+.btn:disabled,
+.btn[disabled] {
+  border-color: var(--border-light);
+  background: var(--bg-tertiary);
+  color: var(--text-placeholder);
+  cursor: not-allowed;
+  opacity: 1;
+}
+.btn:disabled:hover,
+.btn[disabled]:hover {
+  border-color: var(--border-light);
+  background: var(--bg-tertiary);
+  color: var(--text-placeholder);
+}
 .btn-primary {
   border-color: var(--accent-vermilion);
   color: var(--accent-vermilion);

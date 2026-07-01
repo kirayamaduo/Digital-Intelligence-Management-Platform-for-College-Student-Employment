@@ -378,6 +378,10 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                 # 禁言校验：被管理员禁言的成员无法在该群发言（管理员本人不受限）
                 if role != UserRole.ADMIN.value:
                     async with async_session_factory() as _s:
+                        _room = await _s.get(ChatRoom, room_id)
+                        if not _room or not _room.is_active:
+                            await websocket.send_json({"type": "error", "message": "本群已被管理员封禁，暂停发言"})
+                            continue
                         _m = (await _s.execute(
                             select(ChatRoomMember).where(
                                 ChatRoomMember.room_id == room_id,

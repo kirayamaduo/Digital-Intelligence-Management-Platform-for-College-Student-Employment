@@ -87,40 +87,10 @@ async def search_knowledge_base(query: str) -> dict:
     },
 )
 async def analyze_message_safety(content: str) -> dict:
-    """分析消息安全等级 - 基于关键词匹配"""
-    risk_keywords = {
-        "high": ["枪", "毒", "爆炸", "诈骗", "赌博"],
-        "medium": ["兼职", "日结", "刷单", "代理", "收费"],
-        "low": ["微信", "QQ", "电话", "私聊"],
-    }
+    """分析消息安全等级 - 复用平台内容审核规则。"""
+    from ..services.moderation_service import analyze_content_safety
 
-    risk_level = "normal"
-    category = ""
-
-    for level, keywords in risk_keywords.items():
-        for kw in keywords:
-            if kw in content:
-                if level == "high":
-                    risk_level = "high"
-                    category = "违禁内容"
-                elif level == "medium" and risk_level != "high":
-                    risk_level = "medium"
-                    category = "疑似招聘风险"
-                elif level == "low" and risk_level not in ("high", "medium"):
-                    risk_level = "low"
-                    category = "联系方式泄露"
-                break
-
-    return {
-        "risk_level": risk_level,
-        "risk_category": category,
-        "analysis": (
-            f"消息包含潜在风险关键词，建议"
-            f"{'重点关注' if risk_level in ('high', 'medium') else '观察'}"
-            "。"
-        ),
-        "confidence": random.uniform(0.7, 0.95),
-    }
+    return analyze_content_safety(content, source="skill")
 
 
 @registry.register(

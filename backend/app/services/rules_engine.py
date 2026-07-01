@@ -205,7 +205,14 @@ def compute_fingerprint(title: str, company: str, city: str) -> str:
 
 async def batch_clean_with_rules(db: AsyncSession, raw_records: list[dict]) -> dict:
     """批量清洗，使用数据库中的规则"""
-    stats = {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "errors": 0, "fingerprints": set()}
+    stats = {
+        "total": 0,
+        "cleaned": 0,
+        "duplicates_skipped": 0,
+        "errors": 0,
+        "fingerprints": set(),
+        "failed_samples": [],
+    }
     
     for record in raw_records:
         stats["total"] += 1
@@ -244,7 +251,18 @@ async def batch_clean_with_rules(db: AsyncSession, raw_records: list[dict]) -> d
             stats["cleaned"] += 1
         except Exception as e:
             stats["errors"] += 1
+            if len(stats["failed_samples"]) < 8:
+                stats["failed_samples"].append({
+                    "url": record.get("source_url", ""),
+                    "preview": record.get("_raw_preview") or record.get("title", ""),
+                    "reason": str(e)[:300],
+                })
             print(f"Clean error: {e}")
     
+    stats["quality_gate"] = {
+        "passed": stats["errors"] == 0,
+        "failed": stats["errors"],
+        "checked": stats["total"],
+    }
     await db.commit()
     return stats

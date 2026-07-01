@@ -129,6 +129,7 @@ class AgentCreate(BaseModel):
 
 class AgentUpdate(BaseModel):
     name: Optional[str] = None
+    role_type: Optional[str] = None
     system_prompt: Optional[str] = None
     skills: Optional[list[str]] = None
     status: Optional[str] = None

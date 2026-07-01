@@ -29,6 +29,9 @@ POLICY_JOB_WORKFLOW_CODE = "policy_job_recommend_coze_v1"
 PERSONA_WORKFLOW_CODE = "career_persona_matrix_v1"
 RESUME_OPTIMIZATION_WORKFLOW_CODE = "resume_optimization_workflow_v1"
 ANTI_CRAWL_WORKFLOW_CODE = "anti_crawl_recipe_generation_v1"
+CLEANING_PIPELINE_WORKFLOW_CODE = "clean_internal_job_pipeline_cleaning_workflow"
+KNOWLEDGE_VECTORIZATION_WORKFLOW_CODE = "knowledge_vectorization_loop_v1"
+CONTENT_MODERATION_WORKFLOW_CODE = "content_moderation_workflow_v1"
 
 ANTI_CRAWL_MERMAID = """flowchart TD
   A["新增/重新检测数据源"] --> B["直连探测(必要时自动走代理)"]
@@ -160,6 +163,138 @@ PERSONA_MATRIX_DEFINITION = {
     },
 }
 
+CLEANING_PIPELINE_MERMAID = """flowchart LR
+  A["采集完成/待清洗 ODS"] --> B["规则匹配与场景分流"]
+  B --> C["字段标准化<br/>城市/学历/薪资/经验"]
+  C --> D["质量门禁<br/>完整性/岗位有效性/重复检测"]
+  D -->|通过| E["写入 DWD 岗位库"]
+  E --> F["回流知识库与向量索引"]
+  D -->|未通过| G["进入清洗任务<br/>人工 + AI 制定新策略"]
+  G --> B
+"""
+
+CLEANING_PIPELINE_DEFINITION = {
+    "system_protected": True,
+    "managed_by_system": True,
+    "system_scope": CLEANING_PIPELINE_WORKFLOW_CODE,
+    "business_entry": "/cleaning",
+    "nodes": [
+        {"id": "ods", "name": "采集完成/待清洗 ODS", "type": "trigger", "action": "trigger"},
+        {"id": "route", "name": "规则匹配与场景分流", "type": "rule", "action": "match_cleaning_rule"},
+        {"id": "normalize", "name": "字段标准化", "type": "service", "action": "clean_record"},
+        {"id": "quality_gate", "name": "质量门禁", "type": "rule", "action": "quality_gate"},
+        {"id": "write_dwd", "name": "写入 DWD 岗位库", "type": "service", "action": "save_cleaned_record"},
+        {"id": "index", "name": "知识库与向量索引", "type": "service", "action": "index_knowledge"},
+        {"id": "review", "name": "进入清洗任务", "type": "service", "action": "create_cleaning_task"},
+    ],
+    "edges": [
+        ["ods", "route"],
+        ["route", "normalize"],
+        ["normalize", "quality_gate"],
+        ["quality_gate", "write_dwd"],
+        ["write_dwd", "index"],
+        ["quality_gate", "review"],
+        ["review", "route"],
+    ],
+    "input_schema": {
+        "source_id": "int?",
+        "task_id": "int?",
+        "raw_record_ids": "array<int>",
+    },
+    "output_schema": {
+        "cleaned": "int",
+        "duplicates_skipped": "int",
+        "failed": "int",
+        "review_task_ids": "array<int>",
+    },
+}
+
+KNOWLEDGE_VECTORIZATION_MERMAID = """flowchart LR
+  A["岗位/政策/清洗后知识进入知识库"] --> B["切片与结构化元数据"]
+  B --> C["向量化<br/>语义模型优先/哈希兜底"]
+  C --> D["写入知识向量表"]
+  D --> E["RAG 检索可用"]
+  E --> F["工作流/数字员工/搜索问答消费"]
+  C -->|失败| G["记录待重试状态"]
+  G --> C
+"""
+
+KNOWLEDGE_VECTORIZATION_DEFINITION = {
+    "system_protected": True,
+    "managed_by_system": True,
+    "system_scope": KNOWLEDGE_VECTORIZATION_WORKFLOW_CODE,
+    "business_entry": "/knowledge",
+    "nodes": [
+        {"id": "ingest", "name": "知识入库事件", "type": "trigger", "action": "trigger"},
+        {"id": "chunk", "name": "切片与元数据", "type": "service", "action": "chunk_knowledge"},
+        {"id": "embed", "name": "向量化", "type": "service", "action": "embed_chunks"},
+        {"id": "persist", "name": "写入知识向量表", "type": "service", "action": "save_vectors"},
+        {"id": "rag", "name": "RAG 检索可用", "type": "service", "action": "rag_search"},
+        {"id": "retry", "name": "失败重试队列", "type": "service", "action": "mark_retry"},
+    ],
+    "edges": [
+        ["ingest", "chunk"],
+        ["chunk", "embed"],
+        ["embed", "persist"],
+        ["persist", "rag"],
+        ["rag", "retry"],
+        ["retry", "embed"],
+    ],
+    "input_schema": {
+        "source_type": "job | article | ods | user_event",
+        "source_ids": "array<int|string>",
+    },
+    "output_schema": {
+        "chunks": "int",
+        "vectors": "int",
+        "failed": "int",
+        "backend": "string",
+    },
+}
+
+CONTENT_MODERATION_MERMAID = """flowchart LR
+  A["用户内容输入<br/>群聊/私聊/评论/资料"] --> B["规则预检<br/>联系方式/诈骗/违规词"]
+  B --> C["风险分级"]
+  C -->|normal| D["正常流转"]
+  C -->|low/medium/high| E["写入审核记录"]
+  E --> F["管理员审核处理"]
+  F --> G["通知用户/禁言/封禁/忽略"]
+  E --> H["工作流运行留痕"]
+"""
+
+CONTENT_MODERATION_DEFINITION = {
+    "system_protected": True,
+    "managed_by_system": True,
+    "system_scope": CONTENT_MODERATION_WORKFLOW_CODE,
+    "business_entry": "/moderation",
+    "nodes": [
+        {"id": "input", "name": "用户内容输入", "type": "trigger", "action": "trigger"},
+        {"id": "rules", "name": "规则预检", "type": "rule", "action": "moderation_rule_scan"},
+        {"id": "classify", "name": "风险分级", "type": "rule", "action": "classify_risk"},
+        {"id": "record", "name": "写入审核记录", "type": "service", "action": "create_moderation_record"},
+        {"id": "review", "name": "管理员审核处理", "type": "manual", "action": "admin_review"},
+        {"id": "notify", "name": "通知与处置", "type": "service", "action": "notify_user"},
+    ],
+    "edges": [
+        ["input", "rules"],
+        ["rules", "classify"],
+        ["classify", "record"],
+        ["record", "review"],
+        ["review", "notify"],
+    ],
+    "input_schema": {
+        "source": "chat | agent | profile | crawl_request | comment",
+        "content": "string",
+        "user_id": "int?",
+    },
+    "output_schema": {
+        "risk_level": "normal | low | medium | high",
+        "risk_category": "string",
+        "matched_rules": "array<string>",
+        "moderation_record_id": "int?",
+    },
+}
+
 DEFAULT_WORKFLOW_SPECS = [
     {
         "code": POLICY_JOB_WORKFLOW_CODE,
@@ -198,6 +333,42 @@ DEFAULT_WORKFLOW_SPECS = [
         "trigger_modes": ["admin_manual", "batch"],
         "definition": ANTI_CRAWL_DEFINITION,
         "mermaid": ANTI_CRAWL_MERMAID,
+        "status": "active",
+    },
+    {
+        "code": CLEANING_PIPELINE_WORKFLOW_CODE,
+        "name": "结构化岗位数据清洗与标准化流水线",
+        "workflow_type": "system",
+        "source": "builtin",
+        "version": "1.0.0",
+        "description": "自动清洗 ODS 岗位记录，完成字段标准化、去重、质量门禁、DWD 入库，并把无法自动清洗的数据转入清洗任务。",
+        "trigger_modes": ["collect_then_auto_clean", "admin_manual", "batch"],
+        "definition": CLEANING_PIPELINE_DEFINITION,
+        "mermaid": CLEANING_PIPELINE_MERMAID,
+        "status": "active",
+    },
+    {
+        "code": KNOWLEDGE_VECTORIZATION_WORKFLOW_CODE,
+        "name": "知识库切片与向量化闭环",
+        "workflow_type": "system",
+        "source": "builtin",
+        "version": "1.0.0",
+        "description": "把岗位、政策、清洗后知识与画像事件切片并向量化，写入知识向量表，供 RAG、搜索、数字员工和业务工作流统一消费。",
+        "trigger_modes": ["data_ingested", "admin_manual", "batch"],
+        "definition": KNOWLEDGE_VECTORIZATION_DEFINITION,
+        "mermaid": KNOWLEDGE_VECTORIZATION_MERMAID,
+        "status": "active",
+    },
+    {
+        "code": CONTENT_MODERATION_WORKFLOW_CODE,
+        "name": "内容安全审核闭环",
+        "workflow_type": "system",
+        "source": "builtin",
+        "version": "1.0.0",
+        "description": "对群聊、私聊、资料、评论和后续用户输入统一做规则预检、风险分级、审核记录入库、管理员处置与用户通知。",
+        "trigger_modes": ["chat_message", "user_content", "agent_panel", "admin_manual"],
+        "definition": CONTENT_MODERATION_DEFINITION,
+        "mermaid": CONTENT_MODERATION_MERMAID,
         "status": "active",
     },
 ]

@@ -312,7 +312,16 @@ async def batch_clean_and_save(
     from ..models.models import DwdJobPost
     from .knowledge_index_service import index_document, job_text
     
-    stats = {"total": 0, "cleaned": 0, "duplicates_skipped": 0, "rejected_non_job": 0, "errors": 0, "fingerprints": set()}
+    stats = {
+        "total": 0,
+        "cleaned": 0,
+        "duplicates_skipped": 0,
+        "rejected_non_job": 0,
+        "errors": 0,
+        "fingerprints": set(),
+        "failed_samples": [],
+        "rejected_samples": [],
+    }
     
     for record in raw_records:
         stats["total"] += 1
@@ -341,6 +350,13 @@ async def batch_clean_and_save(
                 source=cleaned.get("source", ""),
             ):
                 stats["rejected_non_job"] += 1
+                if len(stats["rejected_samples"]) < 8:
+                    stats["rejected_samples"].append({
+                        "id": record.get("_ods_id"),
+                        "url": record.get("source_url", ""),
+                        "preview": record.get("_raw_preview") or record.get("title", ""),
+                        "reason": "未通过岗位识别门禁，需改走资讯/知识库/其他清洗策略",
+                    })
                 continue
 
             # 查重
@@ -390,7 +406,19 @@ async def batch_clean_and_save(
             stats["cleaned"] += 1
         except Exception as e:
             stats["errors"] += 1
+            if len(stats["failed_samples"]) < 8:
+                stats["failed_samples"].append({
+                    "id": record.get("_ods_id"),
+                    "url": record.get("source_url", ""),
+                    "preview": record.get("_raw_preview") or record.get("title", ""),
+                    "reason": str(e)[:300],
+                })
             print(f"Clean error: {e}")
     
+    stats["quality_gate"] = {
+        "passed": stats["errors"] == 0 and stats["rejected_non_job"] == 0,
+        "failed": stats["errors"] + stats["rejected_non_job"],
+        "checked": stats["total"],
+    }
     await db.commit()
     return stats

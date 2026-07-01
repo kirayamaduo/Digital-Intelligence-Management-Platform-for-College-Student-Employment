@@ -229,6 +229,8 @@ async def update_agent(
 
     if body.name is not None:
         agent.name = body.name
+    if body.role_type is not None:
+        agent.role_type = body.role_type
     if body.system_prompt is not None:
         agent.system_prompt = body.system_prompt
     if body.skills is not None:

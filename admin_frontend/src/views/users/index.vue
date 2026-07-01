@@ -73,7 +73,7 @@
           <div class="dialog-actions">
             <button
               class="btn btn-sm btn-primary"
-              :disabled="personaProcessing || !(personaEventCounts.pending > 0)"
+              :disabled="!canProcessPersonaEvents"
               @click="processPersona"
             >
               {{ personaProcessing ? '处理中...' : '处理画像事件' }}
@@ -168,7 +168,7 @@
 
     <!-- 编辑对话框 -->
     <div v-if="showDialog" class="dialog-overlay" @click.self="showDialog = false">
-      <div class="card" style="width:480px;margin:auto;position:relative;top:50%;transform:translateY(-50%);">
+      <div class="card edit-dialog">
         <div class="card-header">
           <span class="card-title">编辑用户 - {{ editingUser?.username }}</span>
           <button class="btn btn-text" @click="showDialog = false">关闭</button>
@@ -182,17 +182,29 @@
             <label class="form-label">邮箱</label>
             <input v-model="editForm.email" class="form-input" />
           </div>
-          <div class="form-group">
-            <label class="form-label">专业</label>
-            <input v-model="editForm.major" class="form-input" placeholder="如：计算机科学与技术" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">目标岗位</label>
-            <input v-model="editForm.target_position" class="form-input" placeholder="如：前端开发工程师" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">目标城市</label>
-            <input v-model="editForm.target_city" class="form-input" placeholder="如：成都" />
+          <div class="readonly-profile">
+            <div class="readonly-profile-head">
+              <span>画像字段</span>
+              <small>仅展示，不在用户编辑中修改</small>
+            </div>
+            <div class="readonly-grid">
+              <div>
+                <span>专业</span>
+                <strong>{{ displayValue(editingUser?.major) }}</strong>
+              </div>
+              <div>
+                <span>目标岗位</span>
+                <strong>{{ displayValue(editingUser?.target_position) }}</strong>
+              </div>
+              <div>
+                <span>目标城市</span>
+                <strong>{{ displayValue(editingUser?.target_city) }}</strong>
+              </div>
+              <div>
+                <span>当前阶段</span>
+                <strong>{{ displayValue(editingUser?.current_stage) }}</strong>
+              </div>
+            </div>
           </div>
           <div style="display:flex;gap:12px;justify-content:flex-end;margin-top:24px;">
             <button type="button" class="btn" @click="showDialog = false">取消</button>
@@ -226,12 +238,10 @@ const personaData = ref<any>({})
 const personaEvents = ref<any[]>([])
 const personaEventCounts = ref<any>({ total: 0, pending: 0, processed: 0 })
 const personaProcessing = ref(false)
+const canProcessPersonaEvents = computed(() => !personaProcessing.value && Number(personaEventCounts.value.pending || 0) > 0)
 const editForm = ref({
   nickname: '',
   email: '',
-  major: '',
-  target_position: '',
-  target_city: '',
 })
 
 async function fetchUsers() {
@@ -311,9 +321,6 @@ function editUser(user: User) {
   editForm.value = {
     nickname: user.nickname || '',
     email: user.email || '',
-    major: user.major || '',
-    target_position: user.target_position || '',
-    target_city: user.target_city || '',
   }
   showDialog.value = true
 }
@@ -321,7 +328,10 @@ function editUser(user: User) {
 async function saveUser() {
   if (!editingUser.value) return
   try {
-    await api.put(`/api/v1/users/${editingUser.value.id}`, editForm.value)
+    await api.put(`/api/v1/users/${editingUser.value.id}`, {
+      nickname: editForm.value.nickname,
+      email: editForm.value.email,
+    })
     showDialog.value = false
     fetchUsers()
   } catch {}
@@ -337,6 +347,10 @@ async function toggleStatus(user: User) {
 
 function formatDate(dateStr: string) {
   return formatBeijingTime(dateStr)
+}
+
+function displayValue(value?: string | null) {
+  return value && String(value).trim() ? value : '未填写'
 }
 
 function intentLabel(key: string) {
@@ -450,6 +464,74 @@ onMounted(fetchUsers)
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(43, 42, 39, 0.36);
+}
+
+.edit-dialog {
+  width: min(520px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.readonly-profile {
+  margin-top: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  padding: 12px;
+}
+
+.readonly-profile-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.readonly-profile-head span {
+  font-weight: 600;
+}
+
+.readonly-profile-head small,
+.readonly-grid span {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.readonly-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.readonly-grid div {
+  min-width: 0;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  padding: 9px 10px;
+}
+
+.readonly-grid span,
+.readonly-grid strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.readonly-grid strong {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .notice-line {

@@ -66,8 +66,10 @@
       </div>
       <div v-if="pathText || pathLoading" class="path-area">
         <div class="skill-label" style="color:var(--accent-vermilion);">AI 技能提升路径</div>
-        <div v-if="pathText" class="ai-markdown" v-html="pathHtml"></div>
-        <div v-else class="muted" style="font-size:13px;">正在基于你的技能缺口生成分阶段学习计划…</div>
+        <div class="path-scroll">
+          <div v-if="pathText" class="ai-markdown" v-html="pathHtml"></div>
+          <div v-else class="muted" style="font-size:13px;">正在基于你的技能缺口生成分阶段学习计划…</div>
+        </div>
       </div>
     </div>
 
@@ -355,4 +357,17 @@ onMounted(() => { fetchGap(); fetchJobs(); fetchUsers(); fetchRecommended() })
 .gap-tag { margin: 3px; display: inline-flex; align-items: center; gap: 4px; }
 .gap-count { font-style: normal; font-size: 11px; opacity: 0.7; }
 .path-area { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border-color, #e0dfdb); }
+.path-scroll {
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 8px;
+  overscroll-behavior: contain;
+}
+.path-scroll::-webkit-scrollbar { width: 6px; }
+.path-scroll::-webkit-scrollbar-track { background: var(--bg-secondary); }
+.path-scroll::-webkit-scrollbar-thumb { background: rgba(184, 77, 50, 0.42); border-radius: 999px; }
+.path-scroll::-webkit-scrollbar-thumb:hover { background: rgba(184, 77, 50, 0.62); }
+@media (max-width: 720px) {
+  .path-scroll { max-height: 260px; }
+}
 </style>
