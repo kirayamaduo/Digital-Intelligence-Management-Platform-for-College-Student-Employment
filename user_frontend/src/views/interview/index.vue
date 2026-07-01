@@ -787,4 +787,16 @@ onBeforeUnmount(() => { stopAll() })
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .tip-list { margin: 0; padding-left: 18px; line-height: 1.8; color: var(--text-primary); font-size: 14px; }
 .resume-material { font-size: 13px; line-height: 1.7; background: var(--bg-secondary, #fbfbf9); border: 1px solid var(--border-light, #eee); border-radius: 10px; padding: 14px; margin-top: 10px; color: var(--text-primary); }
+
+/* 窄屏：开场配置、报告双栏、行为指标塌缩为单/双列 */
+@media (max-width: 768px) {
+  .setup-grid { grid-template-columns: 1fr; }
+  .grid-2 { grid-template-columns: 1fr; gap: 16px; }
+  .cam-metrics.report-behavior { grid-template-columns: repeat(2, 1fr); }
+  .bubble, .feedback-card { max-width: 92%; }
+  .report-head { flex-wrap: wrap; gap: 12px; }
+}
+@media (max-width: 420px) {
+  .cam-metrics { grid-template-columns: 1fr 1fr; }
+}
 </style>

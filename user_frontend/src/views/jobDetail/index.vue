@@ -287,7 +287,7 @@ onMounted(() => { fetchJob(); fetchProfileMatch(); fetchResumes(); checkTracked(
 }
 .fav-btn.on { color: var(--accent-vermilion); border-color: var(--accent-vermilion); }
 .fav-btn:disabled { opacity: 0.5; cursor: default; }
-.match-result { display: flex; gap: 24px; align-items: center; margin-top: 18px; }
+.match-result { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; margin-top: 18px; }
 .match-ring { position: relative; flex: 0 0 92px; width: 92px; height: 92px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .match-ring::before { content: ''; position: absolute; width: 70px; height: 70px; border-radius: 50%; background: var(--bg-card, #fff); }
 .match-num { font-size: 26px; font-weight: 700; z-index: 1; }

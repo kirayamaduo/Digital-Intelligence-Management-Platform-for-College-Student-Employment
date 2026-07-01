@@ -506,15 +506,15 @@ def _render_resume_html(content: dict, template: str = "classic") -> str:
     .sheet { padding: 0 18mm; }
     .name { font-size: 22pt; font-weight: 700; margin: 0 0 4px; }
     .headline { font-size: 12pt; color:#444; margin-bottom: 6px; }
-    .contacts { font-size: 9.5pt; color:#555; }
+    .contacts { font-size: 9.5pt; color:#555; overflow-wrap:anywhere; }
     .head { border-bottom: 2px solid #333; padding-bottom: 10px; margin-bottom: 14px; }
     .sec { margin-bottom: 14px; page-break-inside: avoid; }
     .sec-title { font-size: 12.5pt; font-weight:700; margin:0 0 8px; }
-    .item { margin-bottom: 9px; }
-    .item-head { display:flex; justify-content:space-between; gap:12px; }
-    .item-primary { font-weight:600; }
-    .item-rest { color:#666; font-size:10pt; white-space:nowrap; }
-    .item-detail { color:#333; font-size:10.5pt; margin-top:2px; }
+    .item { margin-bottom: 9px; page-break-inside: avoid; }
+    .item-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
+    .item-primary { font-weight:600; overflow-wrap:anywhere; }
+    .item-rest { color:#666; font-size:10pt; text-align:right; flex-shrink:0; overflow-wrap:anywhere; }
+    .item-detail { color:#333; font-size:10.5pt; margin-top:2px; overflow-wrap:anywhere; }
     .tags { line-height: 2; }
     .tag { display:inline-block; border:1px solid #bbb; border-radius:3px; padding:1px 8px; margin:0 6px 6px 0; font-size:10pt; }
     """

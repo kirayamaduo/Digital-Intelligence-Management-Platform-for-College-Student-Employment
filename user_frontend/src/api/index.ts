@@ -1,4 +1,15 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { toast } from '../utils/toast'
+
+/** 判断是否为断网/超时等网络层错误（无 HTTP 响应），用于全站统一提示。 */
+function isNetworkLevelError(error: AxiosError): boolean {
+  if (axios.isCancel(error)) return false
+  if (error.response) return false
+  const code = error.code || ''
+  if (code === 'ERR_CANCELED') return false
+  if (code === 'ECONNABORTED' || code === 'ERR_NETWORK' || code === 'ETIMEDOUT') return true
+  return /network error|timeout|failed to fetch/i.test(error.message || '')
+}
 
 const api = axios.create({
   baseURL: '',
@@ -73,6 +84,13 @@ api.interceptors.response.use(
   response => response.data,
   async (error: AxiosError) => {
     const config = error.config as RetryConfig | undefined
+    if (isNetworkLevelError(error)) {
+      const isTimeout = error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '')
+      toast.error(
+        isTimeout ? '请求超时，请检查网络后重试' : '网络连接中断，请检查网络后重试',
+        { dedupeKey: 'net-error' },
+      )
+    }
     if (error.response?.status !== 401 || !config || config._retry) {
       return Promise.reject(error)
     }

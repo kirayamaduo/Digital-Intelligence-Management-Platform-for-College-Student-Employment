@@ -113,7 +113,6 @@
           <div class="quote-bar-text"><strong>{{ quoting.nickname }}</strong>：{{ quoting.content }}</div>
           <button class="quote-bar-close" @click="cancelQuote" aria-label="取消引用">✕</button>
         </div>
-        <p v-if="uploadError" style="color:var(--danger);font-size:12px;padding:0 24px;margin:6px 0 0;">{{ uploadError }}</p>
         <p v-if="moderationNotice" class="moderation-notice">
           ⚠️ {{ moderationNotice }}
         </p>
@@ -189,6 +188,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { renderAiMarkdown } from '../../utils/markdown'
+import { toast } from '../../utils/toast'
 import UserAvatar from '../../components/UserAvatar.vue'
 
 const route = useRoute()
@@ -212,7 +212,6 @@ const roomForm = ref({ name: '', description: '', tagsText: '' })
 const quoting = ref<{ id: number; nickname: string; content: string } | null>(null)
 const imageFileInput = ref<HTMLInputElement>()
 const attachFileInput = ref<HTMLInputElement>()
-const uploadError = ref('')
 const showEmoji = ref(false)
 const emojiPanel = ref<HTMLDivElement>()
 const emojiGroups = [
@@ -280,7 +279,6 @@ async function openRoom(roomId: number, isSingle: boolean) {
   messages.value = []
   members.value = []
   quoting.value = null
-  uploadError.value = ''
   clearPendingImages()
   if (ws) { ws.close(); ws = null }
   if (!isSingle) {
@@ -492,10 +490,9 @@ function onPaste(e: ClipboardEvent) {
 function stageImage(file: File) {
   if (!file.type.startsWith('image/')) return
   if (file.size > 8 * 1024 * 1024) {
-    uploadError.value = `「${file.name || '图片'}」过大（上限 8MB）`
+    toast.warning(`「${file.name || '图片'}」过大（上限 8MB），已取消添加`, { dedupeKey: 'upload-oversize' })
     return
   }
-  uploadError.value = ''
   pendingSeq += 1
   pendingImages.value.push({
     id: `pending-${Date.now()}-${pendingSeq}`,
@@ -526,7 +523,7 @@ async function uploadImage(img: PendingImage): Promise<string> {
     return res.data.url
   } catch (e: any) {
     img.status = 'error'
-    uploadError.value = e?.message || '图片上传失败'
+    toast.error(e?.message || '图片上传失败，请重试')
     return ''
   }
 }
@@ -557,10 +554,9 @@ async function onFilePicked(e: Event) {
   input.value = ''
   if (!file || !current.value || !ws || !wsConnected.value) return
   if (file.size > 20 * 1024 * 1024) {
-    uploadError.value = `「${file.name}」过大（上限 20MB）`
+    toast.warning(`「${file.name}」过大（上限 20MB），已取消上传`, { dedupeKey: 'upload-oversize' })
     return
   }
-  uploadError.value = ''
   sending.value = true
   try {
     const form = new FormData()
@@ -582,7 +578,7 @@ async function onFilePicked(e: Event) {
     }))
     quoting.value = null
   } catch (err: any) {
-    uploadError.value = err?.message || '文件上传失败'
+    toast.error(err?.message || '文件上传失败，请重试')
   } finally {
     sending.value = false
   }
