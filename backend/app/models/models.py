@@ -368,6 +368,8 @@ class ChatMessage(Base):
     reply_to_id = Column(Integer, ForeignKey("chat_messages.id"), nullable=True)
     is_recalled = Column(Boolean, default=False)
     recalled_at = Column(DateTime, nullable=True)
+    hidden_at = Column(DateTime, nullable=True)          # 发送时房间已被封禁/发送者被禁言，持久隐藏，解封/解禁不会恢复显示
+    hidden_reason = Column(String(30), nullable=True)    # room_banned / member_muted
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -408,6 +410,7 @@ class ModerationRecord(Base):
     analysis = Column(Text, default="")
     reviewed = Column(Boolean, default=False)
     action_taken = Column(String(50), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 

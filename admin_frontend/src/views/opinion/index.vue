@@ -1,16 +1,14 @@
 <template>
   <div class="opinion-page">
-    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:14px;">
-      <h2 class="section-title" style="margin:0;">智能舆情分析</h2>
-      <div class="row" style="gap:8px;">
-        <select v-model.number="days" class="form-input" style="width:120px;" @change="load">
-          <option :value="7">近 7 天</option>
-          <option :value="14">近 14 天</option>
-          <option :value="30">近 30 天</option>
-        </select>
-        <button class="btn btn-sm" @click="load">刷新</button>
-      </div>
+    <div class="row" style="justify-content:flex-end;align-items:center;margin-bottom:10px;gap:8px;">
+      <select v-model.number="days" class="form-input" style="width:120px;" @change="load">
+        <option :value="7">近 7 天</option>
+        <option :value="14">近 14 天</option>
+        <option :value="30">近 30 天</option>
+      </select>
+      <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '刷新中…' : '刷新' }}</button>
     </div>
+    <p v-if="notice" class="notice" :class="{ error: noticeType === 'error' }">{{ notice }}</p>
     <p class="muted" style="margin:-6px 0 18px;font-size:13px;">
       基于就业讨论区消息做情感倾向、热点话题、风险预警分析，并可一键生成 AI 舆情研判。
     </p>
@@ -43,7 +41,7 @@
         <div class="card-header"><span class="card-title">AI 舆情研判</span>
           <button class="btn btn-sm btn-primary" :disabled="analyzing" @click="analyze">{{ analyzing ? '研判中…' : '生成研判' }}</button>
         </div>
-        <div v-if="aiSummary" class="ai-summary">{{ aiSummary }}</div>
+        <div v-if="aiSummary" class="ai-summary ai-markdown" v-html="renderAiMarkdown(aiSummary)"></div>
         <div v-else class="empty-state">点击「生成研判」，让 AI 基于当前数据输出就业心态判断与帮扶建议</div>
       </div>
     </div>
@@ -51,17 +49,19 @@
     <div class="card">
       <div class="card-header"><span class="card-title">高风险消息样本</span></div>
       <div v-if="!(data.flagged || []).length" class="empty-state">近段时间无风险消息</div>
-      <table v-else class="data-table">
-        <thead><tr><th>风险等级</th><th>类别</th><th>内容摘要</th><th>时间</th></tr></thead>
-        <tbody>
-          <tr v-for="(f, i) in data.flagged" :key="i">
-            <td><span class="tag" :class="riskClass(f.risk_level)">{{ riskLabel(f.risk_level) }}</span></td>
-            <td>{{ f.risk_category || '-' }}</td>
-            <td style="max-width:420px;">{{ f.content }}</td>
-            <td class="muted" style="font-size:12px;white-space:nowrap;">{{ formatTime(f.created_at) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else class="table-scroll">
+        <table class="data-table">
+          <thead><tr><th>风险等级</th><th>类别</th><th>内容摘要</th><th>时间</th></tr></thead>
+          <tbody>
+            <tr v-for="(f, i) in data.flagged" :key="i">
+              <td><span class="tag" :class="riskClass(f.risk_level)">{{ riskLabel(f.risk_level) }}</span></td>
+              <td>{{ f.risk_category || '-' }}</td>
+              <td style="max-width:420px;">{{ f.content }}</td>
+              <td class="muted" style="font-size:12px;white-space:nowrap;">{{ formatTime(f.created_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </template>
@@ -72,11 +72,20 @@ import * as echarts from 'echarts'
 import 'echarts-wordcloud'
 import api from '../../api'
 import { bottomLegend, chartColors, chartGrid, pieSeriesLayout } from '../../utils/chartTheme'
+import { renderAiMarkdown } from '../../utils/markdown'
 
 const days = ref(7)
 const data = ref<any>({})
 const aiSummary = ref('')
 const analyzing = ref(false)
+const loading = ref(false)
+const notice = ref('')
+const noticeType = ref<'ok' | 'error'>('ok')
+
+function showNotice(message: string, type: 'ok' | 'error' = 'ok') {
+  notice.value = message
+  noticeType.value = type
+}
 
 const sentimentRef = ref<HTMLDivElement>()
 const trendRef = ref<HTMLDivElement>()
@@ -139,13 +148,18 @@ function render() {
 }
 
 async function load() {
+  loading.value = true
   try {
     const res: any = await api.get('/api/v1/admin/opinion', { params: { days: days.value } })
     data.value = res.data || {}
-    aiSummary.value = ''
     await nextTick()
     render()
-  } catch { /* ignore */ }
+    showNotice('舆情数据已刷新')
+  } catch (e: any) {
+    showNotice(e?.response?.data?.detail || '舆情数据刷新失败', 'error')
+  } finally {
+    loading.value = false
+  }
 }
 
 async function analyze() {
@@ -153,8 +167,9 @@ async function analyze() {
   try {
     const res: any = await api.post('/api/v1/admin/opinion/analyze', {}, { params: { days: days.value } })
     aiSummary.value = res.data?.summary || '暂无研判结果'
+    showNotice('AI 研判已生成')
   } catch (e: any) {
-    aiSummary.value = e?.message || 'AI 研判失败'
+    showNotice(e?.response?.data?.detail || 'AI 研判失败', 'error')
   } finally {
     analyzing.value = false
   }
@@ -169,7 +184,10 @@ onUnmounted(() => { window.removeEventListener('resize', onResize); charts.forEa
 .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-light); text-align: left; }
 .data-table th { font-size: 12px; color: var(--text-tertiary); font-weight: 600; }
-.ai-summary { white-space: pre-wrap; font-size: 14px; line-height: 1.8; color: var(--text-secondary); padding: 4px 2px; }
+.ai-summary { max-height: 280px; overflow-y: auto; font-size: 14px; line-height: 1.8; color: var(--text-secondary); padding: 4px 2px; }
+.table-scroll { max-height: 320px; overflow-y: auto; }
+.notice { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--success); color: var(--success); background: rgba(74, 124, 89, 0.08); font-size: 13px; }
+.notice.error { border-color: var(--danger); color: var(--danger); background: rgba(168, 75, 47, 0.08); }
 .tag-danger { background: rgba(200,60,60,0.12); color: var(--danger, #c33); }
 .tag-warning { background: rgba(192,122,26,0.14); color: var(--warning, #c07a1a); }
 .tag-info { background: rgba(90,123,154,0.14); color: var(--info, #5a7b9a); }

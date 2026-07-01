@@ -116,7 +116,9 @@ const CITY_COORDS: Record<string, [number, number]> = {
   绵阳: [104.73, 31.47],
 }
 
-const WORLD_GEO_URL = '/geo/ne_110m_admin_0_countries.json'
+// 用 BASE_URL 拼路径：生产构建 --base=/admin/ 后该文件实际落在 /admin/geo/...，
+// 写成站点根路径 '/geo/...' 只在本地 dev（base 为 '/'）时凑巧能命中，生产环境会 404。
+const WORLD_GEO_URL = `${import.meta.env.BASE_URL}geo/ne_110m_admin_0_countries.json`
 let globeTextureCache: Promise<{ baseTexture: string; heightTexture: string }> | undefined
 
 function projectLngLat(lng: number, lat: number, width: number, height: number): [number, number] {
@@ -358,9 +360,16 @@ async function load() {
     ticker.value = d.ticker || []
     await nextTick()
     charts.forEach(c => c.dispose()); charts.length = 0
-    await renderGlobe(d.cities || [])
+    try {
+      await renderGlobe(d.cities || [])
+    } catch (globeErr) {
+      // 地球贴图（geojson）加载失败不应该拖垮其余图表的渲染
+      console.error('[bigscreen] renderGlobe failed:', globeErr)
+    }
     renderCharts(d)
-  } catch { /* ignore */ }
+  } catch (err) {
+    console.error('[bigscreen] load failed:', err)
+  }
 }
 
 function tick() {

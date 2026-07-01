@@ -86,6 +86,8 @@ def _ensure_columns(sync_conn):
             "reply_to_id": "INTEGER",
             "is_recalled": "BOOLEAN DEFAULT 0",
             "recalled_at": "DATETIME",
+            "hidden_at": "DATETIME",
+            "hidden_reason": "VARCHAR(30)",
         }
         for col, ddl in chat_msg_additions.items():
             if col not in chat_msg_cols:
@@ -128,6 +130,17 @@ def _ensure_columns(sync_conn):
             sync_conn.execute(text("ALTER TABLE resumes ADD COLUMN content TEXT"))
         except Exception as exc:  # noqa: BLE001
             print(f"[init_db] add resumes.content 跳过: {exc}")
+
+    # moderation_records：审核时间戳（moderation.py 早于模型加上该列前就在读写它）
+    try:
+        moderation_cols = {c["name"] for c in insp.get_columns("moderation_records")}
+    except Exception:
+        moderation_cols = set()
+    if moderation_cols and "reviewed_at" not in moderation_cols:
+        try:
+            sync_conn.execute(text("ALTER TABLE moderation_records ADD COLUMN reviewed_at DATETIME"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add moderation_records.reviewed_at 跳过: {exc}")
 
     # knowledge_chunks：旧版本表结构（doc_title/source）升级到新模型所需列。
     # 旧 DB 的该表由更早的 create_all 建立，001 迁移因「表已存在」跳过未升级。

@@ -26,8 +26,11 @@
         </div>
       </div>
 
-      <div v-if="recommendedRooms.length" class="recommend-block">
-        <div class="section-label">智能推荐</div>
+      <div v-if="recommendedRooms.length && showRecommendPanel" class="recommend-block">
+        <div class="section-label recommend-label">
+          <span>智能推荐</span>
+          <button class="recommend-close" type="button" title="关闭智能推荐" @click="closeRecommendPanel">×</button>
+        </div>
         <div v-for="room in recommendedRooms" :key="'rec-' + room.id" class="recommend-room" @click="selectRoom(room)">
           <div class="room-row">
             <div>
@@ -170,6 +173,11 @@ import { useAuthStore } from '../../stores/auth'
 const authStore = useAuthStore()
 const rooms = ref<any[]>([])
 const recommendedRooms = ref<any[]>([])
+const showRecommendPanel = ref(localStorage.getItem('chatRecommendPanelClosed') !== '1')
+function closeRecommendPanel() {
+  showRecommendPanel.value = false
+  localStorage.setItem('chatRecommendPanelClosed', '1')
+}
 const currentRoom = ref<any>(null)
 const messages = ref<any[]>([])
 const newMessage = ref('')
@@ -640,6 +648,23 @@ onUnmounted(() => {
   color: var(--text-tertiary);
   letter-spacing: 0.05em;
   margin-bottom: 8px;
+}
+.recommend-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.recommend-close {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.recommend-close:hover {
+  color: var(--text-secondary);
 }
 .recommend-room {
   padding: 8px 4px;

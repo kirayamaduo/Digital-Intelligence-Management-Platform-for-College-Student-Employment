@@ -44,6 +44,24 @@ async def persist_chat_message(
     """Persist one chat message and optionally run moderation for user messages."""
     created_at = created_at or datetime.now(timezone.utc)
     async with async_session_factory() as session:
+        hidden_at: Optional[datetime] = None
+        hidden_reason: Optional[str] = None
+        if user_id is not None:
+            room = await session.get(ChatRoom, room_id)
+            if room is not None and not room.is_active:
+                hidden_at = datetime.now(timezone.utc)
+                hidden_reason = "room_banned"
+            else:
+                member = (await session.execute(
+                    select(ChatRoomMember).where(
+                        ChatRoomMember.room_id == room_id,
+                        ChatRoomMember.user_id == user_id,
+                    )
+                )).scalar_one_or_none()
+                if member is not None and member.is_muted:
+                    hidden_at = datetime.now(timezone.utc)
+                    hidden_reason = "member_muted"
+
         stored_user_id = user_id
         if stored_user_id is None:
             result = await session.execute(select(User).where(User.username == "__ai__"))
@@ -76,6 +94,8 @@ async def persist_chat_message(
             attachment_size=attachment_size,
             reply_to_id=reply_to_id,
             created_at=created_at,
+            hidden_at=hidden_at,
+            hidden_reason=hidden_reason,
         )
         session.add(msg)
         await session.flush()

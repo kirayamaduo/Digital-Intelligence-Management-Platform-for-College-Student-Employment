@@ -49,7 +49,10 @@ def _source_config_with_failure(
         cfg["last_fetch_via"] = "relay" if via_relay else "direct"
         return cfg
     if network_profile:
-        cfg["network_profile"] = network_profile
+        # scraper.py 内部用的是精简短码 "unreachable"；对外持久化/展示这一层统一改成
+        # "network_unreachable"，与创建数据源/重新检测时 anti_crawl_service 探测分类的命名一致，
+        # 否则前端"网络不可达"徽标只在手动探测后短暂出现，定时调度失败不会触发。
+        cfg["network_profile"] = "network_unreachable" if network_profile == "unreachable" else network_profile
 
     cfg["last_failure_reason"] = (error_message or "collection failed")[:300]
     if network_profile == "unreachable":

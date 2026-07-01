@@ -257,9 +257,10 @@ async def get_room_messages(
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 
-    # Count total messages
+    # Count total messages（封禁/禁言期间发出的消息永久隐藏，解封/解禁也不恢复显示）
     count_stmt = select(func.count(ChatMessage.id)).where(
-        ChatMessage.room_id == room_id
+        ChatMessage.room_id == room_id,
+        ChatMessage.hidden_at.is_(None),
     )
     total = await db.scalar(count_stmt)
 
@@ -282,7 +283,7 @@ async def get_room_messages(
         .outerjoin(UserModel, UserModel.id == ChatMessage.user_id)
         .outerjoin(ReplyMsg, ReplyMsg.id == ChatMessage.reply_to_id)
         .outerjoin(ReplyUser, ReplyUser.id == ReplyMsg.user_id)
-        .where(ChatMessage.room_id == room_id)
+        .where(ChatMessage.room_id == room_id, ChatMessage.hidden_at.is_(None))
         .order_by(ChatMessage.id.desc())
         .offset(offset)
         .limit(page_size)
