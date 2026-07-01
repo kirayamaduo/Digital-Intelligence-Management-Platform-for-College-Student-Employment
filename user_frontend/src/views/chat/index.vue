@@ -31,8 +31,13 @@
         <div v-if="!directs.length" class="empty-state" style="padding:40px 0;font-size:13px;line-height:2;">暂无单聊<br>在「好友」页向同学发消息</div>
         <div v-for="c in directs" :key="c.id"
           class="room-item" :class="{ active: current?.id === c.id }" @click="selectDirect(c)">
-          <div style="font-size:14px;font-weight:600;">{{ c.peer_name }}</div>
-          <div class="muted" style="font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{{ c.last_message || '开始聊天' }}</div>
+          <div class="row" style="flex-wrap:nowrap;gap:10px;">
+            <UserAvatar :src="c.peer_avatar" :name="c.peer_name" :size="32" />
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:14px;font-weight:600;">{{ c.peer_name }}</div>
+              <div class="muted" style="font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{{ c.last_message || '开始聊天' }}</div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -67,22 +72,65 @@
             <span v-for="a in agents" :key="a.id" class="tag" style="margin:2px;cursor:pointer;" @click="mention(a.name)">@{{ a.name }}</span>
           </div>
           <div v-if="!messages.length" class="empty-state">暂无消息，发送第一条消息吧</div>
-          <div v-for="m in messages" :key="m.client_id || m.id" class="msg-row" :style="{ textAlign: isMe(m) ? 'right' : 'left' }">
-            <div class="msg-meta">
-              <span v-if="m.user_id === 0" style="color:var(--accent-sage);font-weight:600;">AI</span>
-              <span v-else>{{ m.nickname || m.username || '用户' }}</span>
-              <span style="margin-left:8px;">{{ formatTime(m.created_at) }}</span>
+          <template v-for="m in messages" :key="m.client_id || m.id">
+            <div v-if="m.is_recalled" class="msg-recalled-row">{{ recalledText(m) }}</div>
+            <div v-else class="msg-row" :class="{ me: isMe(m) }">
+              <UserAvatar v-if="m.user_id !== 0" :src="m.avatar" :name="m.nickname || m.username || '用户'" :size="32" />
+              <div v-else class="ai-avatar-badge">AI</div>
+              <div class="msg-col">
+                <div class="msg-meta">
+                  <span v-if="m.user_id === 0" style="color:var(--accent-sage);font-weight:600;">{{ m.nickname || m.username || 'AI' }}</span>
+                  <span v-else>{{ m.nickname || m.username || '用户' }}</span>
+                  <span style="margin-left:8px;">{{ formatTime(m.created_at) }}</span>
+                </div>
+                <div class="msg-bubble-wrap">
+                  <div class="msg-bubble" :class="m.user_id === 0 ? 'agent' : (isMe(m) ? 'me' : 'them')">
+                    <div v-if="m.quote" class="msg-quote"><span class="msg-quote-name">{{ m.quote.nickname || '对方' }}</span>：{{ m.quote.content }}</div>
+                    <div v-if="m.user_id === 0" class="ai-markdown" v-html="renderAi(m.content)"></div>
+                    <img v-else-if="m.message_type === 'image' && m.attachment_url" :src="m.attachment_url" class="msg-image" @click="openImagePreview(m.attachment_url)" />
+                    <template v-else>{{ m.content }}</template>
+                  </div>
+                  <div class="msg-actions">
+                    <button class="msg-action-btn" @click="startQuote(m)">引用</button>
+                    <button v-if="isMe(m)" class="msg-action-btn" @click="recallMessage(m)">撤回</button>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div class="msg-bubble" :class="m.user_id === 0 ? 'agent' : (isMe(m) ? 'me' : 'them')">
-              <div v-if="m.user_id === 0" class="ai-markdown" v-html="renderAi(m.content)"></div>
-              <template v-else>{{ m.content }}</template>
-            </div>
-          </div>
+          </template>
         </div>
 
+        <div v-if="quoting" class="quote-bar">
+          <div class="quote-bar-text"><strong>{{ quoting.nickname }}</strong>：{{ quoting.content }}</div>
+          <button class="quote-bar-close" @click="cancelQuote" aria-label="取消引用">✕</button>
+        </div>
+        <p v-if="uploadError" style="color:var(--danger);font-size:12px;padding:0 24px;margin:6px 0 0;">{{ uploadError }}</p>
+        <div v-if="pendingImages.length" class="pending-strip">
+          <div v-for="img in pendingImages" :key="img.id" class="pending-thumb">
+            <img :src="img.previewUrl" alt="待发送图片" />
+            <span v-if="img.status === 'uploading'" class="pending-mask">上传中…</span>
+            <span v-else-if="img.status === 'error'" class="pending-mask pending-mask-error">失败</span>
+            <button class="pending-remove" type="button" title="移除" @click="removePending(img.id)">✕</button>
+          </div>
+        </div>
         <div style="padding:12px 24px;border-top:1px solid var(--border-light);" class="row">
-          <input v-model="newMessage" class="form-input" style="flex:1;" placeholder="输入消息…" @keyup.enter="send" />
-          <button class="btn btn-primary" @click="send" :disabled="!wsConnected">{{ wsConnected ? '发送' : '连接中…' }}</button>
+          <input ref="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" @change="onImagePicked" />
+          <button class="btn btn-icon" type="button" title="选择图片（可多张）" :disabled="!wsConnected" @click="imageFileInput?.click()">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-4 4-2-2-5 5"/></svg>
+          </button>
+          <input
+            v-model="newMessage"
+            class="form-input"
+            style="flex:1;"
+            placeholder="输入消息…（可直接粘贴图片，支持多张）"
+            @keyup.enter="send"
+            @paste="onPaste"
+          />
+          <button class="btn btn-primary" @click="send" :disabled="!wsConnected || sending || (!newMessage.trim() && !pendingImages.length)">{{ sendButtonLabel }}</button>
+        </div>
+
+        <div v-if="previewImageUrl" class="dialog-overlay" @click.self="previewImageUrl = ''">
+          <img :src="previewImageUrl" style="max-width:90vw;max-height:90vh;border-radius:8px;" />
         </div>
       </template>
       <template v-else>
@@ -114,6 +162,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { renderAiMarkdown } from '../../utils/markdown'
+import UserAvatar from '../../components/UserAvatar.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -130,6 +179,22 @@ const agents = ref<any[]>([])
 const msgBox = ref<HTMLDivElement>()
 const showCreate = ref(false)
 const roomForm = ref({ name: '', description: '', tagsText: '' })
+
+const quoting = ref<{ id: number; nickname: string; content: string } | null>(null)
+const imageFileInput = ref<HTMLInputElement>()
+const uploadError = ref('')
+const previewImageUrl = ref('')
+
+type PendingImage = { id: string; file: File; previewUrl: string; status: 'ready' | 'uploading' | 'error' }
+const pendingImages = ref<PendingImage[]>([])
+const sending = ref(false)
+let pendingSeq = 0
+
+const sendButtonLabel = computed(() => {
+  if (!wsConnected.value) return '连接中…'
+  if (sending.value) return '发送中…'
+  return '发送'
+})
 
 let ws: WebSocket | null = null
 let localMessageSeq = 0
@@ -168,9 +233,17 @@ async function selectDirect(c: any) {
   await openRoom(c.id, true)
 }
 
+function clearPendingImages() {
+  pendingImages.value.forEach(p => URL.revokeObjectURL(p.previewUrl))
+  pendingImages.value = []
+}
+
 async function openRoom(roomId: number, isSingle: boolean) {
   messages.value = []
   members.value = []
+  quoting.value = null
+  uploadError.value = ''
+  clearPendingImages()
   if (ws) { ws.close(); ws = null }
   if (!isSingle) {
     await fetchRoomDetail(roomId)
@@ -211,7 +284,25 @@ function connectWS(roomId: number) {
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)
     if (data.type === 'message') {
-      upsert({ id: data.id, client_id: data.client_id, user_id: data.user_id, username: data.username, content: data.content, created_at: data.timestamp, display_order: data.display_order })
+      upsert({
+        id: data.id,
+        client_id: data.client_id,
+        user_id: data.user_id,
+        username: data.username,
+        avatar: data.avatar,
+        content: data.content,
+        message_type: data.message_type || 'text',
+        attachment_url: data.attachment_url || '',
+        quote: data.quote || null,
+        created_at: data.timestamp,
+        display_order: data.display_order,
+      })
+    } else if (data.type === 'recall') {
+      const idx = messages.value.findIndex(m => m.id === data.id)
+      if (idx >= 0) {
+        messages.value[idx] = { ...messages.value[idx], is_recalled: true, content: '', attachment_url: '' }
+        messages.value = [...messages.value]
+      }
     } else if (data.type === 'agent_reply') {
       upsert({ id: data.id, user_id: 0, username: data.agent_name, content: data.content, created_at: data.timestamp, display_order: data.display_order })
     } else if (data.type === 'agent_reply_start') {
@@ -258,10 +349,10 @@ function upsert(msg: any) {
   if (idx >= 0) messages.value[idx] = { ...messages.value[idx], ...msg }
   else messages.value.push(msg)
   messages.value.sort((a, b) => Number(a.display_order ?? a.id ?? 0) - Number(b.display_order ?? b.id ?? 0))
-  if (current.value?.isSingle && msg.content) {
+  if (current.value?.isSingle && (msg.content || msg.message_type === 'image')) {
     const row = directs.value.find(d => d.id === current.value.id)
     if (row) {
-      row.last_message = msg.content
+      row.last_message = msg.message_type === 'image' ? '[图片]' : msg.content
       row.last_time = msg.created_at || msg.timestamp
       directs.value.sort((a, b) => (b.last_time || '').localeCompare(a.last_time || ''))
     }
@@ -269,19 +360,141 @@ function upsert(msg: any) {
   scrollBottom()
 }
 
-function send() {
-  if (!newMessage.value.trim() || !ws || !wsConnected.value) return
-  localMessageSeq += 1
-  ws.send(JSON.stringify({
-    type: 'message',
-    content: newMessage.value,
-    client_id: `user-msg-${Date.now()}-${localMessageSeq}`,
-  }))
-  newMessage.value = ''
+async function send() {
+  if (!ws || !wsConnected.value || sending.value) return
+  const hasText = !!newMessage.value.trim()
+  if (!hasText && !pendingImages.value.length) return
+
+  sending.value = true
+  try {
+    // 先按顺序把暂存图片逐张上传并发送
+    if (pendingImages.value.length) {
+      const queue = [...pendingImages.value]
+      for (const img of queue) {
+        const url = await uploadImage(img)
+        if (url) {
+          sendImageMessage(url)
+          removePending(img.id)
+        }
+      }
+    }
+    // 再发文字（如果有）
+    if (hasText && ws && wsConnected.value) {
+      localMessageSeq += 1
+      ws.send(JSON.stringify({
+        type: 'message',
+        message_type: 'text',
+        content: newMessage.value,
+        client_id: `user-msg-${Date.now()}-${localMessageSeq}`,
+        reply_to_id: quoting.value?.id || null,
+      }))
+      newMessage.value = ''
+    }
+    quoting.value = null
+  } finally {
+    sending.value = false
+  }
 }
 
 function mention(name: string) { newMessage.value = `@${name} ` }
 function renderAi(text: string) { return renderAiMarkdown(text) }
+
+function recalledText(m: any) {
+  return `${isMe(m) ? '你' : (m.nickname || m.username || '对方')} 撤回了一条消息`
+}
+
+function startQuote(m: any) {
+  if (m.is_recalled) return
+  const preview = m.message_type === 'image' ? '[图片]' : (m.content || '')
+  const who = m.user_id === 0 ? (m.nickname || m.username || 'AI') : (m.nickname || m.username || '用户')
+  quoting.value = { id: m.id, nickname: who, content: preview.length > 60 ? preview.slice(0, 60) + '…' : preview }
+}
+function cancelQuote() { quoting.value = null }
+
+function openImagePreview(url: string) { if (url) previewImageUrl.value = url }
+
+function onImagePicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  files.forEach(stageImage)
+}
+
+/** 从粘贴板检测图片，加入待发送区（不再自动发送）；不影响普通文本粘贴。 */
+function onPaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items
+  if (!items || !current.value) return
+  let picked = false
+  for (const item of items) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile()
+      if (file) { stageImage(file); picked = true }
+    }
+  }
+  // 命中图片时阻止默认粘贴（避免把文件名等塞进输入框）；纯文本照常粘贴
+  if (picked) e.preventDefault()
+}
+
+/** 校验并把图片加入待发送预览区。 */
+function stageImage(file: File) {
+  if (!file.type.startsWith('image/')) return
+  if (file.size > 8 * 1024 * 1024) {
+    uploadError.value = `「${file.name || '图片'}」过大（上限 8MB）`
+    return
+  }
+  uploadError.value = ''
+  pendingSeq += 1
+  pendingImages.value.push({
+    id: `pending-${Date.now()}-${pendingSeq}`,
+    file,
+    previewUrl: URL.createObjectURL(file),
+    status: 'ready',
+  })
+}
+
+function removePending(id: string) {
+  const idx = pendingImages.value.findIndex(p => p.id === id)
+  if (idx < 0) return
+  URL.revokeObjectURL(pendingImages.value[idx].previewUrl)
+  pendingImages.value.splice(idx, 1)
+}
+
+/** 上传单张暂存图片，返回可访问 URL；失败返回空串并标红。 */
+async function uploadImage(img: PendingImage): Promise<string> {
+  if (!current.value) return ''
+  img.status = 'uploading'
+  try {
+    const form = new FormData()
+    form.append('file', img.file)
+    const res: any = await api.post(`/api/v1/chat/rooms/${current.value.id}/upload`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    if (res.code !== 200) throw new Error(res.message)
+    return res.data.url
+  } catch (e: any) {
+    img.status = 'error'
+    uploadError.value = e?.message || '图片上传失败'
+    return ''
+  }
+}
+
+function sendImageMessage(url: string) {
+  if (!ws || !wsConnected.value) return
+  localMessageSeq += 1
+  ws.send(JSON.stringify({
+    type: 'message',
+    message_type: 'image',
+    attachment_url: url,
+    client_id: `user-msg-${Date.now()}-${localMessageSeq}`,
+    reply_to_id: quoting.value?.id || null,
+  }))
+  quoting.value = null
+}
+
+function recallMessage(m: any) {
+  if (!ws || !wsConnected.value || !m.id) return
+  ws.send(JSON.stringify({ type: 'recall', message_id: m.id }))
+}
 
 async function createRoom() {
   try {
@@ -295,8 +508,16 @@ async function createRoom() {
 
 function formatTime(t: string) {
   if (!t) return ''
-  const d = new Date(t)
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+  // 历史消息从 SQLite 读回后会丢失时区（形如 2026-07-01T03:37:00），
+  // 浏览器会误当本地时间。这里对"无时区"字符串统一按 UTC 解析，
+  // 再强制以北京时间（Asia/Shanghai）展示。
+  let s = t
+  const hasTz = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)
+  if (!hasTz) s = s.replace(' ', 'T') + 'Z'
+  const d = new Date(s)
+  return Number.isNaN(d.getTime())
+    ? ''
+    : d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' })
 }
 function scrollBottom() { nextTick(() => { if (msgBox.value) msgBox.value.scrollTop = msgBox.value.scrollHeight }) }
 
@@ -329,7 +550,7 @@ onMounted(async () => {
     fetchRooms()
   }
 })
-onUnmounted(() => { if (ws) ws.close() })
+onUnmounted(() => { if (ws) ws.close(); clearPendingImages() })
 </script>
 
 <style scoped>
@@ -362,4 +583,204 @@ onUnmounted(() => { if (ws) ws.close() })
   line-height: 22px;
   white-space: nowrap;
 }
+
+/* ---- 消息行：头像 + 内容列 ---- */
+.msg-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.msg-row.me {
+  flex-direction: row-reverse;
+}
+.msg-col {
+  display: flex;
+  flex-direction: column;
+  max-width: 75%;
+  min-width: 0;
+}
+.msg-row.me .msg-col {
+  align-items: flex-end;
+}
+.msg-row:not(.me) .msg-col {
+  align-items: flex-start;
+}
+.msg-meta { margin-bottom: 4px; }
+
+.ai-avatar-badge {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--accent-sage);
+  color: var(--accent-sage);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.msg-bubble-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+.msg-bubble { max-width: 100%; }
+
+.msg-actions {
+  position: absolute;
+  top: -22px;
+  right: 0;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+.msg-bubble-wrap:hover .msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.msg-action-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.msg-action-btn:hover { background: var(--bg-tertiary); }
+
+.msg-quote {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  background: rgba(0, 0, 0, 0.05);
+  border-left: 3px solid var(--accent-sage);
+  padding: 4px 8px;
+  border-radius: 4px;
+  margin-bottom: 6px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-quote-name { font-weight: 600; color: var(--text-secondary); }
+
+.msg-image {
+  display: block;
+  max-width: 240px;
+  max-height: 240px;
+  border-radius: 8px;
+  cursor: pointer;
+  object-fit: cover;
+}
+
+.msg-recalled-row {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin: 4px 0 16px;
+}
+
+.quote-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 24px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-light);
+  font-size: 12px;
+}
+.quote-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.quote-bar-close {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 6px;
+}
+.quote-bar-close:hover { color: var(--danger); }
+
+.pending-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 24px 0;
+}
+.pending-thumb {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  background: var(--bg-tertiary);
+}
+.pending-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pending-mask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.45);
+}
+.pending-mask-error { background: rgba(200, 60, 40, 0.6); }
+.pending-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.pending-remove:hover { background: rgba(0, 0, 0, 0.8); }
+
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.btn-icon:hover { background: var(--bg-tertiary); }
+.btn-icon:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

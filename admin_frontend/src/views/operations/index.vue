@@ -8,6 +8,23 @@
       </div>
     </section>
 
+    <section class="ops-layout">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">学生求职漏斗</span>
+          <span class="tag tag-info">独立学生数 · 画像 → Offer</span>
+        </div>
+        <div ref="funnelRef" class="chart-box"></div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">岗位技能供需 / 缺口</span>
+          <span class="tag tag-info">需求 vs 学生供给 · 分析 {{ insights.analyzed_jobs || 0 }} 岗位</span>
+        </div>
+        <div ref="skillRef" class="chart-box"></div>
+      </div>
+    </section>
+
     <section class="card">
       <div class="card-header">
         <span class="card-title">业务闭环健康度</span>
@@ -168,11 +185,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, nextTick, ref } from 'vue'
+import * as echarts from 'echarts'
 import api from '../../api'
+import { chartColors } from '../../utils/chartTheme'
 
 const loading = ref(false)
 const summary = ref<any>({})
+const insights = ref<any>({ seeker_funnel: [], application_pipeline: [], skill_supply_demand: [], analyzed_jobs: 0 })
+const funnelRef = ref<HTMLElement | null>(null)
+const skillRef = ref<HTMLElement | null>(null)
+let funnelChart: echarts.ECharts | null = null
+let skillChart: echarts.ECharts | null = null
 const breakdowns = ref<any>({ applications: [], favorites: [], events: [] })
 const health = ref<any[]>([])
 const recent = ref<any>({
@@ -206,6 +230,59 @@ async function fetchData() {
   } finally {
     loading.value = false
   }
+  await fetchInsights()
+}
+
+async function fetchInsights() {
+  try {
+    const res: any = await api.get('/api/v1/admin/talent-insights')
+    insights.value = res.data || res || insights.value
+    await nextTick()
+    renderCharts()
+  } catch { /* ignore */ }
+}
+
+function renderCharts() {
+  const funnel = insights.value.seeker_funnel || []
+  if (funnelRef.value && funnel.length) {
+    funnelChart = funnelChart || echarts.init(funnelRef.value)
+    funnelChart.setOption({
+      tooltip: { trigger: 'item', formatter: '{b}: {c} 人' },
+      series: [{
+        type: 'funnel', top: 10, bottom: 10, left: '5%', width: '90%',
+        minSize: '20%', sort: 'descending', gap: 2,
+        label: { show: true, position: 'inside', formatter: '{b} {c}' },
+        itemStyle: { borderColor: '#fff', borderWidth: 1 },
+        color: [chartColors.vermilion, chartColors.gold, chartColors.info, chartColors.sage, chartColors.success],
+        data: funnel.map((x: any) => ({ name: x.name, value: x.value })),
+      }],
+    })
+  }
+
+  const skills = insights.value.skill_supply_demand || []
+  if (skillRef.value && skills.length) {
+    skillChart = skillChart || echarts.init(skillRef.value)
+    const names = skills.map((x: any) => x.skill)
+    skillChart.setOption({
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: { data: ['岗位需求', '学生具备'], top: 0, textStyle: { color: chartColors.textSecondary } },
+      grid: { left: '3%', right: '4%', bottom: '3%', top: 36, containLabel: true },
+      xAxis: { type: 'value', axisLabel: { color: chartColors.textTertiary } },
+      yAxis: {
+        type: 'category', data: names, inverse: true,
+        axisLabel: { color: chartColors.textSecondary },
+      },
+      series: [
+        { name: '岗位需求', type: 'bar', data: skills.map((x: any) => x.demand), color: chartColors.vermilion, barGap: 0 },
+        { name: '学生具备', type: 'bar', data: skills.map((x: any) => x.supply), color: chartColors.sage },
+      ],
+    })
+  }
+}
+
+function resizeCharts() {
+  funnelChart?.resize()
+  skillChart?.resize()
 }
 
 function statusText(status: string) {
@@ -248,11 +325,20 @@ function eventName(type: string) {
   return map[type] || type || '-'
 }
 
-onMounted(fetchData)
+onMounted(() => {
+  fetchData()
+  window.addEventListener('resize', resizeCharts)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeCharts)
+  funnelChart?.dispose()
+  skillChart?.dispose()
+})
 </script>
 
 <style scoped>
 .operations-page { display: flex; flex-direction: column; gap: 20px; }
+.chart-box { width: 100%; height: 320px; }
 .summary-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

@@ -1,5 +1,5 @@
 """AI大模型服务 - LLM分发层"""
-from typing import AsyncIterator, Optional
+from typing import Any, AsyncIterator, Optional
 import asyncio
 import httpx
 import json
@@ -223,12 +223,19 @@ class LLMService:
         tools: Optional[list[dict]] = None,
         model: Optional[str] = None,
         source: Optional[str] = None,
+        emit_tool_events: bool = False,
     ) -> AsyncIterator[str]:
         """OpenAI-compatible streaming chat.
 
         Supports one tool-call round for cloud providers, then streams the final
         answer. Demo mode and unsupported providers still yield chunked text so
         the frontend behavior remains consistent.
+
+        When ``emit_tool_events`` is True, the stream may additionally yield a
+        dict event ``{"__stream_event__": "tools", "tools": [...]}`` describing
+        the controlled skills that were invoked, so callers can surface a tool
+        trace to the user. When False (default) only plain text chunks are
+        yielded, keeping every other caller's contract unchanged.
         """
         provider = self._active_provider(provider)
         config = self.providers.get(provider)
@@ -267,6 +274,7 @@ class LLMService:
             temperature=temperature,
             source=source,
             allow_tool_round=bool(tools and not is_local),
+            emit_tool_events=emit_tool_events,
         ):
             yield chunk
 
@@ -281,6 +289,7 @@ class LLMService:
         temperature: float,
         source: Optional[str],
         allow_tool_round: bool = False,
+        emit_tool_events: bool = False,
     ) -> AsyncIterator[str]:
         timeout = 90 if config.get("local") else 45
         tool_calls: dict[int, dict] = {}
@@ -352,7 +361,21 @@ class LLMService:
         if not allow_tool_round or not tool_calls:
             return
 
-        tool_messages = await self._execute_stream_tool_calls(tool_calls)
+        if emit_tool_events:
+            pending = []
+            for _, call in sorted(tool_calls.items()):
+                fn = call.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                pending.append({"name": fn.get("name", ""), "arguments": args})
+            if pending:
+                yield {"__stream_event__": "tool_pending", "tools": pending}
+
+        tool_messages, tool_traces = await self._execute_stream_tool_calls(tool_calls)
+        if emit_tool_events and tool_traces:
+            yield {"__stream_event__": "tools", "tools": tool_traces}
         messages = list(request_body.get("messages") or [])
         calls = [
             {
@@ -379,13 +402,32 @@ class LLMService:
             temperature=temperature,
             source=source,
             allow_tool_round=False,
+            emit_tool_events=False,
         ):
             yield chunk
 
-    async def _execute_stream_tool_calls(self, tool_calls: dict[int, dict]) -> list[dict]:
+    @staticmethod
+    def _summarize_tool_result(result: Any) -> str:
+        if isinstance(result, dict):
+            for key in ("summary", "analysis", "explanation"):
+                value = result.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()[:120]
+            if result.get("error"):
+                return f"调用失败：{str(result['error'])[:80]}"
+            text = json.dumps(result, ensure_ascii=False)
+        else:
+            text = str(result)
+        text = text.strip()
+        return text[:120] if text else "已返回结果"
+
+    async def _execute_stream_tool_calls(
+        self, tool_calls: dict[int, dict]
+    ) -> tuple[list[dict], list[dict]]:
         from ..skills.registry import registry as skill_registry
 
         out: list[dict] = []
+        traces: list[dict] = []
         for idx, tc in sorted(tool_calls.items()):
             fn = tc.get("function") or {}
             fn_name = fn.get("name", "")
@@ -395,15 +437,23 @@ class LLMService:
                 fn_args = {}
             try:
                 result = await skill_registry.execute(fn_name, **fn_args)
+                ok = not (isinstance(result, dict) and result.get("error"))
             except Exception as exc:  # noqa: BLE001
                 result = {"error": str(exc)[:300]}
+                ok = False
             out.append({
                 "role": "tool",
                 "tool_call_id": tc.get("id") or f"call_{idx}",
                 "name": fn_name,
                 "content": json.dumps(result, ensure_ascii=False),
             })
-        return out
+            traces.append({
+                "name": fn_name,
+                "arguments": fn_args,
+                "summary": self._summarize_tool_result(result),
+                "ok": ok,
+            })
+        return out, traces
 
     async def _track_usage(
         self,

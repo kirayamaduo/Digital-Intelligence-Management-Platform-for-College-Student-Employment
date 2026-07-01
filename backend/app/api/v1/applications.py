@@ -23,8 +23,23 @@ STATUS_LABELS = {
     "interview": "面试",
     "offer": "Offer",
     "rejected": "已拒绝",
+    "withdrawn": "已撤回",
 }
 VALID_STATUSES = set(STATUS_LABELS.keys())
+
+
+def _iso_utc(dt: datetime | None) -> str | None:
+    """统一输出带 UTC 时区的 ISO 字符串。
+
+    SQLite 存储的是 naive datetime（实际为 UTC），若直接 isoformat 会丢失时区，
+    前端 `new Date()` 会按本地时区解析导致时间偏移。这里补回 UTC 标记，保证
+    与 timeline 内的时间戳一致、前端能正确换算成本地时间。
+    """
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
 
 
 class CreateBody(BaseModel):
@@ -68,8 +83,8 @@ def _to_dict(app: JobApplication, job: DwdJobPost | None, resume: Resume | None)
         "status_label": STATUS_LABELS.get(app.status, app.status),
         "notes": app.notes,
         "timeline": app.timeline or [],
-        "created_at": app.created_at.isoformat() if app.created_at else None,
-        "updated_at": app.updated_at.isoformat() if app.updated_at else None,
+        "created_at": _iso_utc(app.created_at),
+        "updated_at": _iso_utc(app.updated_at),
         "job": {
             "title": job.title if job else "",
             "company": job.company if job else "",

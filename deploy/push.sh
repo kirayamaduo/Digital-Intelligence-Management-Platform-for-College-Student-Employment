@@ -26,6 +26,8 @@ $PREFIX rsync -az --delete \
   --exclude 'venv' --exclude '.venv' --exclude 'node_modules' --exclude 'logs' \
   --exclude '*.db' --exclude '.git' --exclude 'dist' --exclude '.DS_Store' \
   --exclude '.env' --exclude '.playwright-cli' \
+  --exclude '/backend/app/static/chat_uploads' \
+  --exclude '/backend/app/static/avatars' \
   -e "$RSYNC_RSH" \
   ./ "${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}/"
 

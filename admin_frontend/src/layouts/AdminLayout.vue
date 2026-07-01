@@ -1,32 +1,39 @@
 <template>
-  <div class="admin-layout">
+  <div class="admin-layout" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <!-- 移动端遮罩 -->
     <div v-if="sidebarOpen" class="sidebar-overlay" @click="sidebarOpen = false"></div>
     <!-- 侧边栏 -->
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed, open: sidebarOpen }">
       <div class="sidebar-brand">
-        <h2 class="brand-title">数智职导</h2>
-        <p class="brand-subtitle">数据 · AI 中台</p>
+        <div class="brand-text">
+          <h2 class="brand-title">数智职导</h2>
+          <p class="brand-subtitle">数据 · AI 中台</p>
+        </div>
+        <button
+          class="collapse-btn"
+          :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          @click="toggleCollapse"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path :d="sidebarCollapsed ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'"/>
+          </svg>
+        </button>
       </div>
       <nav class="sidebar-nav">
         <div v-for="group in menuGroups" :key="group.title" class="nav-group">
           <div class="nav-group-title">{{ group.title }}</div>
-          <template v-for="item in group.items" :key="item.path || item.label">
-            <router-link
-              v-if="!item.disabled"
-              :to="item.path"
-              class="nav-item"
-              :class="{ active: currentPath === item.path }"
-            >
-              <span class="nav-icon" v-html="item.icon"></span>
-              <span class="nav-label">{{ item.label }}</span>
-            </router-link>
-            <span v-else class="nav-item nav-item-disabled">
-              <span class="nav-icon" v-html="item.icon"></span>
-              <span class="nav-label">{{ item.label }}</span>
-              <span class="nav-badge">规划中</span>
-            </span>
-          </template>
+          <router-link
+            v-for="item in group.items"
+            :key="item.path"
+            :to="item.path"
+            class="nav-item"
+            :class="{ active: currentPath === item.path }"
+            :title="sidebarCollapsed ? item.label : undefined"
+          >
+            <span class="nav-icon" v-html="item.icon"></span>
+            <span class="nav-label">{{ item.label }}</span>
+          </router-link>
         </div>
       </nav>
       <div class="sidebar-footer">
@@ -69,14 +76,19 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
-const sidebarCollapsed = ref(false)
+const sidebarCollapsed = ref(localStorage.getItem('admin_sidebar_collapsed') === '1')
 const sidebarOpen = ref(false)
 const currentDate = ref('')
 
 // 移动端：切换路由后自动收起抽屉
 watch(() => route.path, () => { sidebarOpen.value = false })
 
-type NavItem = { path: string; label: string; icon: string; disabled?: boolean }
+function toggleCollapse() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  localStorage.setItem('admin_sidebar_collapsed', sidebarCollapsed.value ? '1' : '0')
+}
+
+type NavItem = { path: string; label: string; icon: string }
 
 const ic = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
@@ -191,7 +203,27 @@ onMounted(() => {
 .sidebar-brand {
   padding: 32px 24px 24px;
   border-bottom: 1px solid var(--border-light);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
 }
+
+.collapse-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.collapse-btn:hover { color: var(--text-primary); background: var(--bg-secondary); }
 
 .brand-title {
   font-size: 20px;
@@ -245,18 +277,6 @@ onMounted(() => {
 .nav-item.active {
   color: var(--accent-indigo);
   border-bottom-color: var(--accent-indigo);
-}
-
-.nav-item-disabled { color: var(--text-tertiary); cursor: default; opacity: 0.6; }
-.nav-item-disabled:hover { background: transparent; color: var(--text-tertiary); }
-.nav-badge {
-  margin-left: auto;
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  color: var(--text-tertiary);
-  border: 1px solid var(--border-light);
-  border-radius: 2px;
-  padding: 1px 5px;
 }
 
 .nav-icon {
@@ -319,6 +339,19 @@ onMounted(() => {
   padding: 32px 48px 48px;
 }
 
+/* 桌面折叠态：仅留图标，主内容区自适应 */
+.admin-layout.sidebar-collapsed .sidebar { width: 68px; }
+.admin-layout.sidebar-collapsed .main-content { margin-left: 68px; }
+.sidebar.collapsed .brand-text,
+.sidebar.collapsed .nav-label,
+.sidebar.collapsed .nav-group-title,
+.sidebar.collapsed .user-info,
+.sidebar.collapsed .sidebar-footer .btn-text { display: none; }
+.sidebar.collapsed .sidebar-brand { padding: 24px 0; justify-content: center; }
+.sidebar.collapsed .nav-item { justify-content: center; padding: 10px 0; gap: 0; }
+.sidebar.collapsed .sidebar-nav { padding: 12px 8px; }
+.sidebar.collapsed .sidebar-footer { padding: 16px 0; text-align: center; }
+
 /* 移动端顶栏 / 抽屉（桌面默认隐藏） */
 .mobile-topbar { display: none; }
 .sidebar-overlay { display: none; }
@@ -336,6 +369,15 @@ onMounted(() => {
     background: rgba(0, 0, 0, 0.35); z-index: 105;
   }
   .main-content { margin-left: 0; }
+  .collapse-btn { display: none; }
+  .admin-layout.sidebar-collapsed .sidebar { width: 240px; }
+  .admin-layout.sidebar-collapsed .main-content { margin-left: 0; }
+  .sidebar.collapsed .brand-text,
+  .sidebar.collapsed .nav-label,
+  .sidebar.collapsed .nav-group-title,
+  .sidebar.collapsed .user-info,
+  .sidebar.collapsed .sidebar-footer .btn-text { display: revert; }
+  .sidebar.collapsed .nav-item { justify-content: flex-start; padding: 10px 16px; gap: 12px; }
   .mobile-topbar {
     display: flex; align-items: center; gap: 12px;
     padding: 10px 16px; border-bottom: 1px solid var(--border-light);

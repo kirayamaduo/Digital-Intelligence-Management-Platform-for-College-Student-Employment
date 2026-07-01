@@ -26,14 +26,17 @@ from ...models.models import (
     UserRole,
     UserStatus,
     UserFeedback,
+    VectorRecord,
 )
 from ...data.china_regions import city_to_province, cities_of_province, districts_of_city
 from ...schemas.schemas import ApiResponse
 from ...ai import vector_store
 from ...services.crawl_service import create_crawl_request, execute_crawl
 from ...services.notification_service import notify
+from ...services.interest_service import batch_recent_interest_keywords
 from .chat import RoomCreate
 from .friends import are_friends, _relation
+from .users import load_manual_tags_bulk
 
 router = APIRouter(prefix="/api/v1/portal", tags=["用户门户"])
 
@@ -319,10 +322,12 @@ async def recommended_users(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """基于画像相似度推荐同学（FR-MATCH-001/003）。
+    """基于画像相似度 + 近期行为推荐同学（FR-MATCH-001/003）。
 
     相似度规则：专业 +3、意向城市 +3、目标岗位 +3、当前阶段 +1，
-    技能关键词每命中一个 +1（上限 3）。返回得分降序的前 10 位。
+    技能关键词每命中一个（上限 3），近期关注关键词重合（上限 2）。
+    再叠加向量余弦相似度（有真实语义向量时用语义向量，否则回退到
+    内置哈希词袋向量），按 0.6 规则 + 0.4 向量 加权，返回降序前 10 位。
     """
     me_id = int(current_user["sub"])
     me = await db.get(User, me_id)
@@ -340,9 +345,38 @@ async def recommended_users(
     candidates = result.scalars().all()
     my_skills = {s.lower() for s in (me.skills or [])}
 
-    # 向量分支：用户画像文本 → 向量 → 余弦
-    me_vec = vector_store.embed(vector_store.user_profile_text(me))
-    RULE_MAX = 10.0  # 规则满分（用于归一化）
+    all_ids = [me_id] + [u.id for u in candidates]
+
+    # 批量取近期行为兴趣关键词（一次查询，避免逐用户查 UserEvent 的 N+1）
+    keyword_map = await batch_recent_interest_keywords(db, all_ids)
+    my_keywords = set(keyword_map.get(me_id, []))
+
+    # 批量取自贴标签，让「我的标签」真正参与撮合（重合加分 + 进入向量文本）
+    tag_map = await load_manual_tags_bulk(db, all_ids)
+    my_tags = {t.lower() for t in tag_map.get(me_id, [])}
+
+    # 批量取已缓存的向量（可能是 Windows/GPU 批处理写入的真实语义向量，
+    # 也可能是历史哈希向量），避免逐用户查 VectorRecord 的 N+1
+    stored_rows = (
+        await db.execute(
+            select(VectorRecord.ref_id, VectorRecord.vector, VectorRecord.backend, VectorRecord.dim).where(
+                VectorRecord.ref_type == "user", VectorRecord.ref_id.in_(all_ids)
+            )
+        )
+    ).all()
+    stored_by_id = {ref_id: (vec, backend) for ref_id, vec, backend, dim in stored_rows if vec}
+
+    def is_semantic(backend: str | None) -> bool:
+        return bool(backend) and backend != "hash"
+
+    # 我的向量：优先用缓存里的真实语义向量；没有就现算哈希向量兜底
+    # 哈希兜底文本纳入自贴标签，让「我的标签」也影响画像语义相似度
+    me_stored_vec, me_stored_backend = stored_by_id.get(me_id, (None, None))
+    me_hash_vec = vector_store.embed(
+        vector_store.user_profile_text(me, extra_keywords=list(my_keywords) + list(tag_map.get(me_id, [])))
+    )
+
+    RULE_MAX = 18.0  # 规则满分（用于归一化）：3+3+3+1+3+2+3(标签)
 
     scored = []
     for u in candidates:
@@ -365,20 +399,50 @@ async def recommended_users(
             rule += min(len(skill_overlap), 3)
             reasons.append("技能：" + "、".join(list(skill_overlap)[:3]))
 
-        # 向量语义相似度（捕捉非完全相等但相近的画像）
-        u_vec = vector_store.embed(vector_store.user_profile_text(u))
-        vec_sim = max(0.0, vector_store.cosine(me_vec, u_vec))
+        u_keywords = set(keyword_map.get(u.id, []))
+        keyword_overlap = my_keywords & u_keywords
+        if keyword_overlap:
+            rule += min(len(keyword_overlap), 2)
+            reasons.append("近期都在关注：" + "、".join(list(keyword_overlap)[:3]))
+
+        u_tags = tag_map.get(u.id, [])
+        tag_overlap = my_tags & {t.lower() for t in u_tags}
+        if tag_overlap:
+            rule += min(len(tag_overlap), 3)
+            # 用对方原始大小写展示标签
+            shown = [t for t in u_tags if t.lower() in tag_overlap][:3]
+            reasons.append("共同标签：" + "、".join(shown))
+
+        # 向量相似度：双方都有真实语义向量且维度一致才用语义向量比较，
+        # 否则统一回退到哈希向量比较（保证两边口径一致，避免维度不匹配时误判为 0）
+        u_stored_vec, u_stored_backend = stored_by_id.get(u.id, (None, None))
+        if (
+            me_stored_vec is not None
+            and u_stored_vec is not None
+            and is_semantic(me_stored_backend)
+            and is_semantic(u_stored_backend)
+            and len(me_stored_vec) == len(u_stored_vec)
+        ):
+            vec_sim = max(0.0, vector_store.cosine(me_stored_vec, u_stored_vec))
+            vec_backend = me_stored_backend
+        else:
+            u_hash_vec = vector_store.embed(
+                vector_store.user_profile_text(u, extra_keywords=list(u_keywords) + list(u_tags))
+            )
+            vec_sim = max(0.0, vector_store.cosine(me_hash_vec, u_hash_vec))
+            vec_backend = "hash"
 
         rule_norm = min(rule / RULE_MAX, 1.0)
         blended = 0.6 * rule_norm + 0.4 * vec_sim
-        if vec_sim >= 0.5 and not skill_overlap:
-            reasons.append("画像语义相近")
+        if vec_sim >= 0.5 and not skill_overlap and not keyword_overlap:
+            reasons.append("画像语义相近" if vec_backend != "hash" else "画像关键词相近")
 
         scored.append(
             {
                 "id": u.id,
                 "nickname": u.nickname,
                 "username": u.username,
+                "avatar": u.avatar or "",
                 "major": u.major,
                 "target_city": u.target_city,
                 "target_position": u.target_position,
@@ -387,6 +451,7 @@ async def recommended_users(
                 "score": round(blended * 100),
                 "rule_score": rule,
                 "vector_sim": round(vec_sim, 3),
+                "vector_backend": vec_backend,
                 "reason": "、".join(reasons) if reasons else "新同学，欢迎结识",
                 "relation": await _relation(db, me_id, u.id),
             }
@@ -394,6 +459,78 @@ async def recommended_users(
 
     scored.sort(key=lambda x: (x["score"], x["rule_score"]), reverse=True)
     return ApiResponse(data=scored[:10])
+
+
+# ---------- 智能撮合：人岗匹配 ----------
+
+@router.get("/recommended-jobs", response_model=ApiResponse)
+async def recommended_jobs(
+    limit: int = Query(10, ge=1, le=30),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """基于用户画像的智能岗位推荐（人岗匹配）。
+
+    每个岗位返回适配分（match_score）、命中技能、技能缺口（missing_skills）与匹配原因，
+    技能缺口即「要投这个岗位你还差哪些技能」，可直接指导下一步学习/简历补强。
+    已加入投递追踪的岗位会被排除，避免重复推荐。
+    """
+    from ...services.job_match_service import recommend_jobs as _recommend_jobs
+    from ...models.models import JobApplication
+
+    me_id = int(current_user["sub"])
+    me = await db.get(User, me_id)
+    if not me:
+        return ApiResponse(data={"items": [], "profile_ready": False})
+
+    applied_ids = set(
+        (await db.execute(
+            select(JobApplication.job_id).where(JobApplication.user_id == me_id)
+        )).scalars().all()
+    )
+
+    interest = await batch_recent_interest_keywords(db, [me_id])
+    extra_keywords = interest.get(me_id, [])
+
+    items = await _recommend_jobs(
+        db, me, limit=limit, exclude_ids=applied_ids, extra_keywords=extra_keywords
+    )
+    profile_ready = bool(me.target_position or me.target_city or (me.skills if isinstance(me.skills, list) else []))
+    return ApiResponse(data={"items": items, "profile_ready": profile_ready})
+
+
+@router.get("/skill-gap", response_model=ApiResponse)
+async def skill_gap(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """技能缺口雷达：目标方向岗位聚合出市场最需要的技能、你已具备与最该补齐的技能。"""
+    from ...services.job_match_service import analyze_skill_gap
+
+    me = await db.get(User, int(current_user["sub"]))
+    if not me:
+        return ApiResponse(code=404, message="用户不存在")
+    data = await analyze_skill_gap(db, me)
+    return ApiResponse(data=data)
+
+
+@router.get("/jobs/{job_id}/profile-match", response_model=ApiResponse)
+async def job_profile_match(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """岗位详情页画像速配：即时返回适配分 + 命中/缺口技能（无需先建简历）。"""
+    from ...services.job_match_service import match_single_job
+
+    me = await db.get(User, int(current_user["sub"]))
+    if not me:
+        return ApiResponse(code=404, message="用户不存在")
+    job = await db.get(DwdJobPost, job_id)
+    if not job:
+        return ApiResponse(code=404, message="岗位不存在")
+    data = await match_single_job(db, me, job)
+    return ApiResponse(data=data)
 
 
 # ---------- 单聊（1:1 私信） ----------
@@ -435,7 +572,12 @@ async def open_direct_chat(
     existing = await _find_direct_room(db, me_id, target_user_id)
     if existing:
         return ApiResponse(
-            data={"id": existing, "peer_id": target.id, "peer_name": target.nickname or target.username}
+            data={
+                "id": existing,
+                "peer_id": target.id,
+                "peer_name": target.nickname or target.username,
+                "peer_avatar": target.avatar or "",
+            }
         )
 
     me = await db.get(User, me_id)
@@ -457,7 +599,12 @@ async def open_direct_chat(
     await db.commit()
 
     return ApiResponse(
-        data={"id": room.id, "peer_id": target.id, "peer_name": target.nickname or target.username}
+        data={
+            "id": room.id,
+            "peer_id": target.id,
+            "peer_name": target.nickname or target.username,
+            "peer_avatar": target.avatar or "",
+        }
     )
 
 
@@ -492,12 +639,21 @@ async def list_direct_chats(
             .limit(1)
         )
         last = last_result.scalar_one_or_none()
+        last_preview = ""
+        if last:
+            if last.is_recalled:
+                last_preview = "[消息已撤回]"
+            elif last.message_type == "image":
+                last_preview = "[图片]"
+            else:
+                last_preview = last.content
         items.append(
             {
                 "id": room.id,
                 "peer_id": peer.id if peer else None,
                 "peer_name": (peer.nickname or peer.username) if peer else "对方",
-                "last_message": last.content if last else "",
+                "peer_avatar": (peer.avatar or "") if peer else "",
+                "last_message": last_preview,
                 "last_time": last.created_at.isoformat() if last and last.created_at else None,
             }
         )

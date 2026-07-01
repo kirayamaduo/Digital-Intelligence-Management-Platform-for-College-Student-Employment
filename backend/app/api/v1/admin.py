@@ -2,7 +2,7 @@
 import json
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
@@ -295,6 +295,154 @@ async def search_knowledge(
             top_k=body.top_k,
             source_types=body.source_types,
         ),
+    }
+
+
+# ----- 推荐向量批处理（本地 GPU 离线导出语义向量） -----
+#
+# 用途：把"智能推荐"（同学撮合 + 群组推荐）用的哈希词袋向量，替换成真实语义
+# embedding（如 Ollama bge-m3）。服务器本身不跑 GPU 模型，改由用户的本地
+# GPU 机器（如 Windows + RTX 4050）批量拉取待处理文本 → 本地算好向量 → 写回。
+#
+# 配套脚本：backend/scripts/gpu_embed_export.py（在 GPU 机器上运行）
+
+VECTOR_REF_TYPES = {"user", "room"}
+
+
+class VectorPendingItem(BaseModel):
+    ref_type: str
+    ref_id: int
+    text: str
+
+
+class VectorUpsertItem(BaseModel):
+    ref_type: str
+    ref_id: int
+    vector: list[float]
+    backend: str = "ollama"
+
+
+class VectorUpsertRequest(BaseModel):
+    items: list[VectorUpsertItem]
+
+
+@router.get("/vectors/pending")
+async def get_pending_vectors(
+    ref_type: str = Query(..., description="user | room"),
+    limit: int = Query(300, le=2000),
+    force: bool = Query(False, description="true=忽略已有语义向量，全部重新导出"),
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """返回待计算真实语义向量的文本列表，供本地 GPU 脚本拉取。"""
+    from ...models.models import ChatRoom, User, UserRole, UserStatus, VectorRecord
+    from ...ai import vector_store
+    from ...services.interest_service import batch_recent_interest_keywords
+
+    if ref_type not in VECTOR_REF_TYPES:
+        raise HTTPException(status_code=400, detail=f"暂不支持 ref_type={ref_type}")
+
+    texts: dict[int, str] = {}
+    if ref_type == "user":
+        rows = (
+            await db.execute(
+                select(User).where(User.role == UserRole.USER, User.status == UserStatus.ACTIVE)
+            )
+        ).scalars().all()
+        ids = [u.id for u in rows]
+        keyword_map = await batch_recent_interest_keywords(db, ids)
+        for u in rows:
+            texts[u.id] = vector_store.user_profile_text(u, extra_keywords=keyword_map.get(u.id, []))
+    else:
+        rows = (await db.execute(select(ChatRoom).where(ChatRoom.is_active == True))).scalars().all()  # noqa: E712
+        for r in rows:
+            texts[r.id] = vector_store.room_text(r)
+
+    existing_backend: dict[int, str] = {}
+    if not force:
+        existing_rows = (
+            await db.execute(
+                select(VectorRecord.ref_id, VectorRecord.backend).where(VectorRecord.ref_type == ref_type)
+            )
+        ).all()
+        existing_backend = {ref_id: backend for ref_id, backend in existing_rows}
+
+    items = []
+    for ref_id, text in texts.items():
+        if not text.strip():
+            continue
+        if not force and existing_backend.get(ref_id, "hash") != "hash":
+            continue  # 已经写过真实语义向量，跳过，除非强制全量重算
+        items.append({"ref_type": ref_type, "ref_id": ref_id, "text": text})
+
+    return {
+        "code": 200,
+        "data": {"ref_type": ref_type, "total": len(items), "items": items[:limit]},
+    }
+
+
+@router.post("/vectors/upsert")
+async def upsert_vectors(
+    body: VectorUpsertRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """本地 GPU 脚本算好向量后，批量写回 vector_records。"""
+    from ...models.models import VectorRecord
+
+    upserted = 0
+    for item in body.items:
+        if item.ref_type not in VECTOR_REF_TYPES or not item.vector:
+            continue
+        vec = [float(x) for x in item.vector]
+        rec = (
+            await db.execute(
+                select(VectorRecord).where(
+                    VectorRecord.ref_type == item.ref_type, VectorRecord.ref_id == item.ref_id
+                )
+            )
+        ).scalar_one_or_none()
+        if rec:
+            rec.vector = vec
+            rec.dim = len(vec)
+            rec.backend = item.backend
+        else:
+            db.add(
+                VectorRecord(
+                    ref_type=item.ref_type,
+                    ref_id=item.ref_id,
+                    vector=vec,
+                    dim=len(vec),
+                    backend=item.backend,
+                    text="",
+                )
+            )
+        upserted += 1
+    await db.commit()
+    return {"code": 200, "data": {"upserted": upserted}}
+
+
+@router.get("/vectors/stats")
+async def get_vector_backend_stats(
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """按 ref_type + backend 统计向量覆盖情况，方便确认 GPU 批处理是否生效。"""
+    from sqlalchemy import func
+    from ...models.models import VectorRecord
+
+    rows = (
+        await db.execute(
+            select(VectorRecord.ref_type, VectorRecord.backend, func.count(VectorRecord.id))
+            .group_by(VectorRecord.ref_type, VectorRecord.backend)
+        )
+    ).all()
+    return {
+        "code": 200,
+        "data": [
+            {"ref_type": ref_type, "backend": backend or "hash", "count": count}
+            for ref_type, backend, count in rows
+        ],
     }
 
 
@@ -801,6 +949,116 @@ async def get_user_operations(
                     for run, workflow, user in recent_workflow_runs
                 ],
             },
+        },
+    }
+
+
+@router.get("/talent-insights")
+async def get_talent_insights(
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """人才洞察：学生求职漏斗 + 投递管线 + 岗位技能供需/缺口热力。
+
+    - seeker_funnel：以「独立学生数」衡量的求职推进漏斗（画像→简历→投递→面试→Offer）。
+    - application_pipeline：投递记录按状态分布（管线各阶段体量）。
+    - skill_supply_demand：岗位库需求技能热度 vs 学生具备该技能人数，缺口 = 需求高但供给低。
+    """
+    from sqlalchemy import func
+    from ...models.models import (
+        DwdJobPost,
+        InterviewSession,
+        JobApplication,
+        Resume,
+        User,
+        UserRole,
+    )
+    from ...services.job_match_service import extract_job_skills, normalize_user_skills
+
+    total_students = await db.scalar(
+        select(func.count(User.id)).where(User.role == UserRole.USER)
+    ) or 0
+    profiled = await db.scalar(
+        select(func.count(User.id)).where(
+            User.role == UserRole.USER,
+            (User.major != "") | (User.target_position != "") | (User.target_city != ""),
+        )
+    ) or 0
+    users_with_resume = await db.scalar(
+        select(func.count(func.distinct(Resume.user_id)))
+    ) or 0
+    users_with_app = await db.scalar(
+        select(func.count(func.distinct(JobApplication.user_id)))
+    ) or 0
+    users_interview = await db.scalar(
+        select(func.count(func.distinct(InterviewSession.user_id)))
+    ) or 0
+    users_offer = await db.scalar(
+        select(func.count(func.distinct(JobApplication.user_id))).where(JobApplication.status == "offer")
+    ) or 0
+
+    seeker_funnel = [
+        {"name": "完善画像", "value": int(profiled)},
+        {"name": "创建简历", "value": int(users_with_resume)},
+        {"name": "投递岗位", "value": int(users_with_app)},
+        {"name": "模拟面试", "value": int(users_interview)},
+        {"name": "拿到 Offer", "value": int(users_offer)},
+    ]
+
+    status_order = ["saved", "applied", "written_test", "interview", "offer", "rejected"]
+    status_labels = {
+        "saved": "待投递", "applied": "已投递", "written_test": "笔试",
+        "interview": "面试", "offer": "Offer", "rejected": "未通过",
+    }
+    app_rows = dict(
+        (await db.execute(
+            select(JobApplication.status, func.count(JobApplication.id)).group_by(JobApplication.status)
+        )).all()
+    )
+    application_pipeline = [
+        {"name": status_labels.get(s, s), "key": s, "value": int(app_rows.get(s, 0))}
+        for s in status_order
+    ]
+
+    # 岗位技能需求（对最新岗位池抽取要求技能）
+    jobs = (await db.execute(
+        select(DwdJobPost).order_by(DwdJobPost.created_at.desc()).limit(400)
+    )).scalars().all()
+    demand: dict[str, int] = {}
+    for job in jobs:
+        for sk in set(extract_job_skills(job)):
+            demand[sk] = demand.get(sk, 0) + 1
+
+    # 学生技能供给（统计每个技能有多少学生具备）
+    student_skill_rows = (await db.execute(
+        select(User.skills).where(User.role == UserRole.USER)
+    )).all()
+    supply: dict[str, int] = {}
+    for (skills,) in student_skill_rows:
+        norm = normalize_user_skills(skills if isinstance(skills, list) else [])
+        for sk in norm:
+            supply[sk] = supply.get(sk, 0) + 1
+
+    top_skills = sorted(demand.items(), key=lambda x: x[1], reverse=True)[:15]
+    skill_supply_demand = [
+        {
+            "skill": sk,
+            "demand": cnt,
+            "supply": supply.get(sk, 0),
+            # 缺口指数：需求越高、学生供给越少，缺口越大（0~100）
+            "gap": min(100.0, round(cnt / (supply.get(sk, 0) + 1) * 10, 1)),
+        }
+        for sk, cnt in top_skills
+    ]
+
+    return {
+        "code": 200,
+        "data": {
+            "seeker_funnel": seeker_funnel,
+            "application_pipeline": application_pipeline,
+            "skill_supply_demand": skill_supply_demand,
+            "analyzed_jobs": len(jobs),
+            "total_students": int(total_students),
         },
     }
 

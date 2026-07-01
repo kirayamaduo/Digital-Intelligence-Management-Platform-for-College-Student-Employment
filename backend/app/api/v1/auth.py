@@ -2,8 +2,8 @@
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import (
@@ -15,17 +15,28 @@ from ...core.security import (
 )
 from ...core.config import settings
 from ...db.database import get_db
-from ...models.models import LoginLog, User, UserRole, UserStatus
+from ...models.models import (
+    CrawlRequest,
+    LoginLog,
+    User,
+    UserEvent,
+    UserFeedback,
+    UserRole,
+    UserStatus,
+    VectorRecord,
+)
 from ...schemas.schemas import (
     ApiResponse,
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
+    ResetPasswordRequest,
     SendEmailCodeRequest,
     TokenResponse,
     UserOut,
 )
 from ...services import email_service
+from ...services.upload_service import UploadError, delete_local_upload, save_image
 
 router = APIRouter(prefix="/api/v1/auth", tags=["认证"])
 
@@ -47,9 +58,9 @@ async def send_email_code(req: SendEmailCodeRequest, db: AsyncSession = Depends(
     if remain > 0:
         return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
 
-    code = email_service.generate_and_store(email)
+    code = email_service.generate_and_store(email, purpose="register")
     try:
-        await email_service.send_code_email(email, code)
+        await email_service.send_code_email(email, code, purpose="register")
     except Exception as exc:  # noqa: BLE001
         return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
 
@@ -107,7 +118,7 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
         return ApiResponse(code=400, message="邮箱已被注册")
 
     # 校验邮箱验证码
-    if settings.smtp_enabled and not email_service.verify_code(email, req.code):
+    if settings.smtp_enabled and not email_service.verify_code(email, req.code, purpose="register"):
         return ApiResponse(code=400, message="验证码错误或已过期")
 
     user = User(
@@ -133,6 +144,58 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
             "role": user.role.value,
         },
     )
+
+
+@router.post("/send-reset-code", response_model=ApiResponse)
+async def send_reset_code(req: SendEmailCodeRequest, db: AsyncSession = Depends(get_db)):
+    """忘记密码：向已注册邮箱发送重置验证码"""
+    email = str(req.email).strip().lower()
+
+    result = await db.execute(select(User).where(User.email == email))
+    user = result.scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="该邮箱未注册")
+    if user.status != UserStatus.ACTIVE:
+        return ApiResponse(code=403, message="账号已被禁用，请联系管理员")
+
+    if not settings.smtp_enabled:
+        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
+
+    remain = email_service.cooldown_remaining(email, purpose="reset")
+    if remain > 0:
+        return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
+
+    code = email_service.generate_and_store(email, purpose="reset")
+    try:
+        await email_service.send_code_email(email, code, purpose="reset")
+    except Exception as exc:  # noqa: BLE001
+        return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
+
+    return ApiResponse(message="重置验证码已发送，请查收邮箱（注意垃圾箱）")
+
+
+@router.post("/reset-password", response_model=ApiResponse)
+async def reset_password(req: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """忘记密码：校验邮箱验证码并重设密码"""
+    email = str(req.email).strip().lower()
+
+    result = await db.execute(select(User).where(User.email == email))
+    user = result.scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="该邮箱未注册")
+    if user.status != UserStatus.ACTIVE:
+        return ApiResponse(code=403, message="账号已被禁用，请联系管理员")
+
+    if not settings.smtp_enabled:
+        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
+    if not email_service.verify_code(email, req.code, purpose="reset"):
+        return ApiResponse(code=400, message="验证码错误或已过期")
+
+    user.hashed_password = hash_password(req.new_password)
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    return ApiResponse(message="密码已重置，请使用新密码登录")
 
 
 @router.post("/refresh", response_model=ApiResponse)
@@ -176,6 +239,7 @@ async def get_me(
             username=user.username,
             email=user.email,
             nickname=user.nickname,
+            avatar=user.avatar or "",
             role=user.role.value,
             status=user.status.value,
             is_verified=bool(user.is_verified),
@@ -223,3 +287,410 @@ async def update_me(
     await db.commit()
 
     return ApiResponse(message="更新成功")
+
+
+@router.post("/me/avatar", response_model=ApiResponse)
+async def upload_avatar(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """上传/更换当前用户头像。"""
+    result = await db.execute(
+        select(User).where(User.id == int(current_user["sub"]))
+    )
+    user = result.scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    try:
+        url = await save_image(file, "avatars", prefix=f"u{user.id}_")
+    except UploadError as exc:
+        return ApiResponse(code=400, message=str(exc))
+
+    old_avatar = user.avatar
+    user.avatar = url
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    delete_local_upload(old_avatar or "")
+
+    return ApiResponse(message="头像已更新", data={"avatar": url})
+
+
+# ---------------------------------------------------------------------------
+# 我的画像（AI 画像矩阵，仅本人可见）
+# ---------------------------------------------------------------------------
+
+
+async def _assemble_self_persona(db: AsyncSession, user: User, manual_tags: list[str]) -> dict:
+    """组装本人画像视图：动态特质 + Unomi 式 segments/scores + 行为信号。"""
+    from ...models.models import SystemSetting
+    from ...services.persona_context import (
+        collect_persona_keywords,
+        compute_scores,
+        compute_segments,
+    )
+    from .users import (
+        _persona_event_counts,
+        _persona_key,
+        _recent_persona_events,
+        _summarize_persona,
+        build_dynamic_traits,
+    )
+
+    uid = user.id
+    setting = await db.get(SystemSetting, _persona_key(uid))
+    persona = _summarize_persona(setting, user)
+    persona.update(build_dynamic_traits(setting, user, persona, manual_tags=manual_tags))
+    # 本人视图不需要暴露完整原始 persona JSON，去掉以减小体积。
+    persona.pop("final_persona", None)
+
+    event_counts = await _persona_event_counts(db, uid)
+    persona["event_counts"] = event_counts
+    persona["recent_events"] = await _recent_persona_events(db, uid, limit=8)
+
+    # Unomi 借鉴：动态人群分群 + 就业评分
+    keywords = await collect_persona_keywords(db, user, manual_tags=manual_tags)
+    system_traits = persona.get("system_traits") or []
+    segments = compute_segments(
+        user, manual_tags, keywords, system_traits=system_traits,
+        event_total=event_counts.get("total", 0),
+    )
+    persona["segments"] = segments
+    persona["scores"] = compute_scores(user, manual_tags, segments, event_counts.get("total", 0))
+    return persona
+
+
+@router.get("/me/persona", response_model=ApiResponse)
+async def get_my_persona(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """返回当前登录用户自己的 AI 画像（标签、职业意向、技能、来源、置信度）。
+
+    仅限本人；不会返回其他用户的画像。若画像尚未生成，则用基础资料兜底。
+    """
+    from .users import load_manual_tags
+
+    uid = int(current_user["sub"])
+    user = (await db.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    manual = await load_manual_tags(db, uid)
+    persona = await _assemble_self_persona(db, user, manual)
+    return ApiResponse(message="success", data=persona)
+
+
+class ManualTagsUpdate(BaseModel):
+    tags: list[str] = []
+
+
+@router.put("/me/persona/tags", response_model=ApiResponse)
+async def update_my_persona_tags(
+    body: ManualTagsUpdate,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """用户自贴画像标签（每人数量与内容可变，直接影响推荐、撮合与问数）。"""
+    from .users import save_manual_tags
+
+    uid = int(current_user["sub"])
+    user = (await db.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    saved = await save_manual_tags(db, uid, body.tags or [])
+    persona = await _assemble_self_persona(db, user, saved)
+    return ApiResponse(message="标签已保存", data={"manual_tags": saved, "persona": persona})
+
+
+# ---------------------------------------------------------------------------
+# 账户安全：修改密码 / 更换邮箱 / 登录记录
+# ---------------------------------------------------------------------------
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@router.post("/me/change-password", response_model=ApiResponse)
+async def change_password(
+    req: ChangePasswordRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """修改当前用户密码（需校验原密码）。"""
+    new_pwd = (req.new_password or "").strip()
+    if len(new_pwd) < 6:
+        return ApiResponse(code=400, message="新密码至少 6 位")
+
+    user = (
+        await db.execute(select(User).where(User.id == int(current_user["sub"])))
+    ).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+    if not verify_password(req.old_password, user.hashed_password):
+        return ApiResponse(code=400, message="原密码不正确")
+    if verify_password(new_pwd, user.hashed_password):
+        return ApiResponse(code=400, message="新密码不能与原密码相同")
+
+    user.hashed_password = hash_password(new_pwd)
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return ApiResponse(message="密码已修改，请牢记新密码")
+
+
+@router.post("/me/send-email-change-code", response_model=ApiResponse)
+async def send_email_change_code(
+    req: SendEmailCodeRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """向要更换的新邮箱发送验证码。"""
+    email = str(req.email).strip().lower()
+
+    user = (
+        await db.execute(select(User).where(User.id == int(current_user["sub"])))
+    ).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+    if email == (user.email or "").lower():
+        return ApiResponse(code=400, message="新邮箱不能与当前邮箱相同")
+
+    exists = (
+        await db.execute(select(User.id).where(User.email == email))
+    ).scalar_one_or_none()
+    if exists:
+        return ApiResponse(code=400, message="该邮箱已被其他账号使用")
+
+    if not settings.smtp_enabled:
+        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
+
+    remain = email_service.cooldown_remaining(email, purpose="change_email")
+    if remain > 0:
+        return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
+
+    code = email_service.generate_and_store(email, purpose="change_email")
+    try:
+        await email_service.send_code_email(email, code, purpose="change_email")
+    except Exception as exc:  # noqa: BLE001
+        return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
+    return ApiResponse(message="验证码已发送至新邮箱，请查收")
+
+
+class ChangeEmailRequest(BaseModel):
+    email: str
+    code: str
+
+
+@router.post("/me/change-email", response_model=ApiResponse)
+async def change_email(
+    req: ChangeEmailRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """校验验证码并更换邮箱。"""
+    email = str(req.email).strip().lower()
+
+    user = (
+        await db.execute(select(User).where(User.id == int(current_user["sub"])))
+    ).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    exists = (
+        await db.execute(select(User.id).where(User.email == email, User.id != user.id))
+    ).scalar_one_or_none()
+    if exists:
+        return ApiResponse(code=400, message="该邮箱已被其他账号使用")
+    if settings.smtp_enabled and not email_service.verify_code(
+        email, req.code, purpose="change_email"
+    ):
+        return ApiResponse(code=400, message="验证码错误或已过期")
+
+    user.email = email
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return ApiResponse(message="邮箱已更新")
+
+
+@router.get("/me/login-logs", response_model=ApiResponse)
+async def my_login_logs(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """当前用户最近的登录记录。"""
+    rows = (
+        await db.execute(
+            select(LoginLog)
+            .where(LoginLog.user_id == int(current_user["sub"]))
+            .order_by(LoginLog.login_time.desc())
+            .limit(20)
+        )
+    ).scalars().all()
+    return ApiResponse(
+        message="success",
+        data=[
+            {
+                "id": r.id,
+                "ip_address": r.ip_address or "",
+                "user_agent": r.user_agent or "",
+                "login_time": r.login_time.isoformat() if r.login_time else None,
+            }
+            for r in rows
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# 隐私与数据（脱敏展示 / 删除画像数据）—— FR-USER-005 / FR-USER-006
+# ---------------------------------------------------------------------------
+
+
+def _mask_email(email: str) -> str:
+    if not email or "@" not in email:
+        return email or ""
+    name, domain = email.split("@", 1)
+    if len(name) <= 2:
+        masked = name[0] + "*"
+    else:
+        masked = name[:2] + "*" * max(1, len(name) - 3) + name[-1]
+    return f"{masked}@{domain}"
+
+
+def _mask_text(text: str, keep: int = 1) -> str:
+    text = text or ""
+    if len(text) <= keep:
+        return text
+    return text[:keep] + "*" * (len(text) - keep)
+
+
+@router.get("/me/data-snapshot", response_model=ApiResponse)
+async def my_data_snapshot(
+    masked: bool = True,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """我的数据总览（默认脱敏展示），让用户清楚平台存了哪些关于自己的数据。"""
+    from ...models.models import SystemSetting
+    from .users import _persona_key
+
+    uid = int(current_user["sub"])
+    user = (await db.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    event_count = await db.scalar(
+        select(func.count(UserEvent.id)).where(UserEvent.user_id == uid)
+    ) or 0
+    login_count = await db.scalar(
+        select(func.count(LoginLog.id)).where(LoginLog.user_id == uid)
+    ) or 0
+    crawl_count = await db.scalar(
+        select(func.count(CrawlRequest.id)).where(CrawlRequest.user_id == uid)
+    ) or 0
+    feedback_count = await db.scalar(
+        select(func.count(UserFeedback.id)).where(UserFeedback.user_id == uid)
+    ) or 0
+    persona_setting = await db.get(SystemSetting, _persona_key(uid))
+    persona_tag_count = 0
+    if persona_setting and isinstance(persona_setting.value, dict):
+        tags = persona_setting.value.get("tags")
+        if isinstance(tags, dict):
+            persona_tag_count = len(tags)
+
+    email = _mask_email(user.email) if masked else user.email
+    username = _mask_text(user.username, keep=1) if masked else user.username
+
+    return ApiResponse(
+        message="success",
+        data={
+            "masked": masked,
+            "account": {
+                "username": username,
+                "email": email,
+                "nickname": user.nickname or "",
+                "created_at": user.created_at.isoformat() if user.created_at else None,
+            },
+            "profile_fields": {
+                "major": user.major or "",
+                "target_position": user.target_position or "",
+                "target_city": user.target_city or "",
+                "current_stage": user.current_stage or "",
+                "skills_count": len(user.skills) if isinstance(user.skills, list) else 0,
+            },
+            "counts": {
+                "persona_tags": persona_tag_count,
+                "behavior_events": event_count,
+                "login_logs": login_count,
+                "crawl_requests": crawl_count,
+                "feedbacks": feedback_count,
+            },
+        },
+    )
+
+
+@router.delete("/me/persona", response_model=ApiResponse)
+async def erase_my_persona(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """删除/销毁本人的 AI 画像数据：画像矩阵、行为事件与画像向量。
+
+    基础资料（专业、城市、技能等）由用户自行维护，此处不清除。
+    """
+    from ...models.models import SystemSetting
+    from .users import _persona_key
+
+    uid = int(current_user["sub"])
+
+    persona_setting = await db.get(SystemSetting, _persona_key(uid))
+    if persona_setting:
+        await db.delete(persona_setting)
+
+    events_deleted = await db.scalar(
+        select(func.count(UserEvent.id)).where(UserEvent.user_id == uid)
+    ) or 0
+    await db.execute(delete(UserEvent).where(UserEvent.user_id == uid))
+    await db.execute(
+        delete(VectorRecord).where(
+            VectorRecord.ref_type == "user", VectorRecord.ref_id == uid
+        )
+    )
+    await db.commit()
+    return ApiResponse(
+        message="AI 画像数据已清除",
+        data={"events_deleted": int(events_deleted)},
+    )
+
+
+class ErasureRequestBody(BaseModel):
+    reason: str = ""
+
+
+@router.post("/me/erasure-request", response_model=ApiResponse)
+async def request_account_erasure(
+    body: ErasureRequestBody,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """提交账号与全部数据的注销/删除申请，通知管理员人工处理。"""
+    from ...services.notification_service import notify_admins
+
+    uid = int(current_user["sub"])
+    user = (await db.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+    if not user:
+        return ApiResponse(code=404, message="用户不存在")
+
+    name = user.nickname or user.username
+    reason = (body.reason or "").strip()[:200]
+    await notify_admins(
+        db,
+        title="用户申请注销/删除数据",
+        content=f"{name}(ID:{uid}) 申请删除个人全部数据。事由：{reason or '未填写'}",
+        ntype="system",
+        link="/users",
+    )
+    return ApiResponse(message="删除申请已提交，管理员将尽快处理")

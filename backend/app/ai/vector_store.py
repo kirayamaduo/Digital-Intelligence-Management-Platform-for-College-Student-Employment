@@ -33,6 +33,18 @@ def _tokens(text: str) -> list[str]:
     return toks + bigrams
 
 
+def tokenize(text: str) -> list[str]:
+    """纯分词（不含 bigram），用于关键词提取等对噪声更敏感的场景。"""
+    text = (text or "").strip()
+    if not text:
+        return []
+    try:
+        import jieba
+        return [t.strip() for t in jieba.lcut(text) if t.strip()]
+    except Exception:
+        return text.split()
+
+
 def embed(text: str) -> list[float]:
     """文本 → 归一化哈希向量（list[float]，长度 DIM）。"""
     vec = [0.0] * DIM
@@ -62,7 +74,7 @@ async def embed_text(text: str) -> tuple[list[float], str]:
         from .llm_service import llm_service
         ollama_vec = await llm_service.embed_text(text)
         if ollama_vec:
-            return _normalize(ollama_vec), "ollama"
+            return _normalize(ollama_vec), f"ollama:{settings.OLLAMA_EMBEDDING_MODEL}"
     return embed(text), "hash"
 
 
@@ -88,8 +100,9 @@ async def upsert(db: AsyncSession, ref_type: str, ref_id: int, text: str, commit
         rec.text = text
         rec.vector = v
         rec.dim = dim
+        rec.backend = backend
     else:
-        db.add(VectorRecord(ref_type=ref_type, ref_id=ref_id, text=text, vector=v, dim=dim))
+        db.add(VectorRecord(ref_type=ref_type, ref_id=ref_id, text=text, vector=v, dim=dim, backend=backend))
     if commit:
         await db.commit()
 
@@ -133,8 +146,22 @@ async def search(
     return scored[:top_k]
 
 
-def user_profile_text(user) -> str:
-    """把用户画像拼成用于向量化的文本。"""
+def user_profile_text(user, extra_keywords: list[str] | None = None) -> str:
+    """把用户画像拼成用于向量化的文本。
+
+    extra_keywords：最近行为兴趣关键词（如搜索过的岗位/城市关键词），
+    让向量不止反映静态画像，也能捕捉近期动态兴趣。
+    """
     parts = [user.major, user.target_city, user.target_position, user.current_stage]
     skills = user.skills if isinstance(user.skills, list) else []
-    return " ".join([p for p in parts if p] + [str(s) for s in skills])
+    text = " ".join([p for p in parts if p] + [str(s) for s in skills])
+    if extra_keywords:
+        text = f"{text} {' '.join(str(k) for k in extra_keywords)}".strip()
+    return text
+
+
+def room_text(room) -> str:
+    """把讨论群的名称/简介/标签拼成用于向量化的文本。"""
+    parts = [room.name, room.description]
+    tags = room.tags if isinstance(room.tags, list) else []
+    return " ".join([p for p in parts if p] + [str(t) for t in tags])
