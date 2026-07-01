@@ -110,11 +110,12 @@
             <td><span class="type-pill">{{ typeLabels[source.scraper_type] || source.scraper_type }}</span></td>
             <td>{{ freqLabels[source.frequency] || source.frequency }}</td>
             <td>
-              <span class="status-dot" :class="source.status === 'active' ? '' : 'inactive'"></span>
-              {{ source.status === 'active' ? '运行中' : '已暂停' }}
+              <span class="status-dot" :class="sourceStatusClass(source)"></span>
+              {{ sourceStatusText(source) }}
+              <div v-if="source.last_failure_reason" class="source-hint">{{ source.last_failure_reason }}</div>
             </td>
             <td class="muted">{{ formatDate(source.last_run_at) }}</td>
-            <td class="muted">{{ source.frequency === 'manual' ? '仅手动' : formatDate(source.next_due_at) }}</td>
+            <td class="muted">{{ nextRunText(source) }}</td>
             <td class="row-actions">
               <button class="btn btn-text btn-sm" @click="scrapeSource(source)">采集</button>
               <button class="btn btn-text btn-sm danger" @click="deleteSource(source.id)">删除</button>
@@ -250,13 +251,13 @@ const schedBusy = ref(false)
 let schedulerPollTimer: number | undefined
 
 const schedulerText = computed(() => {
-  if (sched.value.tick_running) return '轮询正在后台运行，本次会遍历所有启用数据源'
+  if (sched.value.tick_running) return '轮询正在后台运行，网络冷却中的数据源会自动跳过'
   if (!sched.value.running) return '调度器未运行'
   if (!sched.value.enabled) return '调度器运行中，自动采集已关闭'
   return `已启用，每 ${sched.value.tick_minutes} 分钟轮询到期数据源`
 })
 const pollCurrent = computed(() => Number(sched.value.tick_progress?.current || 0))
-const pollTotal = computed(() => Number(sched.value.tick_progress?.total || sources.value.filter(item => item.status === 'active').length || 0))
+const pollTotal = computed(() => Number(sched.value.tick_progress?.total || sources.value.filter(item => item.status === 'active' && !isCoolingSource(item)).length || 0))
 const pollPercent = computed(() => pollTotal.value > 0 ? Math.min(100, Math.round((pollCurrent.value / pollTotal.value) * 100)) : 0)
 const pollProgressText = computed(() => {
   const source = sched.value.tick_progress?.current_source
@@ -297,8 +298,8 @@ async function toggleScheduler() {
 async function runNow() {
   schedBusy.value = true
   sched.value.tick_running = true
-  sched.value.tick_progress = { current: 0, total: sources.value.filter(item => item.status === 'active').length, current_source: '', mode: 'all' }
-  showNotice('调度轮询已提交，后台会逐个处理所有启用数据源')
+  sched.value.tick_progress = { current: 0, total: sources.value.filter(item => item.status === 'active' && !isCoolingSource(item)).length, current_source: '', mode: 'all' }
+  showNotice('调度轮询已提交，后台会处理可采集数据源，网络冷却中的源会跳过')
   try {
     const res: any = await api.post('/api/v1/datacollection/scheduler/run-now')
     sched.value = res.data || sched.value
@@ -408,6 +409,33 @@ function formatDate(d?: string | null) {
   return formatBeijingTime(d)
 }
 
+function isCoolingSource(source: DataSource) {
+  if (!source.cooldown_until) return false
+  const t = new Date(source.cooldown_until).getTime()
+  return Number.isFinite(t) && t > Date.now()
+}
+
+function sourceStatusClass(source: DataSource) {
+  if (source.status !== 'active') return 'inactive'
+  if (isCoolingSource(source)) return 'warning'
+  return ''
+}
+
+function sourceStatusText(source: DataSource) {
+  if (source.status !== 'active') return '已暂停'
+  if (isCoolingSource(source)) {
+    const count = Number(source.consecutive_timeout_count || 0)
+    return count > 0 ? `网络冷却 · 连续超时 ${count} 次` : '网络冷却'
+  }
+  return '运行中'
+}
+
+function nextRunText(source: DataSource) {
+  if (source.frequency === 'manual') return '仅手动'
+  if (isCoolingSource(source)) return `冷却至 ${formatDate(source.cooldown_until)}`
+  return formatDate(source.next_due_at)
+}
+
 onMounted(() => {
   fetchSources()
   fetchTasks()
@@ -462,6 +490,15 @@ h2 {
 .muted {
   color: var(--text-tertiary);
   font-size: 13px;
+}
+
+.source-hint {
+  max-width: 240px;
+  margin-top: 4px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
 }
 
 .poll-progress {

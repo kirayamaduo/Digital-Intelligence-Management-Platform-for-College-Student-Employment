@@ -43,6 +43,9 @@ export interface DataSource {
   status: string
   last_run_at: string
   next_due_at?: string | null
+  cooldown_until?: string | null
+  consecutive_timeout_count?: number
+  last_failure_reason?: string
   created_at: string
 }
 
