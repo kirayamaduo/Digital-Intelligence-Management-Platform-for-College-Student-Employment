@@ -40,6 +40,42 @@
       <p class="muted" style="font-size:12px;margin-top:8px;">{{ job.publish_date || '' }}<span v-if="trackMsg" style="margin-left:8px;color:var(--success);">{{ trackMsg }}</span></p>
     </div>
 
+    <!-- 画像速配（即时，无需简历） -->
+    <div v-if="job" class="card">
+      <div class="card-header">
+        <span class="card-title">画像速配</span>
+        <span class="tag tag-info">基于你的画像 · 命中/缺口技能</span>
+      </div>
+      <div v-if="pmLoading" class="empty-state">匹配中…</div>
+      <div v-else-if="!pm" class="empty-state">
+        暂无匹配结果，<a href="javascript:void(0)" @click="fetchProfileMatch">重试</a> 或先 <router-link to="/profile">完善画像</router-link>。
+      </div>
+      <template v-else>
+        <div class="match-result">
+          <div class="match-ring" :style="pmRingStyle">
+            <div class="match-num">{{ pm.match_score }}</div>
+            <div class="match-cap">适配度</div>
+          </div>
+          <div style="flex:1;min-width:0;">
+            <div v-for="d in pm.dimensions" :key="d.name" class="dim-row">
+              <div class="dim-head"><span>{{ d.name }}</span><span class="muted">{{ d.score }}/{{ d.full }}</span></div>
+              <div class="progress-bar"><div class="progress-fill" :style="{ width: (d.score / d.full * 100) + '%' }"></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="kw-area">
+          <div v-if="pm.matched_skills?.length">
+            <div class="sources-title" style="color:var(--success);">你已具备</div>
+            <span v-for="k in pm.matched_skills" :key="'pm'+k" class="tag tag-success" style="margin:3px;">{{ k }}</span>
+          </div>
+          <div v-if="pm.missing_skills?.length" style="margin-top:10px;">
+            <div class="sources-title" style="color:var(--danger);">投递前建议补齐</div>
+            <span v-for="k in pm.missing_skills" :key="'px'+k" class="tag tag-danger" style="margin:3px;">{{ k }}</span>
+          </div>
+        </div>
+      </template>
+    </div>
+
     <!-- 简历适配度 -->
     <div v-if="job" class="card">
       <div class="card-header">
@@ -107,6 +143,14 @@ const tracking = ref(false)
 const trackMsg = ref('')
 const favorited = ref(false)
 const favLoading = ref(false)
+const pm = ref<any>(null)
+const pmLoading = ref(false)
+
+const pmRingStyle = computed(() => {
+  const s = pm.value?.match_score || 0
+  const color = s >= 75 ? 'var(--success)' : s >= 50 ? 'var(--accent-gold, #B8975A)' : 'var(--danger)'
+  return { background: `conic-gradient(${color} ${s * 3.6}deg, var(--border-light, #eee) 0deg)` }
+})
 
 const ringStyle = computed(() => {
   const s = match.value?.score || 0
@@ -129,6 +173,14 @@ async function fetchJob() {
     const res: any = await api.get(`/api/v1/portal/jobs/${route.params.id}`)
     job.value = res.code === 200 ? res.data : null
   } catch { job.value = null } finally { loading.value = false }
+}
+
+async function fetchProfileMatch() {
+  pmLoading.value = true
+  try {
+    const res: any = await api.get(`/api/v1/portal/jobs/${route.params.id}/profile-match`)
+    pm.value = res.code === 200 ? res.data : null
+  } catch { pm.value = null } finally { pmLoading.value = false }
 }
 
 function goOptimize() {
@@ -215,7 +267,7 @@ async function addTrack() {
   }
 }
 
-onMounted(() => { fetchJob(); fetchResumes(); checkTracked(); checkFavorited() })
+onMounted(() => { fetchJob(); fetchProfileMatch(); fetchResumes(); checkTracked(); checkFavorited() })
 </script>
 
 <style scoped>

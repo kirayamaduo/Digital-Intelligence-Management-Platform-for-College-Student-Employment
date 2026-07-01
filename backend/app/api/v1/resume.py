@@ -609,6 +609,21 @@ async def optimize_resume(
                 f"学历要求：{job.education}\n经验要求：{job.experience}\n"
                 f"薪资：{salary}\n岗位描述/要求：{job.description or '（无）'}"
             )
+            # 注入岗位要求技能与「简历里尚未体现的技能」，让建议直击关键词缺口
+            try:
+                from ...services.job_match_service import extract_job_skills
+                job_skills = extract_job_skills(job)
+                if job_skills:
+                    resume_lower = resume_text.lower()
+                    missing_in_resume = [s for s in job_skills if s.lower() not in resume_lower]
+                    job_ctx += f"\n岗位要求技能：{'、'.join(job_skills[:12])}"
+                    if missing_in_resume:
+                        job_ctx += (
+                            f"\n简历中尚未体现的岗位技能：{'、'.join(missing_in_resume[:10])}"
+                            "（若候选人确实具备，建议在技能/项目中补充这些关键词以通过 ATS 与初筛）"
+                        )
+            except Exception:  # noqa: BLE001
+                pass
     if not job_ctx and body.target_position:
         job_ctx = f"目标岗位方向：{body.target_position}"
 

@@ -34,6 +34,9 @@ async def persist_chat_message(
     content: str,
     run_moderation: bool = False,
     created_at: Optional[datetime] = None,
+    message_type: str = "text",
+    attachment_url: str = "",
+    reply_to_id: Optional[int] = None,
 ) -> tuple[int, datetime]:
     """Persist one chat message and optionally run moderation for user messages."""
     created_at = created_at or datetime.now(timezone.utc)
@@ -64,12 +67,15 @@ async def persist_chat_message(
             room_id=room_id,
             user_id=stored_user_id,
             content=content,
+            message_type=message_type,
+            attachment_url=attachment_url,
+            reply_to_id=reply_to_id,
             created_at=created_at,
         )
         session.add(msg)
         await session.flush()
 
-        if run_moderation and user_id is not None:
+        if run_moderation and user_id is not None and content:
             try:
                 from .skills.registry import registry
                 safety_result = await registry.execute("analyze_message_safety", content=content)
@@ -88,7 +94,7 @@ async def persist_chat_message(
         return msg.id, msg.created_at
 
 
-async def authenticate_ws_user(websocket: WebSocket, auth_data: dict) -> tuple[int, str, str]:
+async def authenticate_ws_user(websocket: WebSocket, auth_data: dict) -> tuple[int, str, str, str]:
     token = websocket.query_params.get("token") or auth_data.get("token")
     if not token:
         raise ValueError("未提供认证令牌")
@@ -104,7 +110,7 @@ async def authenticate_ws_user(websocket: WebSocket, auth_data: dict) -> tuple[i
             raise ValueError("用户不存在")
         if user.status != UserStatus.ACTIVE:
             raise ValueError("账号不可用")
-        return user.id, user.username, user.role.value
+        return user.id, user.username, user.role.value, (user.avatar or "")
 
 
 async def ensure_ws_room_access(room_id: int, user_id: int, role: str) -> None:
@@ -128,6 +134,29 @@ async def _get_room_type(room_id: int) -> str:
     async with async_session_factory() as session:
         room = await session.get(ChatRoom, room_id)
         return room.room_type if room else "group"
+
+
+async def _load_reply_preview(room_id: int, reply_to_id: Optional[int]) -> Optional[dict]:
+    """引用回复：取被引用消息的摘要（撤回/图片时用占位文案），用于广播给前端渲染引用条。"""
+    if not reply_to_id:
+        return None
+    async with async_session_factory() as session:
+        quoted = await session.get(ChatMsgModel, reply_to_id)
+        if not quoted or quoted.room_id != room_id:
+            return None
+        sender = await session.get(User, quoted.user_id) if quoted.user_id else None
+        is_ai = bool(sender and sender.username == "__ai__")
+        if quoted.is_recalled:
+            preview = "[消息已撤回]"
+        elif quoted.message_type == "image":
+            preview = "[图片]"
+        else:
+            preview = quoted.content or ""
+        return {
+            "id": quoted.id,
+            "nickname": "AI" if is_ai else (sender.nickname or sender.username if sender else ""),
+            "content": preview,
+        }
 
 
 async def _notify_dm_peer(room_id: int, sender_id: int, sender_name: str, content: str) -> None:
@@ -269,7 +298,7 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
             return
 
         try:
-            user_id, username, role = await authenticate_ws_user(websocket, auth_data)
+            user_id, username, role, avatar = await authenticate_ws_user(websocket, auth_data)
             await ensure_ws_room_access(room_id, user_id, role)
         except Exception as exc:
             await websocket.send_json({"type": "error", "message": str(exc)})
@@ -292,10 +321,56 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                 await websocket.send_json({"type": "pong"})
                 continue
             
-            if msg_type == "message":
-                content = data.get("content", "").strip()
-                if not content:
+            if msg_type == "recall":
+                target_id = data.get("message_id")
+                if not target_id:
                     continue
+                try:
+                    async with async_session_factory() as session:
+                        target_msg = await session.get(ChatMsgModel, int(target_id))
+                        if not target_msg or target_msg.room_id != room_id:
+                            await websocket.send_json({"type": "error", "message": "消息不存在"})
+                            continue
+                        if target_msg.user_id != user_id and role != UserRole.ADMIN.value:
+                            await websocket.send_json({"type": "error", "message": "只能撤回自己发送的消息"})
+                            continue
+                        if target_msg.is_recalled:
+                            continue
+                        now = datetime.now(timezone.utc)
+                        if (now - target_msg.created_at.replace(tzinfo=timezone.utc)).total_seconds() > 120 and role != UserRole.ADMIN.value:
+                            await websocket.send_json({"type": "error", "message": "超过2分钟，消息无法撤回"})
+                            continue
+                        target_msg.is_recalled = True
+                        target_msg.recalled_at = now
+                        await session.commit()
+                    await manager.broadcast(room_id, {
+                        "type": "recall",
+                        "id": int(target_id),
+                        "room_id": room_id,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    })
+                except Exception as exc:
+                    print(f"[chat-recall] error: {exc}")
+                    await websocket.send_json({"type": "error", "message": "撤回失败，请稍后重试"})
+                continue
+
+            if msg_type == "message":
+                message_kind = data.get("message_type", "text") or "text"
+                content = (data.get("content") or "").strip()
+                attachment_url = (data.get("attachment_url") or "").strip()
+                reply_to_id = data.get("reply_to_id")
+                try:
+                    reply_to_id = int(reply_to_id) if reply_to_id else None
+                except (TypeError, ValueError):
+                    reply_to_id = None
+
+                if message_kind == "image":
+                    if not attachment_url:
+                        continue
+                else:
+                    message_kind = "text"
+                    if not content:
+                        continue
                 client_id = data.get("client_id")
 
                 created_at = datetime.now(timezone.utc)
@@ -306,11 +381,16 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                         content=content,
                         run_moderation=True,
                         created_at=created_at,
+                        message_type=message_kind,
+                        attachment_url=attachment_url,
+                        reply_to_id=reply_to_id,
                     )
                 except Exception as exc:
                     print(f"[chat-message-db] save error: {exc}")
                     await websocket.send_json({"type": "error", "message": "消息保存失败，请稍后重试"})
                     continue
+
+                reply_preview = await _load_reply_preview(room_id, reply_to_id)
 
                 await manager.broadcast(room_id, {
                     "type": "message",
@@ -318,7 +398,11 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                     "room_id": room_id,
                     "user_id": user_id,
                     "username": username,
+                    "avatar": avatar,
                     "content": content,
+                    "message_type": message_kind,
+                    "attachment_url": attachment_url,
+                    "quote": reply_preview,
                     "timestamp": created_at.isoformat(),
                     "display_order": message_id * 10,
                     "client_id": client_id,
@@ -326,12 +410,13 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
 
                 if is_single:
                     try:
-                        await _notify_dm_peer(room_id, user_id, username, content)
+                        notify_content = content or ("[图片]" if message_kind == "image" else "")
+                        await _notify_dm_peer(room_id, user_id, username, notify_content)
                     except Exception as exc:
                         print(f"[dm-notify] error: {exc}")
-                
-                # --- @数字员工 检测（群聊专用）---
-                mentions = re.findall(r"@(\S+)", content)
+
+                # --- @数字员工 检测（群聊专用，仅对文本消息生效）---
+                mentions = re.findall(r"@(\S+)", content) if content else []
                 if mentions and not is_single:
                     try:
                         async with async_session_factory() as session:
@@ -559,8 +644,11 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
 # ---------- 静态文件服务 ----------
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
-os.makedirs(static_dir, exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+os.makedirs(os.path.join(static_dir, "avatars"), exist_ok=True)
+os.makedirs(os.path.join(static_dir, "chat_uploads"), exist_ok=True)
+# 挂载在 /api/static 而非 /static：nginx 只反代 /api/ 前缀到后端，
+# 这样上传的头像/聊天图片无需额外改 nginx 配置即可被公网访问。
+app.mount("/api/static", StaticFiles(directory=static_dir), name="static")
 
 
 # ---------- 根路由 ----------

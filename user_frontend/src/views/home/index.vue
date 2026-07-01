@@ -9,6 +9,7 @@
         </p>
         <div class="hero-actions">
           <router-link to="/resume" class="btn btn-primary">优化简历</router-link>
+          <router-link to="/assessment" class="btn">职业测评</router-link>
           <router-link to="/interview" class="btn">模拟面试</router-link>
           <router-link to="/query" class="btn">问就业数据</router-link>
         </div>
@@ -187,6 +188,21 @@
               </template>
             </div>
           </div>
+          <div v-if="cat === 'job'" class="feed-apply">
+            <router-link
+              v-if="isApplied(it.id)"
+              to="/applications"
+              class="btn btn-sm tag-success"
+              style="text-decoration:none;"
+              @click.stop
+            >已投递 · 看进度</router-link>
+            <button
+              v-else
+              class="btn btn-sm btn-primary"
+              :disabled="applyingId === it.id"
+              @click.stop="quickApply(it.id)"
+            >{{ applyingId === it.id ? '加入中…' : '加入投递' }}</button>
+          </div>
         </div>
       </div>
 
@@ -246,6 +262,8 @@ const districtOptions = computed(() => {
 })
 const loading = ref(false)
 const favIds = ref<Set<number>>(new Set())
+const appliedIds = ref<Set<number>>(new Set())
+const applyingId = ref<number | null>(null)
 
 const heroName = computed(() => authStore.user?.nickname || authStore.user?.username || '同学')
 const profileHint = computed(() => {
@@ -265,6 +283,7 @@ const profileChecklist = computed(() => {
 const profileCompletion = computed(() => Math.round((profileChecklist.value.filter(i => i.done).length / profileChecklist.value.length) * 100))
 const hasFilters = computed(() => !!(keyword.value || province.value || city.value || district.value || category.value || salaryMin.value !== '' || sort.value !== 'latest'))
 const journeySteps = computed(() => copilot.value?.journey?.length ? copilot.value.journey : [
+  { key: 'assessment', label: '测评', done: false, status: '待定位' },
   { key: 'profile', label: '画像', done: profileCompletion.value >= 100, status: `${profileCompletion.value}%` },
   { key: 'resume', label: '简历', done: false, status: '待创建' },
   { key: 'job', label: '岗位', done: false, status: '待选择' },
@@ -352,6 +371,37 @@ async function loadFavIds() {
   }
 }
 
+function isApplied(id: number) {
+  return appliedIds.value.has(id)
+}
+
+async function loadAppliedIds() {
+  try {
+    const res: any = await api.get('/api/v1/applications')
+    const list = res.data || []
+    appliedIds.value = new Set(list.map((a: any) => a.job_id))
+  } catch {
+    appliedIds.value = new Set()
+  }
+}
+
+async function quickApply(id: number) {
+  if (applyingId.value) return
+  applyingId.value = id
+  try {
+    const res: any = await api.post('/api/v1/applications', {
+      job_id: id,
+      status: 'saved',
+    })
+    if (res.code === 200 || res.code === 400) {
+      appliedIds.value.add(id)
+      appliedIds.value = new Set(appliedIds.value)
+    }
+  } catch { /* ignore */ } finally {
+    applyingId.value = null
+  }
+}
+
 async function toggleFav(id: number) {
   try {
     const res: any = await api.post('/api/v1/favorites/toggle', {
@@ -389,6 +439,7 @@ async function reload() {
     loading.value = false
   }
   loadFavIds()
+  if (cat.value === 'job') loadAppliedIds()
 }
 
 function firstPage() {
@@ -522,7 +573,7 @@ onMounted(() => {
 .copilot-copy { flex: 1; min-width: 0; }
 .copilot-copy h3 { margin: 4px 0 8px; font-family: var(--font-serif); font-size: 22px; }
 .copilot-copy p { margin: 0; color: var(--text-secondary); line-height: 1.75; }
-.journey-line { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.journey-line { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
 .journey-step {
   min-width: 0;
   padding: 10px 8px;
@@ -556,6 +607,7 @@ onMounted(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.feed-apply { flex-shrink: 0; align-self: center; }
 .job-radar { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .radar-job {
   text-align: left;

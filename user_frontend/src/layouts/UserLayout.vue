@@ -11,22 +11,17 @@
       <nav class="sidebar-nav">
         <div v-for="group in menuGroups" :key="group.title" class="nav-group">
           <div class="nav-group-title">{{ group.title }}</div>
-          <template v-for="item in group.items" :key="item.path || item.label">
-            <router-link
-              v-if="!item.disabled"
-              :to="item.path"
-              class="nav-item"
-              :class="{ active: currentPath === item.path }"
-            >
-              <span class="nav-icon" v-html="item.icon"></span>
-              <span class="nav-label">{{ item.label }}</span>
-            </router-link>
-            <span v-else class="nav-item nav-item-disabled">
-              <span class="nav-icon" v-html="item.icon"></span>
-              <span class="nav-label">{{ item.label }}</span>
-              <span class="nav-badge">规划中</span>
-            </span>
-          </template>
+          <router-link
+            v-for="item in group.items"
+            :key="item.path"
+            :to="item.path"
+            class="nav-item"
+            :class="{ active: currentPath === item.path }"
+          >
+            <span class="nav-icon" v-html="item.icon"></span>
+            <span class="nav-label">{{ item.label }}</span>
+            <span v-if="item.path === '/friends' && friendPending > 0" class="nav-dot">{{ friendPending > 99 ? '99+' : friendPending }}</span>
+          </router-link>
         </div>
       </nav>
       <div class="sidebar-footer">
@@ -41,8 +36,11 @@
           <div class="profile-progress-tip">{{ profileTip }}</div>
         </router-link>
         <div class="user-info">
-          <span class="user-name">{{ authStore.user?.nickname || authStore.user?.username || '同学' }}</span>
-          <span class="user-role">普通用户</span>
+          <UserAvatar :src="authStore.user?.avatar" :name="authStore.user?.nickname || authStore.user?.username || '同'" :size="32" />
+          <div style="display:flex;flex-direction:column;min-width:0;">
+            <span class="user-name">{{ authStore.user?.nickname || authStore.user?.username || '同学' }}</span>
+            <span class="user-role">普通用户</span>
+          </div>
         </div>
         <button class="btn btn-text btn-sm" @click="handleLogout">退出登录</button>
       </div>
@@ -186,8 +184,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
 import OnboardingWizard from '../components/OnboardingWizard.vue'
+import UserAvatar from '../components/UserAvatar.vue'
 import { renderAiMarkdown } from '../utils/markdown'
 import { streamSse } from '../utils/stream'
+import { computeCompleteness, nextProfileTip } from '../utils/profile'
 
 const route = useRoute()
 const router = useRouter()
@@ -332,7 +332,7 @@ const bellIcon = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" st
 const ic = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
 
-type NavItem = { path?: string; label: string; icon: string; disabled?: boolean }
+type NavItem = { path: string; label: string; icon: string }
 const menuGroups: { title: string; items: NavItem[] }[] = [
   {
     title: '发现',
@@ -391,20 +391,8 @@ const headerActions = [
   { path: '/interview', label: '练面试', icon: '◈' },
 ]
 
-const profileCompletion = computed(() => {
-  const u: any = authStore.user || {}
-  const hasSkills = Array.isArray(u.skills) ? u.skills.length > 0 : !!u.skills
-  const fields = [u.nickname || u.username, u.major, u.target_city, u.current_stage, u.target_position, hasSkills]
-  return Math.round((fields.filter(Boolean).length / fields.length) * 100)
-})
-
-const profileTip = computed(() => {
-  const u: any = authStore.user || {}
-  if (!u.target_position) return '补目标岗位，推荐会更准'
-  if (!u.target_city) return '补意向城市，岗位筛选更准'
-  if (!u.skills?.length) return '补技能关键词，AI 更懂你'
-  return '画像已可支撑推荐与问答'
-})
+const profileCompletion = computed(() => computeCompleteness(authStore.user))
+const profileTip = computed(() => nextProfileTip(authStore.user))
 
 const titleMap: Record<string, [string, string]> = {
   '/home': ['就业资讯', '政策 · 岗位 · 资讯'],
@@ -449,6 +437,14 @@ async function fetchUnread() {
   try {
     const res: any = await api.get('/api/v1/notifications/unread-count')
     unread.value = res.data?.count || 0
+  } catch { /* ignore */ }
+}
+
+const friendPending = ref(0)
+async function fetchFriendPending() {
+  try {
+    const res: any = await api.get('/api/v1/friends/pending-count')
+    friendPending.value = res.data?.count || 0
   } catch { /* ignore */ }
 }
 
@@ -509,7 +505,8 @@ function onGlobalKeydown(e: KeyboardEvent) {
 onMounted(() => {
   updateDate()
   fetchUnread()
-  pollTimer = window.setInterval(fetchUnread, 30000)
+  fetchFriendPending()
+  pollTimer = window.setInterval(() => { fetchUnread(); fetchFriendPending() }, 30000)
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onGlobalKeydown)
 })
@@ -553,12 +550,10 @@ onUnmounted(() => {
 }
 .nav-item:hover { color: var(--text-primary); background: var(--bg-secondary); border-bottom-color: transparent; }
 .nav-item.active { color: var(--accent-vermilion); border-bottom-color: var(--accent-vermilion); }
-.nav-item-disabled { color: var(--text-tertiary); cursor: default; opacity: 0.6; }
-.nav-item-disabled:hover { background: transparent; color: var(--text-tertiary); }
-.nav-badge {
-  margin-left: auto; font-size: 10px; letter-spacing: 0.05em;
-  color: var(--text-tertiary); border: 1px solid var(--border-light);
-  border-radius: 2px; padding: 1px 5px;
+.nav-dot {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px;
+  background: var(--accent-vermilion, #C23B22); color: #fff; font-size: 10px;
+  line-height: 18px; border-radius: 9px; text-align: center; font-weight: 600;
 }
 .nav-icon { width: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .sidebar-footer { padding: 20px 24px; border-top: 1px solid var(--border-light); }
@@ -584,7 +579,7 @@ onUnmounted(() => {
 }
 .profile-progress-card .progress-track { margin: 8px 0; height: 6px; }
 .profile-progress-tip { font-size: 11px; color: var(--text-tertiary); line-height: 1.6; }
-.user-info { margin-bottom: 8px; }
+.user-info { margin-bottom: 8px; display: flex; align-items: center; gap: 10px; }
 .user-name { display: block; font-size: 14px; font-weight: 600; }
 .user-role { font-size: 12px; color: var(--text-tertiary); }
 

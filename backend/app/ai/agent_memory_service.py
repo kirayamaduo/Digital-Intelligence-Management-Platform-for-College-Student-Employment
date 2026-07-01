@@ -178,6 +178,7 @@ class AgentMemoryService:
         user_id: int,
         room_id: Optional[int] = None,
         question: str = "",
+        history_messages: Optional[list[BaseMessage]] = None,
     ) -> AgentRuntimeContext:
         profile_context = await self._load_user_profile(db, user_id)
         room_context = await self._load_room_context(db, room_id)
@@ -186,6 +187,13 @@ class AgentMemoryService:
             agent_id=agent.id,
             user_id=user_id,
             room_id=room_id,
+        )
+        # history_messages is not None → memory is managed by the caller (DB-backed
+        # agent conversations); otherwise fall back to process-local short memory.
+        memory_messages = (
+            history_messages
+            if history_messages is not None
+            else self._load_memory_messages(memory_key)
         )
 
         base_prompt = agent.system_prompt or (
@@ -210,7 +218,7 @@ class AgentMemoryService:
 
         return AgentRuntimeContext(
             system_prompt="\n\n".join(system_parts),
-            memory_messages=self._load_memory_messages(memory_key),
+            memory_messages=memory_messages,
             room_context=room_context,
             knowledge_context=knowledge_context,
             tools=self._build_tools(agent),
@@ -242,6 +250,7 @@ class AgentMemoryService:
         message: str,
         room_id: Optional[int] = None,
         provider: Optional[str] = None,
+        history_messages: Optional[list[BaseMessage]] = None,
     ) -> str:
         if agent.role_type == "persona_analyst":
             return await self._chat_with_persona_agent(agent=agent, user_id=user_id, message=message)
@@ -257,6 +266,7 @@ class AgentMemoryService:
             user_id=user_id,
             room_id=room_id,
             question=message,
+            history_messages=history_messages,
         )
 
         prompt = ChatPromptTemplate.from_messages(
@@ -282,7 +292,9 @@ class AgentMemoryService:
             model=agent.model or None,
             source="agent",
         )
-        self._save_turn(memory_key, message, reply)
+        # 由调用方托管历史（DB 会话）时不写进程内记忆，避免重复。
+        if history_messages is None:
+            self._save_turn(memory_key, message, reply)
         return reply
 
     async def stream_with_agent(
@@ -294,7 +306,9 @@ class AgentMemoryService:
         message: str,
         room_id: Optional[int] = None,
         provider: Optional[str] = None,
-    ) -> AsyncIterator[str]:
+        emit_tool_events: bool = False,
+        history_messages: Optional[list[BaseMessage]] = None,
+    ) -> AsyncIterator[Any]:
         memory_key = self._memory_key(
             agent_id=agent.id,
             user_id=user_id,
@@ -306,6 +320,7 @@ class AgentMemoryService:
             user_id=user_id,
             room_id=room_id,
             question=message,
+            history_messages=history_messages,
         )
 
         prompt = ChatPromptTemplate.from_messages(
@@ -331,12 +346,18 @@ class AgentMemoryService:
             tools=context.tools or None,
             model=agent.model or None,
             source="agent",
+            emit_tool_events=emit_tool_events,
         ):
+            if isinstance(chunk, dict):
+                # Structured stream event (e.g. tool trace) — pass through, not part of the reply text.
+                yield chunk
+                continue
             chunks.append(chunk)
             yield chunk
 
         reply = "".join(chunks).strip()
-        if reply:
+        # 由调用方托管历史（DB 会话）时不写进程内记忆，避免重复。
+        if reply and history_messages is None:
             self._save_turn(memory_key, message, reply)
 
     def _infer_persona_data_type(self, message: str) -> str:

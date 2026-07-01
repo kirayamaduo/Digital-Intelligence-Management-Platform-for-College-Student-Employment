@@ -66,6 +66,44 @@ def _ensure_columns(sync_conn):
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN skills JSON"))
         except Exception as exc:  # noqa: BLE001
             print(f"[init_db] add users.skills 跳过: {exc}")
+    if "avatar" not in user_cols:
+        try:
+            sync_conn.execute(text("ALTER TABLE users ADD COLUMN avatar VARCHAR(500) DEFAULT ''"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add users.avatar 跳过: {exc}")
+
+    # chat_messages：发图 / 撤回 / 引用回复 所需列
+    try:
+        chat_msg_cols = {c["name"] for c in insp.get_columns("chat_messages")}
+    except Exception:
+        chat_msg_cols = set()
+    if chat_msg_cols:
+        chat_msg_additions = {
+            "message_type": "VARCHAR(20) DEFAULT 'text'",
+            "attachment_url": "VARCHAR(500) DEFAULT ''",
+            "reply_to_id": "INTEGER",
+            "is_recalled": "BOOLEAN DEFAULT 0",
+            "recalled_at": "DATETIME",
+        }
+        for col, ddl in chat_msg_additions.items():
+            if col not in chat_msg_cols:
+                try:
+                    sync_conn.execute(text(f"ALTER TABLE chat_messages ADD COLUMN {col} {ddl}"))
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[init_db] add chat_messages.{col} 跳过: {exc}")
+
+    # friendships：好友备注名（各自视角独立）
+    try:
+        friendship_cols = {c["name"] for c in insp.get_columns("friendships")}
+    except Exception:
+        friendship_cols = set()
+    if friendship_cols:
+        for col in ("from_remark", "to_remark"):
+            if col not in friendship_cols:
+                try:
+                    sync_conn.execute(text(f"ALTER TABLE friendships ADD COLUMN {col} VARCHAR(50) DEFAULT ''"))
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[init_db] add friendships.{col} 跳过: {exc}")
 
     # resumes.content：灵活结构化简历内容（JSON 文本）
     try:

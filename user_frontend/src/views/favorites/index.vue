@@ -3,10 +3,10 @@
     <div class="card">
       <div class="card-header">
         <span class="card-title">我的收藏</span>
-        <span class="tag tag-info">岗位 · 资讯稍后看</span>
+        <span class="tag tag-info">稍后看</span>
       </div>
       <p class="muted" style="margin-bottom:14px;font-size:13px;">
-        收藏感兴趣的岗位与政策资讯，方便答辩演示与后续查阅。
+        收藏感兴趣的岗位与政策资讯，方便随时回看、对比与投递。
       </p>
 
       <div class="feed-tabs">
@@ -25,19 +25,50 @@
       </div>
 
       <div v-else class="fav-list">
-        <div v-for="f in currentList" :key="f.id" class="fav-item">
-          <div class="fav-main" @click="openItem(f)">
-            <div class="fav-title">{{ f.item?.title }}</div>
-            <div class="muted fav-sub" v-if="tab === 'job'">
-              {{ f.item?.company }} · {{ f.item?.city }}
-              <span v-if="salaryOf(f.item)" class="tag" style="margin-left:6px;">{{ salaryOf(f.item) }}</span>
+        <div v-for="f in currentList" :key="f.id" class="fav-item" :class="{ unavailable: f.available === false }">
+          <!-- 目标已下架/删除：占位卡，可直接移除，不再静默消失 -->
+          <template v-if="f.available === false">
+            <div class="fav-main">
+              <div class="fav-title muted">该{{ tab === 'job' ? '岗位' : '资讯' }}已下架或被删除</div>
+              <div class="muted fav-sub">原内容已不可用，建议移除这条收藏。</div>
             </div>
-            <div class="muted fav-sub" v-else>{{ f.item?.summary || '（暂无摘要）' }}</div>
-          </div>
-          <div class="fav-actions">
-            <span class="muted" style="font-size:12px;">{{ formatTime(f.created_at) }}</span>
-            <button class="btn btn-sm" @click.stop="remove(f)">取消收藏</button>
-          </div>
+            <div class="fav-actions">
+              <span class="muted" style="font-size:12px;">{{ formatTime(f.created_at) }}</span>
+              <button class="btn btn-sm" @click.stop="remove(f)">移除</button>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="fav-main" :class="{ clickable: canOpen(f) }" @click="openItem(f)">
+              <div class="fav-title">{{ f.item?.title }}</div>
+              <div class="muted fav-sub" v-if="tab === 'job'">
+                {{ f.item?.company }} · {{ f.item?.city }}
+                <span v-if="salaryOf(f.item)" class="tag" style="margin-left:6px;">{{ salaryOf(f.item) }}</span>
+              </div>
+              <div class="muted fav-sub" v-else>{{ f.item?.summary || '（暂无摘要）' }}</div>
+            </div>
+            <div class="fav-actions">
+              <span class="muted" style="font-size:12px;">{{ formatTime(f.created_at) }}</span>
+              <div class="row" style="gap:8px;">
+                <a
+                  v-if="tab === 'article' && f.item?.source_url"
+                  :href="f.item.source_url"
+                  target="_blank"
+                  rel="noopener"
+                  class="btn btn-sm"
+                  @click.stop
+                >查看原文 ↗</a>
+                <router-link
+                  v-else-if="tab === 'job'"
+                  :to="`/jobs/${f.target_id}`"
+                  class="btn btn-sm"
+                  @click.stop
+                >查看详情</router-link>
+                <span v-else class="muted" style="font-size:12px;">暂无原文链接</span>
+                <button class="btn btn-sm" @click.stop="remove(f)">取消收藏</button>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -74,11 +105,21 @@ function formatTime(t: string) {
   return Number.isNaN(d.getTime()) ? t : d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit' })
 }
 
+function canOpen(f: any) {
+  if (f.available === false) return false
+  return f.target_type === 'job' || !!f.item?.source_url
+}
+
 function openItem(f: any) {
+  if (f.available === false) return
   if (f.target_type === 'job') {
     router.push(`/jobs/${f.target_id}`)
   } else if (f.item?.source_url) {
-    window.open(f.item.source_url, '_blank')
+    window.open(f.item.source_url, '_blank', 'noopener')
+  } else {
+    ok.value = false
+    msg.value = '这条资讯暂无可跳转的原文链接'
+    setTimeout(() => (msg.value = ''), 2500)
   }
 }
 
@@ -122,7 +163,10 @@ onMounted(load)
   padding: 14px 0; border-bottom: 1px solid var(--border-light);
 }
 .fav-item:last-child { border-bottom: none; }
-.fav-main { flex: 1; min-width: 0; cursor: pointer; }
+.fav-main { flex: 1; min-width: 0; }
+.fav-main.clickable { cursor: pointer; }
+.fav-main.clickable:hover .fav-title { color: var(--accent-vermilion); }
+.fav-item.unavailable { opacity: .72; }
 .fav-title { font-weight: 600; font-size: 15px; color: var(--text-primary); }
 .fav-sub { font-size: 13px; margin-top: 4px; line-height: 1.5; }
 .fav-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }

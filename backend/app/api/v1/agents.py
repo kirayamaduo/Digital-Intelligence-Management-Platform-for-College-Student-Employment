@@ -15,9 +15,19 @@ from ...core.security import get_current_user, require_admin
 from ...db.database import async_session_factory, get_db
 from ...models.models import Agent as AgentModel
 from ...schemas.schemas import AgentCreate, AgentUpdate, ApiResponse
+from ...services import agent_conversation_service as conv_service
 from .stream_utils import SSE_HEADERS, sse
 
 router = APIRouter(prefix="/api/v1/agents", tags=["数字员工管理"])
+
+# 这些角色是平台内部基础设施型数字员工（聊天安全审核、画像分析、纯知识库检索、
+# 按需采集），面向后台/系统编排，对普通学生用户隐藏，避免选择页杂乱与误用。
+INTERNAL_ONLY_ROLE_TYPES = {
+    "safety_auditor",
+    "persona_analyst",
+    "knowledge_rag_specialist",
+    "data_fetcher",
+}
 
 
 class AgentDraftRequest(BaseModel):
@@ -130,13 +140,58 @@ async def list_agents(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    """List agents. Admins see all agents; users see active agents only."""
+    """List agents. Admins see all agents; users see active, user-facing agents only."""
     stmt = select(AgentModel).order_by(AgentModel.created_at.desc())
     if current_user.get("role") != "admin":
-        stmt = stmt.where(AgentModel.status == "active")
+        stmt = stmt.where(
+            AgentModel.status == "active",
+            AgentModel.role_type.notin_(INTERNAL_ONLY_ROLE_TYPES),
+        )
     result = await db.execute(stmt)
     agents = result.scalars().all()
     return ApiResponse(data=[_agent_to_dict(a) for a in agents])
+
+
+@router.get("/conversations", response_model=ApiResponse)
+async def list_agent_conversations(
+    agent_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """List the current user's persisted agent conversations (optionally by agent)."""
+    data = await conv_service.list_conversations(
+        db, user_id=int(current_user["sub"]), agent_id=agent_id
+    )
+    return ApiResponse(data=data)
+
+
+@router.get("/conversations/{conversation_id}", response_model=ApiResponse)
+async def get_agent_conversation(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Return one conversation's full message history (with skill traces)."""
+    messages = await conv_service.get_messages(
+        db, conversation_id=conversation_id, user_id=int(current_user["sub"])
+    )
+    if messages is None:
+        return ApiResponse(code=404, message="会话不存在")
+    return ApiResponse(data={"id": conversation_id, "messages": messages})
+
+
+@router.delete("/conversations/{conversation_id}", response_model=ApiResponse)
+async def delete_agent_conversation(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    ok = await conv_service.delete_conversation(
+        db, conversation_id=conversation_id, user_id=int(current_user["sub"])
+    )
+    if not ok:
+        return ApiResponse(code=404, message="会话不存在")
+    return ApiResponse(message="删除成功")
 
 
 @router.post("", response_model=ApiResponse)
@@ -205,6 +260,49 @@ async def delete_agent(
     return ApiResponse(message="删除成功")
 
 
+async def _record_agent_talk_event(
+    db: AsyncSession,
+    *,
+    agent: AgentModel,
+    user_id: int,
+    message: str,
+    used_tools: list[str] | None = None,
+) -> None:
+    """Persist an agent_talk user event so the persona/RAG feedback loop fires.
+
+    Shared by both the non-streaming and streaming endpoints (the UI uses the
+    streaming one, so without this the closed loop would never trigger there).
+    """
+    try:
+        from datetime import datetime, timezone
+        from ...services.user_event_service import record_user_event
+
+        event = await record_user_event(
+            db,
+            user_id=user_id,
+            event_type="agent_talk",
+            content=message,
+            source="agent",
+            source_id=agent.id,
+            metadata={
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "role_type": agent.role_type,
+                "rag_candidate": True,
+                "used_tools": used_tools or [],
+            },
+            immediate=False,
+            auto_process=agent.role_type != "persona_analyst",
+            commit=False,
+        )
+        if agent.role_type == "persona_analyst":
+            event.processed = True
+            event.processed_at = datetime.now(timezone.utc)
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[user-event] agent_talk skip: {exc}")
+
+
 @router.post("/{agent_id}/talk", response_model=ApiResponse)
 async def talk_to_agent(
     agent_id: int,
@@ -267,32 +365,12 @@ async def talk_to_agent(
         provider="deepseek",
     )
 
-    try:
-        from datetime import datetime, timezone
-        from ...services.user_event_service import record_user_event
-        event = await record_user_event(
-            db,
-            user_id=int(current_user["sub"]),
-            event_type="agent_talk",
-            content=message,
-            source="agent",
-            source_id=agent.id,
-            metadata={
-                "agent_id": agent.id,
-                "agent_name": agent.name,
-                "role_type": agent.role_type,
-                "rag_candidate": True,
-            },
-            immediate=False,
-            auto_process=agent.role_type != "persona_analyst",
-            commit=False,
-        )
-        if agent.role_type == "persona_analyst":
-            event.processed = True
-            event.processed_at = datetime.now(timezone.utc)
-        await db.commit()
-    except Exception as exc:  # noqa: BLE001
-        print(f"[user-event] agent_talk skip: {exc}")
+    await _record_agent_talk_event(
+        db,
+        agent=agent,
+        user_id=int(current_user["sub"]),
+        message=message,
+    )
 
     return ApiResponse(data={"reply": reply})
 
@@ -310,6 +388,13 @@ async def talk_to_agent_stream(
         room_id = int(room_id) if room_id is not None else None
     except (TypeError, ValueError):
         room_id = None
+    conversation_id = body.get("conversation_id")
+    try:
+        conversation_id = int(conversation_id) if conversation_id is not None else None
+    except (TypeError, ValueError):
+        conversation_id = None
+
+    user_id = int(current_user["sub"])
 
     async def event_stream():
         if not message:
@@ -326,12 +411,29 @@ async def talk_to_agent_stream(
                 yield sse("error", {"message": "该Agent当前不可用"})
                 return
 
+            # 解析/新建持久化会话；先取历史（不含本轮），再落地本轮用户消息。
+            conversation = await conv_service.resolve_conversation(
+                db,
+                user_id=user_id,
+                agent_id=agent.id,
+                conversation_id=conversation_id,
+                first_message=message,
+                commit=True,
+            )
+            history_messages = await conv_service.history_as_lc_messages(
+                db, conversation_id=conversation.id
+            )
+            await conv_service.append_message(
+                db, conversation_id=conversation.id, role="user", content=message, commit=True
+            )
+            yield sse("conversation", {"id": conversation.id, "title": conversation.title})
+
             from ...services.workflow_service import run_agent_bound_workflow
             try:
                 workflow_result = await run_agent_bound_workflow(
                     db,
                     agent=agent,
-                    user_id=int(current_user["sub"]),
+                    user_id=user_id,
                     query=message,
                     trigger_mode="agent_panel",
                     room_id=room_id,
@@ -342,30 +444,61 @@ async def talk_to_agent_stream(
             if workflow_result:
                 reply = workflow_result.get("natural_language_advice", "")
                 yield sse("delta", {"text": reply})
-                yield sse("done", {"reply": reply, "workflow_result": workflow_result})
+                await conv_service.append_message(
+                    db, conversation_id=conversation.id, role="assistant", content=reply, commit=True
+                )
+                yield sse("done", {"reply": reply, "workflow_result": workflow_result, "conversation_id": conversation.id})
                 return
 
             from ...ai.request_context import set_request_context
-            set_request_context(int(current_user["sub"]), room_id, "agent")
+            set_request_context(user_id, room_id, "agent")
 
             full_reply: list[str] = []
+            tool_traces: list[dict] = []
             try:
-                async for chunk in agent_memory_service.stream_with_agent(
+                async for item in agent_memory_service.stream_with_agent(
                     db=db,
                     agent=agent,
-                    user_id=int(current_user["sub"]),
+                    user_id=user_id,
                     message=message,
                     room_id=room_id,
                     provider="deepseek",
+                    emit_tool_events=True,
+                    history_messages=history_messages,
                 ):
-                    if not chunk:
+                    if isinstance(item, dict) and item.get("__stream_event__") == "tool_pending":
+                        yield sse("tool_pending", {"tools": item.get("tools") or []})
                         continue
-                    full_reply.append(chunk)
-                    yield sse("delta", {"text": chunk})
+                    if isinstance(item, dict) and item.get("__stream_event__") == "tools":
+                        tools = item.get("tools") or []
+                        if tools:
+                            tool_traces.extend(tools)
+                            yield sse("tools", {"tools": tools})
+                        continue
+                    if not item:
+                        continue
+                    full_reply.append(item)
+                    yield sse("delta", {"text": item})
             except Exception as exc:  # noqa: BLE001
                 yield sse("error", {"message": f"AI助手响应异常：{str(exc)[:120]}"})
                 return
 
-            yield sse("done", {"reply": "".join(full_reply)})
+            reply_text = "".join(full_reply)
+            await conv_service.append_message(
+                db,
+                conversation_id=conversation.id,
+                role="assistant",
+                content=reply_text,
+                tools=tool_traces,
+                commit=True,
+            )
+            await _record_agent_talk_event(
+                db,
+                agent=agent,
+                user_id=user_id,
+                message=message,
+                used_tools=[t.get("name") for t in tool_traces if t.get("name")],
+            )
+            yield sse("done", {"reply": reply_text, "tools": tool_traces, "conversation_id": conversation.id})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
