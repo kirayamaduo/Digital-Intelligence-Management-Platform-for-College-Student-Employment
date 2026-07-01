@@ -2,7 +2,7 @@
 import json
 from datetime import datetime, timezone
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query
-from sqlalchemy import select, func, delete, or_
+from sqlalchemy import select, func, delete, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
 from typing import Optional
@@ -125,11 +125,24 @@ async def list_sources(
                 "status": s.status,
                 "last_run_at": s.last_run_at,
                 "next_due_at": scheduler.next_due_at(s) if s.status == "active" else None,
+                "proxy_mode": (s.selector_config or {}).get("proxy_mode", "auto"),
+                "network_profile": (s.selector_config or {}).get("network_profile"),
+                "has_scraper_recipe": bool((s.selector_config or {}).get("scraper_recipe")),
+                "cooldown_until": (s.selector_config or {}).get("cooldown_until"),
+                "consecutive_timeout_count": (s.selector_config or {}).get("consecutive_timeout_count", 0),
+                "last_failure_reason": (s.selector_config or {}).get("last_failure_reason", ""),
                 "created_at": s.created_at,
             }
             for s in sources
         ],
     }
+
+
+def _admin_user_id(admin: dict) -> Optional[int]:
+    try:
+        return int(admin.get("sub") or admin.get("id") or 0) or None
+    except Exception:
+        return None
 
 
 @router.post("/sources")
@@ -138,11 +151,154 @@ async def create_source(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(require_admin),
 ):
-    ds = DataSource(**source.model_dump())
+    """创建数据源前先做预检：登录墙站点直接拒绝；反爬站点触发受保护系统工作流
+    `anti_crawl_recipe_generation_v1` 生成 AI 反反爬配方；网络层不可达（疑似被目标站点
+    按IP段屏蔽云服务器）仍允许保存，但提示需要配置出站代理。"""
+    from ...services import anti_crawl_service
+
+    cfg = dict(source.selector_config or {})
+    proxy_mode = str(cfg.get("proxy_mode") or "auto").lower()
+    if proxy_mode not in ("auto", "always", "never"):
+        proxy_mode = "auto"
+    cfg["proxy_mode"] = proxy_mode
+
+    pipeline = await anti_crawl_service.run_anti_crawl_pipeline(
+        db,
+        source_name=source.name,
+        url=source.url,
+        proxy_mode=proxy_mode,
+        admin_user_id=_admin_user_id(admin),
+    )
+    probe = pipeline["probe"]
+
+    if pipeline["action"] == "reject":
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=probe.get("error") or "目标站点需要登录才能访问，已拒绝添加")
+
+    cfg["network_profile"] = probe.get("classification")
+    cfg["last_probe_at"] = datetime.now(timezone.utc).isoformat()
+    scraper_type = source.scraper_type
+    recipe = pipeline.get("recipe")
+    if recipe:
+        cfg["scraper_recipe"] = recipe
+        cfg["scraper_recipe_validation"] = pipeline.get("validation")
+        if recipe.get("needs_browser") and scraper_type not in ("browser_public", "browser_job", "mock_job"):
+            scraper_type = "browser_job" if scraper_type in ("job", "real_job") else "browser_public"
+
+    ds = DataSource(
+        name=source.name,
+        url=source.url,
+        scraper_type=scraper_type,
+        frequency=source.frequency,
+        selector_config=cfg,
+        headers=source.headers or {},
+    )
     db.add(ds)
     await db.commit()
     await db.refresh(ds)
-    return {"code": 200, "message": "数据源创建成功", "data": {"id": ds.id}}
+
+    message = "数据源创建成功"
+    if probe.get("classification") == "network_unreachable":
+        message = "数据源已创建，但当前网络无法连接该站点（疑似被目标按IP段屏蔽），建议在设置页配置出站代理后重新检测"
+    elif recipe:
+        improved = (pipeline.get("validation") or {}).get("improved")
+        message = (
+            "数据源已创建，AI 已生成反反爬配方并验证有效" if improved
+            else "数据源已创建，AI 已生成反反爬配方，但验证后仍未改善，建议人工核实（详见配方 notes）"
+        )
+
+    return {
+        "code": 200,
+        "message": message,
+        "data": {
+            "id": ds.id,
+            "network_profile": probe.get("classification"),
+            "recipe": recipe,
+            "validation": pipeline.get("validation"),
+        },
+    }
+
+
+@router.post("/sources/{source_id}/analyze")
+async def analyze_source(
+    source_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin: dict = Depends(require_admin),
+):
+    """对已存在（尤其是持续失败）的数据源手动重新探测/触发 AI 反反爬。
+
+    对应 collection_runner.py 里失败任务打的 recommended_workflow=agent_generate_collection_workflow
+    提示——现在管理端点这个按钮会真正调用 anti_crawl_service 跑一遍探测与配方生成。
+    """
+    from ...services import anti_crawl_service
+
+    result = await db.execute(select(DataSource).where(DataSource.id == source_id))
+    source = result.scalar_one_or_none()
+    if not source:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+
+    cfg = dict(source.selector_config or {})
+    proxy_mode = str(cfg.get("proxy_mode") or "auto").lower()
+    if proxy_mode not in ("auto", "always", "never"):
+        proxy_mode = "auto"
+
+    pipeline = await anti_crawl_service.run_anti_crawl_pipeline(
+        db,
+        source_name=source.name,
+        url=source.url,
+        proxy_mode=proxy_mode,
+        admin_user_id=_admin_user_id(admin),
+    )
+    probe = pipeline["probe"]
+
+    if pipeline["action"] == "reject":
+        return {
+            "code": 200,
+            "message": "重新检测完成：目标站点疑似需要登录，建议停用该数据源",
+            "data": {"network_profile": "login_wall", "error": probe.get("error"), "suggest_disable": True},
+        }
+
+    cfg["proxy_mode"] = proxy_mode
+    cfg["network_profile"] = probe.get("classification")
+    cfg["last_probe_at"] = datetime.now(timezone.utc).isoformat()
+    recipe = pipeline.get("recipe")
+    if recipe:
+        cfg["scraper_recipe"] = recipe
+        cfg["scraper_recipe_validation"] = pipeline.get("validation")
+    if probe.get("classification") == "ok":
+        cfg.pop("consecutive_timeout_count", None)
+        cfg.pop("cooldown_until", None)
+        cfg.pop("last_failure_reason", None)
+
+    await db.execute(update(DataSource).where(DataSource.id == source_id).values(selector_config=cfg))
+    await db.commit()
+
+    return {
+        "code": 200,
+        "message": "重新检测完成",
+        "data": {
+            "network_profile": probe.get("classification"),
+            "recipe": recipe,
+            "validation": pipeline.get("validation"),
+        },
+    }
+
+
+class ProxyTestRequest(BaseModel):
+    proxy_url: str
+    targets: Optional[list[str]] = None
+
+
+@router.post("/proxy/test")
+async def test_proxy_connectivity(
+    body: ProxyTestRequest,
+    admin: dict = Depends(require_admin),
+):
+    """测试候选出站代理（如机场/自建节点）能否访问常见被云主机IP屏蔽的政府类站点，不写库。"""
+    from ...services import anti_crawl_service
+
+    result = await anti_crawl_service.test_proxy(body.proxy_url, body.targets)
+    return {"code": 200, "message": "测试完成", "data": result}
 
 
 @router.post("/sources/seed-government-browser")

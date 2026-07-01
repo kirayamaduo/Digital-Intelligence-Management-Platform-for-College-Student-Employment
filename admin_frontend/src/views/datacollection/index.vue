@@ -81,8 +81,22 @@
             <option value="manual">仅手动</option>
           </select>
         </div>
-        <button type="submit" class="btn btn-primary">添加</button>
+        <div class="form-group">
+          <label class="form-label">出站代理</label>
+          <select v-model="newSource.proxy_mode" class="form-input">
+            <option value="auto">自动（直连失败才走代理）</option>
+            <option value="always">强制走代理</option>
+            <option value="never">从不走代理</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary" :disabled="addBusy">
+          {{ addBusy ? '正在检测站点…' : '添加' }}
+        </button>
       </form>
+      <p class="muted hint">
+        提交后会先探测目标站点：需要登录的站点会被直接拒绝；检测到验证码/风控会自动触发 AI 反反爬工作流生成抓取配方；
+        网络层不可达（疑似被目标按 IP 段屏蔽）仍会保存，但需要在「系统设置」配置出站代理后点击「重新检测」。
+      </p>
     </section>
 
     <section class="card table-card">
@@ -110,13 +124,17 @@
             <td><span class="type-pill">{{ typeLabels[source.scraper_type] || source.scraper_type }}</span></td>
             <td>{{ freqLabels[source.frequency] || source.frequency }}</td>
             <td>
-              <span class="status-dot" :class="source.status === 'active' ? '' : 'inactive'"></span>
-              {{ source.status === 'active' ? '运行中' : '已暂停' }}
+              <span class="status-dot" :class="sourceStatusClass(source)"></span>
+              {{ sourceStatusText(source) }}
+              <div v-if="source.last_failure_reason" class="source-hint">{{ source.last_failure_reason }}</div>
             </td>
             <td class="muted">{{ formatDate(source.last_run_at) }}</td>
-            <td class="muted">{{ source.frequency === 'manual' ? '仅手动' : formatDate(source.next_due_at) }}</td>
+            <td class="muted">{{ nextRunText(source) }}</td>
             <td class="row-actions">
               <button class="btn btn-text btn-sm" @click="scrapeSource(source)">采集</button>
+              <button class="btn btn-text btn-sm" :disabled="analyzeBusyId === source.id" @click="analyzeSource(source)">
+                {{ analyzeBusyId === source.id ? '检测中...' : '重新检测' }}
+              </button>
               <button class="btn btn-text btn-sm danger" @click="deleteSource(source.id)">删除</button>
             </td>
           </tr>
@@ -223,7 +241,10 @@ const newSource = reactive({
   scraper_type: 'static',
   frequency: 'daily',
   max_pages: 5,
+  proxy_mode: 'auto',
 })
+const addBusy = ref(false)
+const analyzeBusyId = ref<number | null>(null)
 
 const freqLabels: Record<string, string> = { hourly: '每小时', daily: '每天', weekly: '每周', manual: '仅手动' }
 const typeLabels: Record<string, string> = {
@@ -250,13 +271,39 @@ const schedBusy = ref(false)
 let schedulerPollTimer: number | undefined
 
 const schedulerText = computed(() => {
-  if (sched.value.tick_running) return '轮询正在后台运行，本次会遍历所有启用数据源'
+  if (sched.value.tick_running) return '轮询正在后台运行，网络冷却中的数据源会自动跳过'
   if (!sched.value.running) return '调度器未运行'
   if (!sched.value.enabled) return '调度器运行中，自动采集已关闭'
   return `已启用，每 ${sched.value.tick_minutes} 分钟轮询到期数据源`
 })
+function isCoolingSource(source: DataSource) {
+  if (!source.cooldown_until) return false
+  const t = new Date(source.cooldown_until).getTime()
+  return Number.isFinite(t) && t > Date.now()
+}
+function sourceStatusClass(source: DataSource) {
+  if (source.status !== 'active') return 'inactive'
+  if (isCoolingSource(source)) return 'warning'
+  return ''
+}
+function sourceStatusText(source: DataSource) {
+  if (source.status !== 'active') return '已暂停'
+  if (isCoolingSource(source)) {
+    const count = Number(source.consecutive_timeout_count || 0)
+    return count > 0 ? `网络冷却 · 连续不可达 ${count} 次` : '网络冷却'
+  }
+  const badges: string[] = []
+  if (source.network_profile === 'network_unreachable') badges.push('网络不可达，建议配置代理')
+  if (source.has_scraper_recipe) badges.push('AI已生成反爬配方')
+  return badges.length ? `运行中 · ${badges.join(' · ')}` : '运行中'
+}
+function nextRunText(source: DataSource) {
+  if (isCoolingSource(source)) return `冷却至 ${formatDate(source.cooldown_until)}`
+  if (source.frequency === 'manual') return '仅手动'
+  return formatDate(source.next_due_at)
+}
 const pollCurrent = computed(() => Number(sched.value.tick_progress?.current || 0))
-const pollTotal = computed(() => Number(sched.value.tick_progress?.total || sources.value.filter(item => item.status === 'active').length || 0))
+const pollTotal = computed(() => Number(sched.value.tick_progress?.total || sources.value.filter(item => item.status === 'active' && !isCoolingSource(item)).length || 0))
 const pollPercent = computed(() => pollTotal.value > 0 ? Math.min(100, Math.round((pollCurrent.value / pollTotal.value) * 100)) : 0)
 const pollProgressText = computed(() => {
   const source = sched.value.tick_progress?.current_source
@@ -297,8 +344,13 @@ async function toggleScheduler() {
 async function runNow() {
   schedBusy.value = true
   sched.value.tick_running = true
-  sched.value.tick_progress = { current: 0, total: sources.value.filter(item => item.status === 'active').length, current_source: '', mode: 'all' }
-  showNotice('调度轮询已提交，后台会逐个处理所有启用数据源')
+  sched.value.tick_progress = {
+    current: 0,
+    total: sources.value.filter(item => item.status === 'active' && !isCoolingSource(item)).length,
+    current_source: '',
+    mode: 'all',
+  }
+  showNotice('调度轮询已提交，后台会处理可采集数据源，网络冷却中的源会跳过')
   try {
     const res: any = await api.post('/api/v1/datacollection/scheduler/run-now')
     sched.value = res.data || sched.value
@@ -364,19 +416,38 @@ async function fetchTasks() {
 
 async function addSource() {
   if (!newSource.name || !newSource.url) return
+  addBusy.value = true
   try {
     const payload: any = { ...newSource }
     delete payload.max_pages
+    delete payload.proxy_mode
+    payload.selector_config = { proxy_mode: newSource.proxy_mode }
     if (newSource.scraper_type === 'browser_public' || newSource.scraper_type === 'browser_job') {
-      payload.selector_config = { max_pages: Math.max(1, Math.min(Number(newSource.max_pages) || 5, 20)) }
+      payload.selector_config.max_pages = Math.max(1, Math.min(Number(newSource.max_pages) || 5, 20))
     }
-    await api.post('/api/v1/datacollection/sources', payload)
-    showNotice('数据源已添加')
+    const res: any = await api.post('/api/v1/datacollection/sources', payload)
+    showNotice(res?.message || '数据源已添加')
     newSource.name = ''
     newSource.url = ''
     fetchSources()
-  } catch {
-    showNotice('数据源添加失败', 'error')
+  } catch (err: any) {
+    showNotice(err?.response?.data?.detail || '数据源添加失败', 'error')
+  } finally {
+    addBusy.value = false
+  }
+}
+
+async function analyzeSource(source: DataSource) {
+  analyzeBusyId.value = source.id
+  try {
+    const res: any = await api.post(`/api/v1/datacollection/sources/${source.id}/analyze`)
+    const trouble = res?.data?.suggest_disable || res?.data?.network_profile === 'network_unreachable'
+    showNotice(`${source.name}：${res?.message || '重新检测完成'}`, trouble ? 'error' : 'ok')
+    fetchSources()
+  } catch (err: any) {
+    showNotice(err?.response?.data?.detail || `${source.name} 重新检测失败`, 'error')
+  } finally {
+    analyzeBusyId.value = null
   }
 }
 
@@ -499,13 +570,27 @@ h2 {
 
 .source-form {
   display: grid;
-  grid-template-columns: 1.2fr 2fr 1.2fr 0.7fr 1fr auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 12px;
   align-items: end;
 }
 
 .source-form .form-group {
   margin: 0;
+}
+
+.hint {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+
+.source-hint {
+  max-width: 260px;
+  margin-top: 4px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
 }
 
 .notice {

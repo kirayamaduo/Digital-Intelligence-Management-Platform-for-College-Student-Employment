@@ -16,7 +16,116 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.config import settings
+from ..core import runtime_settings
 from ..models.models import DataSource, OddsCollectedRecord, DwdJobPost, DwdCareerArticles
+
+# 浏览器导航失败信息中常见的「网络层不可达」关键词（区别于反爬/登录墙等应用层信号）。
+_NETWORK_ERROR_HINTS = (
+    "err_connection", "err_timed_out", "err_name_not_resolved", "err_connection_refused",
+    "err_connection_reset", "net::", "connection timed out", "timeout 30000ms exceeded",
+    "timeout 15000ms exceeded",
+)
+
+
+def _effective_timeout() -> int:
+    """读取管理员在设置页配置的采集超时（秒），取不到则回落 .env 默认值。"""
+    try:
+        value = int(runtime_settings.get("scraper_timeout", settings.SCRAPER_TIMEOUT) or settings.SCRAPER_TIMEOUT)
+        return max(5, value)
+    except Exception:
+        return settings.SCRAPER_TIMEOUT
+
+
+def _configured_proxy_url() -> Optional[str]:
+    """读取管理员在设置页配置的出站代理（如机场/自建代理的 http(s):// 或 socks5:// 地址）。"""
+    try:
+        proxy = str(runtime_settings.get("scraper_proxy_url", "") or "").strip()
+    except Exception:
+        proxy = ""
+    return proxy or None
+
+
+def _source_selector_config(source) -> dict:
+    cfg = getattr(source, "selector_config", None)
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _proxy_mode_for_source(source) -> str:
+    """auto=直连失败时自动改走代理重试；always=强制走代理；never=永不用代理。"""
+    if source is None:
+        return "auto"
+    mode = str(_source_selector_config(source).get("proxy_mode") or "auto").strip().lower()
+    return mode if mode in ("auto", "always", "never") else "auto"
+
+
+def _looks_like_network_error(message: str) -> bool:
+    low = (message or "").lower()
+    return any(hint in low for hint in _NETWORK_ERROR_HINTS)
+
+
+async def _fetch_html_with_fallback(
+    url: str,
+    *,
+    headers: Optional[dict] = None,
+    source=None,
+    timeout: Optional[int] = None,
+) -> dict:
+    """GET 页面；若直连在 TCP 层就失败（ConnectError/ConnectTimeout，非 HTTP 层错误），
+    且已配置代理、且该数据源允许（proxy_mode != never），自动改走代理重试一次。
+
+    与「反爬/登录墙」（能连上、但页面/状态码不对）严格区分：TCP 层失败通常意味着
+    目标站点按 IP 段屏蔽了本机所在网络（常见于云主机访问部分政府/门户站点），
+    换出口 IP（代理）才可能解决；AI 生成反反爬脚本对此无效。
+    """
+    timeout = timeout or _effective_timeout()
+    proxy_mode = _proxy_mode_for_source(source)
+    configured_proxy = _configured_proxy_url() if proxy_mode != "never" else None
+
+    attempts: list[Optional[str]] = []
+    if proxy_mode == "always" and configured_proxy:
+        attempts = [configured_proxy]
+    else:
+        attempts = [None]
+        if proxy_mode == "auto" and configured_proxy:
+            attempts.append(configured_proxy)
+
+    request_headers = headers or {"User-Agent": settings.DEFAULT_USER_AGENT}
+    tried_proxy = False
+    for proxy in attempts:
+        tried_proxy = tried_proxy or bool(proxy)
+        try:
+            async with httpx.AsyncClient(timeout=timeout, verify=False, proxy=proxy, follow_redirects=True) as client:
+                resp = await client.get(url, headers=request_headers)
+                resp.encoding = resp.encoding or "utf-8"
+                return {
+                    "html": resp.text,
+                    "status": resp.status_code,
+                    "final_url": str(resp.url),
+                    "error": None,
+                    "network_profile": "proxy" if proxy else "direct",
+                    "used_proxy": bool(proxy),
+                }
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue
+        except httpx.ReadTimeout:
+            return {
+                "html": "", "status": None, "final_url": url,
+                "error": f"请求超时（TCP已连通但响应过慢）: {url}",
+                "network_profile": "slow", "used_proxy": bool(proxy),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "html": "", "status": None, "final_url": url,
+                "error": f"请求失败：{type(exc).__name__}: {str(exc)[:160]}",
+                "network_profile": "error", "used_proxy": bool(proxy),
+            }
+
+    hint = "已尝试代理仍无法连接" if tried_proxy else "未配置代理"
+    return {
+        "html": "", "status": None, "final_url": url,
+        "error": f"网络不可达: {url}（TCP连接超时/被拒绝，疑似目标站点按IP段屏蔽了云服务器出口，并非页面反爬；{hint}）",
+        "network_profile": "unreachable", "used_proxy": False,
+    }
 
 # Province education bureau URLs
 SCOPE_CONFIGS = {
@@ -36,9 +145,9 @@ SCOPE_CONFIGS = {
 }
 
 
-async def fetch_page(url: str, headers: Optional[dict] = None) -> str:
-    """抓取页面HTML"""
-    async with httpx.AsyncClient(timeout=settings.SCRAPER_TIMEOUT, verify=False) as client:
+async def fetch_page(url: str, headers: Optional[dict] = None, *, proxy: Optional[str] = None) -> str:
+    """抓取页面HTML（单次直连，不做代理回退；需要回退逻辑用 `_fetch_html_with_fallback`）"""
+    async with httpx.AsyncClient(timeout=_effective_timeout(), verify=False, proxy=proxy) as client:
         resp = await client.get(
             url,
             headers=headers or {"User-Agent": settings.DEFAULT_USER_AGENT},
@@ -498,14 +607,18 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
-    try:
-        async with httpx.AsyncClient(timeout=settings.SCRAPER_TIMEOUT, follow_redirects=True, verify=False) as client:
-            resp = await client.get(source.url, headers=headers)
-            status = resp.status_code
-            resp.encoding = resp.encoding or "utf-8"
-            html = resp.text
-    except Exception as e:
-        return {"found": 0, "inserted": 0, "error": f"请求失败：{str(e)[:160]}", "type": "job"}
+    fetched = await _fetch_html_with_fallback(source.url, headers=headers, source=source)
+    if fetched.get("error"):
+        blocked = fetched.get("network_profile") not in ("unreachable", "slow")
+        return {
+            "found": 0, "inserted": 0,
+            "error": fetched["error"],
+            "blocked": blocked,
+            "network_profile": fetched.get("network_profile"),
+            "type": "job",
+        }
+    status = fetched.get("status")
+    html = fetched.get("html") or ""
 
     if status != 200:
         return {"found": 0, "inserted": 0, "blocked": True,
@@ -544,7 +657,7 @@ async def _real_scrape_jobs(source: DataSource, db: AsyncSession) -> dict:
     return {"found": len(jobs), "inserted": len(jobs), "via": via, "type": "job"}
 
 
-async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
+async def _fetch_page_with_browser(url: str, wait_ms: int = 1200, *, proxy: Optional[str] = None) -> dict:
     """Render a public page with a normal headless browser.
 
     This is intentionally not a stealth/anti-captcha bypass. It is for public
@@ -561,13 +674,14 @@ async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
             "missing_runtime": True,
         }
 
+    timeout_ms = max(_effective_timeout() * 1000, 15000)
     browser = None
     try:
         async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                headless=True,
-                args=["--disable-dev-shm-usage", "--no-sandbox"],
-            )
+            launch_kwargs = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
+            if proxy:
+                launch_kwargs["proxy"] = {"server": proxy}
+            browser = await p.chromium.launch(**launch_kwargs)
             context = await browser.new_context(
                 user_agent=settings.DEFAULT_USER_AGENT,
                 locale="zh-CN",
@@ -576,17 +690,9 @@ async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
             page = await context.new_page()
             response = None
             try:
-                response = await page.goto(
-                    url,
-                    wait_until="networkidle",
-                    timeout=max(settings.SCRAPER_TIMEOUT * 1000, 15000),
-                )
+                response = await page.goto(url, wait_until="networkidle", timeout=timeout_ms)
             except PlaywrightTimeoutError:
-                response = await page.goto(
-                    url,
-                    wait_until="domcontentloaded",
-                    timeout=max(settings.SCRAPER_TIMEOUT * 1000, 15000),
-                )
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             await page.wait_for_timeout(wait_ms)
             html = await page.content()
             title = await page.title()
@@ -597,6 +703,7 @@ async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
                 "title": title,
                 "status": response.status if response else None,
                 "error": None,
+                "used_proxy": bool(proxy),
             }
     except Exception as e:
         if browser:
@@ -605,7 +712,29 @@ async def _fetch_page_with_browser(url: str, wait_ms: int = 1200) -> dict:
             except Exception:
                 pass
         message = str(e) or repr(e)
-        return {"html": "", "status": None, "error": f"浏览器渲染失败：{type(e).__name__}: {message[:180]}"}
+        return {
+            "html": "", "status": None,
+            "error": f"浏览器渲染失败：{type(e).__name__}: {message[:180]}",
+            "network_error": _looks_like_network_error(message),
+            "used_proxy": bool(proxy),
+        }
+
+
+async def _fetch_page_with_browser_fallback(url: str, wait_ms: int = 1200, *, source=None) -> dict:
+    """浏览器渲染版的代理回退：直连遇到网络层错误时，若配置了代理则自动重试一次。"""
+    proxy_mode = _proxy_mode_for_source(source)
+    configured_proxy = _configured_proxy_url() if proxy_mode != "never" else None
+
+    if proxy_mode == "always" and configured_proxy:
+        return await _fetch_page_with_browser(url, wait_ms, proxy=configured_proxy)
+
+    first = await _fetch_page_with_browser(url, wait_ms)
+    if not first.get("error") or not first.get("network_error") or proxy_mode != "auto" or not configured_proxy:
+        return first
+    retried = await _fetch_page_with_browser(url, wait_ms, proxy=configured_proxy)
+    if retried.get("error"):
+        retried["error"] = f"直连与代理均无法渲染该页面：{retried['error']}"
+    return retried
 
 
 def _safe_int(value, default: int, minimum: int = 1, maximum: int = 20) -> int:
@@ -659,7 +788,7 @@ def _sort_articles_for_stable_history(articles: list[dict]) -> list[dict]:
 
 async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
     """Browser-rendered crawler for public policy/news pages."""
-    rendered = await _fetch_page_with_browser(source.url)
+    rendered = await _fetch_page_with_browser_fallback(source.url, source=source)
     if rendered.get("error"):
         return {
             "found": 0,
@@ -706,7 +835,7 @@ async def _scrape_browser_public(source: DataSource, db: AsyncSession) -> dict:
 
 async def _scrape_browser_jobs(source: DataSource, db: AsyncSession) -> dict:
     """Browser-rendered crawler for public job pages that need JS rendering."""
-    rendered = await _fetch_page_with_browser(source.url)
+    rendered = await _fetch_page_with_browser_fallback(source.url, source=source)
     if rendered.get("error"):
         return {
             "found": 0,
@@ -840,12 +969,25 @@ async def run_scraper(source: DataSource, db: AsyncSession) -> dict:
 
     # 默认：政府/资讯类静态站点的文章抓取
     try:
-        html = await fetch_page(source.url, source.headers or None)
+        fetched = await _fetch_html_with_fallback(source.url, headers=source.headers or None, source=source)
+        if fetched.get("error"):
+            return {
+                "error": fetched["error"],
+                "found": 0, "inserted": 0,
+                "network_profile": fetched.get("network_profile"),
+                "blocked": fetched.get("network_profile") not in ("unreachable", "slow"),
+            }
+        html = fetched.get("html") or ""
+        if _looks_blocked(html):
+            return {
+                "found": 0, "inserted": 0, "blocked": True,
+                "error": "目标站点疑似需要登录 / JS 渲染 / 风控反爬，服务器端无法直接采集",
+                "network_profile": fetched.get("network_profile"),
+            }
         articles = await parse_policy_articles(html, source.name, source.url)
-        return await _add_article_records(source, db, articles)
-    except httpx.TimeoutException:
-        await db.rollback()
-        return {"error": f"请求超时: {source.url}", "found": 0, "inserted": 0}
+        result = await _add_article_records(source, db, articles)
+        result["network_profile"] = fetched.get("network_profile")
+        return result
     except httpx.HTTPStatusError as e:
         await db.rollback()
         return {"error": f"HTTP错误 {e.response.status_code}: {source.url}", "found": 0, "inserted": 0}

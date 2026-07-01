@@ -28,6 +28,35 @@ from .user_event_service import process_user_events, record_user_event
 POLICY_JOB_WORKFLOW_CODE = "policy_job_recommend_coze_v1"
 PERSONA_WORKFLOW_CODE = "career_persona_matrix_v1"
 RESUME_OPTIMIZATION_WORKFLOW_CODE = "resume_optimization_workflow_v1"
+ANTI_CRAWL_WORKFLOW_CODE = "anti_crawl_recipe_generation_v1"
+
+ANTI_CRAWL_MERMAID = """flowchart TD
+  A["新增/重新检测数据源"] --> B["直连探测(必要时自动走代理)"]
+  B -->|TCP连接失败| C["标记网络不可达<br/>提示配置代理，不生成脚本"]
+  B -->|检测到登录墙| D["硬拒绝创建"]
+  B -->|检测到验证码/风控标记| E["AI 分析响应生成抓取配方<br/>(Header/Cookie/是否需浏览器渲染)"]
+  E --> F["用配方重新探测验证效果"]
+  F --> G["保存配方到数据源配置<br/>记录本次工作流运行"]
+  B -->|页面正常| H["直接放行"]
+"""
+
+ANTI_CRAWL_DEFINITION = {
+    "system_scope": ANTI_CRAWL_WORKFLOW_CODE,
+    "nodes": [
+        {"id": "probe", "name": "直连/代理探测", "type": "service"},
+        {"id": "classify", "name": "分类：登录墙/反爬/网络不可达/正常", "type": "rule"},
+        {"id": "llm_recipe", "name": "AI 生成抓取配方", "type": "llm"},
+        {"id": "validate", "name": "配方验证", "type": "service"},
+        {"id": "persist", "name": "保存配方 + 运行记录", "type": "service"},
+    ],
+    "edges": [["probe", "classify"], ["classify", "llm_recipe"], ["llm_recipe", "validate"], ["validate", "persist"]],
+    "notes": (
+        "由 backend/app/services/anti_crawl_service.py 直接执行（不走通用节点执行器），"
+        "此定义仅用于在工作流管理界面展示与审计，运行记录见 WorkflowRun。"
+        "只生成受限字段的抓取配方（Header/Cookie/是否需浏览器/等待选择器），不生成可执行代码；"
+        "对登录墙站点直接拒绝创建，对验证码/强风控站点如实报告是否可绕过。"
+    ),
+}
 
 POLICY_JOB_MERMAID = """flowchart LR
   A["触发入口<br/>群聊 mention / 数字员工 / 管理端"] --> B["意图识别"]
@@ -154,6 +183,21 @@ DEFAULT_WORKFLOW_SPECS = [
         "trigger_modes": ["event_sink", "batch", "admin_manual"],
         "definition": PERSONA_MATRIX_DEFINITION,
         "mermaid": PERSONA_MATRIX_MERMAID,
+        "status": "active",
+    },
+    {
+        "code": ANTI_CRAWL_WORKFLOW_CODE,
+        "name": "数据源 AI 反反爬脚本生成",
+        "workflow_type": "system",
+        "source": "builtin",
+        "version": "1.0.0",
+        "description": (
+            "新增数据源或已失效数据源重新检测时自动触发：探测目标站点 -> 区分网络层屏蔽/登录墙/应用层反爬 -> "
+            "对反爬站点用 AI 生成受限字段的抓取配方并验证效果 -> 登录墙站点直接拒绝创建。"
+        ),
+        "trigger_modes": ["admin_manual", "batch"],
+        "definition": ANTI_CRAWL_DEFINITION,
+        "mermaid": ANTI_CRAWL_MERMAID,
         "status": "active",
     },
 ]

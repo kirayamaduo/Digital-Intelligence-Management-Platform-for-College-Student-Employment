@@ -27,9 +27,43 @@ DUP_RATE = 0.60            # 重复率超过 60% 告警（说明采集源在重�
 
 _JOB_TYPES = ("mock_job", "job", "real_job")
 
+# 网络冷却：只有「排除代理重试后依然网络不可达」的数据源才会被冷却跳过轮询，
+# 避免误伤 HTTP 层反爬（已有 AI 生成配方在跟进）或临时慢的源。
+_COOLDOWN_AFTER_TIMEOUTS = 2
+_COOLDOWN_HOURS = 6
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _source_config_with_failure(
+    source_config: dict,
+    *,
+    status: str,
+    network_profile: Optional[str],
+    error_message: str,
+    now: datetime,
+) -> dict:
+    cfg = dict(source_config or {})
+    if network_profile:
+        cfg["network_profile"] = network_profile
+    if status == "success":
+        cfg.pop("consecutive_timeout_count", None)
+        cfg.pop("cooldown_until", None)
+        cfg.pop("last_failure_reason", None)
+        return cfg
+
+    cfg["last_failure_reason"] = (error_message or "采集失败")[:300]
+    if network_profile == "unreachable":
+        count = int(cfg.get("consecutive_timeout_count") or 0) + 1
+        cfg["consecutive_timeout_count"] = count
+        if count >= _COOLDOWN_AFTER_TIMEOUTS:
+            cfg["cooldown_until"] = (now + timedelta(hours=_COOLDOWN_HOURS)).isoformat()
+    else:
+        cfg.pop("consecutive_timeout_count", None)
+        cfg.pop("cooldown_until", None)
+    return cfg
 
 
 def _local_stat_date():
@@ -225,6 +259,7 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     source_id = source.id
     source_name = source.name
     source_scraper_type = source.scraper_type
+    source_config = dict(source.selector_config or {})
     scraper_source = _source_snapshot(source)
     task = CollectionTask(source_id=source_id, status="running", started_at=_now())
     db.add(task)
@@ -248,6 +283,14 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
 
         status = "failed" if (scrape.get("blocked") or (scrape.get("error") and not scrape.get("inserted"))) else "success"
         finished_at = _now()
+        error_message = (scrape.get("error") or "")[:500]
+        next_source_config = _source_config_with_failure(
+            source_config,
+            status=status,
+            network_profile=scrape.get("network_profile"),
+            error_message=error_message,
+            now=finished_at,
+        )
         await db.execute(
             update(CollectionTask)
             .where(CollectionTask.id == task_id)
@@ -255,14 +298,14 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
                 status=status,
                 records_found=records_found,
                 records_inserted=records_inserted,
-                error_message=(scrape.get("error") or "")[:500],
+                error_message=error_message,
                 finished_at=finished_at,
             )
         )
         await db.execute(
             update(DataSource)
             .where(DataSource.id == source_id)
-            .values(last_run_at=finished_at)
+            .values(last_run_at=finished_at, selector_config=next_source_config)
         )
         await _route_uncleaned_records(
             db,
@@ -279,10 +322,24 @@ async def run_source_collection(db: AsyncSession, source: DataSource, *, trigger
     except Exception as exc:  # noqa: BLE001
         await db.rollback()
         status = "failed"
+        finished_at = _now()
+        error_message = str(exc)[:500]
+        next_source_config = _source_config_with_failure(
+            source_config,
+            status=status,
+            network_profile=None,
+            error_message=error_message,
+            now=finished_at,
+        )
         await db.execute(
             update(CollectionTask)
             .where(CollectionTask.id == task_id)
-            .values(status=status, error_message=str(exc)[:500], finished_at=_now())
+            .values(status=status, error_message=error_message, finished_at=finished_at)
+        )
+        await db.execute(
+            update(DataSource)
+            .where(DataSource.id == source_id)
+            .values(last_run_at=finished_at, selector_config=next_source_config)
         )
         await db.commit()
 

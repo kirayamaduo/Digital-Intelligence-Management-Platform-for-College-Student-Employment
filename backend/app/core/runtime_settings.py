@@ -15,6 +15,7 @@ DEFAULTS = {
     "api_provider": "deepseek",          # deepseek / kimi / ollama
     "api_model": "",                      # 空 = 用 provider 默认模型
     "scraper_timeout": 30,
+    "scraper_proxy_url": "",       # 出站代理（http(s):// 或 socks5://host:port），用于绕过部分站点对云主机IP段的网络层屏蔽
     "max_group_members": 100,
     "enable_auto_group_match": True,
     "auto_match_tags": ["target_city", "target_position", "major"],

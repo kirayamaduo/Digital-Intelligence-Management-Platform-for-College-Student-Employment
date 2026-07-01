@@ -45,6 +45,28 @@
           <label class="form-label">爬虫超时（秒）</label>
           <input v-model.number="settings.scraper_timeout" type="number" class="form-input" />
         </div>
+        <div class="form-group">
+          <label class="form-label">出站代理（可选）</label>
+          <div class="inline-row">
+            <input v-model="settings.scraper_proxy_url" class="form-input" placeholder="如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" />
+            <button type="button" class="btn btn-sm" :disabled="proxyTesting || !settings.scraper_proxy_url" @click="testProxy">
+              {{ proxyTesting ? '测试中...' : '测试代理' }}
+            </button>
+          </div>
+          <div class="field-help">
+            用于解决部分政府/门户站点按 IP 段屏蔽云服务器的问题（TCP 连接超时，非验证码反爬）。数据源采集会先直连，
+            失败才自动改走这里配置的代理（除非该数据源单独设为「强制走代理」/「从不走代理」）。多数机场节点方向是
+            境内→境外，出口若仍是境外 IP，对下面这批国内站点通常无效——请用「测试代理」按钮实测确认。
+          </div>
+          <div v-if="proxyTestResult" class="proxy-test-result">
+            <div v-if="proxyTestResult.summary" class="muted">{{ proxyTestResult.summary }}</div>
+            <div v-for="item in proxyTestResult.results" :key="item.url" class="proxy-test-row">
+              <span class="status-dot" :class="item.ok ? '' : 'danger'"></span>
+              <span class="proxy-test-url">{{ item.url }}</span>
+              <span class="muted">{{ item.ok ? `HTTP ${item.status} · ${item.elapsed_seconds}s` : (item.error || '连接失败') }}</span>
+            </div>
+          </div>
+        </div>
         <button type="submit" class="btn btn-primary">保存设置</button>
         <span v-if="saved" class="saved"><span class="status-dot"></span>已保存</span>
       </form>
@@ -202,6 +224,7 @@ const settings = ref<any>({
   api_provider: 'deepseek',
   api_model: '',
   scraper_timeout: 30,
+  scraper_proxy_url: '',
   deepseek_key_set: false,
   kimi_key_set: false,
   ollama_default_model: 'qwen2.5:7b',
@@ -209,6 +232,8 @@ const settings = ref<any>({
 })
 const ollamaStatus = ref<any>({ online: false, models: [] })
 const saved = ref(false)
+const proxyTesting = ref(false)
+const proxyTestResult = ref<any>(null)
 
 const modelPlaceholder = computed(() => {
   if (settings.value.api_provider === 'ollama') return '例如：qwen2.5:7b / deepseek-r1:7b'
@@ -277,6 +302,22 @@ async function saveSettings() {
     saved.value = true
     setTimeout(() => { saved.value = false }, 2000)
   } catch {}
+}
+
+async function testProxy() {
+  if (!settings.value.scraper_proxy_url || proxyTesting.value) return
+  proxyTesting.value = true
+  proxyTestResult.value = null
+  try {
+    const res: any = await api.post('/api/v1/datacollection/proxy/test', {
+      proxy_url: settings.value.scraper_proxy_url,
+    })
+    proxyTestResult.value = res.data
+  } catch (err: any) {
+    proxyTestResult.value = { summary: err?.response?.data?.detail || '代理测试请求失败', results: [] }
+  } finally {
+    proxyTesting.value = false
+  }
 }
 
 function toggleTag(tag: string) {
@@ -423,5 +464,24 @@ onMounted(() => {
 .code-area {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
+}
+.proxy-test-result {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proxy-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.proxy-test-url {
+  min-width: 180px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 </style>

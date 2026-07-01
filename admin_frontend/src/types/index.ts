@@ -43,6 +43,12 @@ export interface DataSource {
   status: string
   last_run_at: string
   next_due_at?: string | null
+  proxy_mode?: string
+  network_profile?: string | null
+  has_scraper_recipe?: boolean
+  cooldown_until?: string | null
+  consecutive_timeout_count?: number
+  last_failure_reason?: string
   created_at: string
 }
 

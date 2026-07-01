@@ -68,6 +68,14 @@ fi
 echo "==> 补充种子数据 (seed_m2 / seed_districts)"
 python seed_m2.py 2>/dev/null || true
 python seed_districts.py 2>/dev/null || true
+
+# Browser Harness（browser_public/browser_job 数据源渲染依赖）：幂等安装，缺失才装
+if [ ! -d "$HOME/.cache/ms-playwright" ] || [ -z "$(ls -A "$HOME/.cache/ms-playwright" 2>/dev/null)" ]; then
+  echo "==> 安装 Playwright Chromium（首次，耗时较长）"
+  python -m playwright install --with-deps chromium || python -m playwright install chromium || true
+else
+  echo "==> Playwright Chromium 已安装，跳过"
+fi
 deactivate
 
 # ---------- 2. 前端构建 ----------

@@ -60,8 +60,33 @@ def is_due(source, now: Optional[datetime] = None) -> bool:
     return now - last >= delta
 
 
+def _parse_dt(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return _as_aware(datetime.fromisoformat(value))
+    except Exception:
+        return None
+
+
+def is_in_cooldown(source, now: Optional[datetime] = None) -> bool:
+    """排除代理重试后依然「网络不可达」的数据源会短暂冷却，避免反复堵住自动轮询。
+
+    只由 collection_runner._source_config_with_failure 在 network_profile == "unreachable"
+    连续达到阈值时写入 cooldown_until；HTTP 层反爬（已有 AI 配方在跟进）不会进入冷却。
+    """
+    now = now or _now()
+    cfg = source.selector_config or {}
+    cooldown_until = _parse_dt(cfg.get("cooldown_until") if isinstance(cfg, dict) else None)
+    return bool(cooldown_until and cooldown_until > now)
+
+
 def next_due_at(source) -> Optional[str]:
-    """估算下次到期时间（ISO 字符串）；manual 返回 None。"""
+    """估算下次到期时间（ISO 字符串）；manual 返回 None；冷却中的源返回冷却结束时间。"""
+    cfg = source.selector_config or {}
+    cooldown_until = _parse_dt(cfg.get("cooldown_until") if isinstance(cfg, dict) else None)
+    if cooldown_until and cooldown_until > _now():
+        return cooldown_until.isoformat()
     freq = (source.frequency or "daily").lower()
     if freq == "manual":
         return None
@@ -93,7 +118,15 @@ async def tick(force: bool = False) -> dict:
                 await db.execute(select(DataSource).where(DataSource.status == "active"))
             ).scalars().all()
             now = _now()
-            due_ids = [s.id for s in sources] if force else [s.id for s in sources if is_due(s, now)]
+            skipped_cooldown = 0
+            due_sources = []
+            for s in sources:
+                if is_in_cooldown(s, now):
+                    skipped_cooldown += 1
+                    continue
+                if force or is_due(s, now):
+                    due_sources.append(s)
+            due_ids = [s.id for s in due_sources]
             _tick_progress["total"] = len(due_ids)
             for index, source_id in enumerate(due_ids, start=1):
                 try:
@@ -108,7 +141,7 @@ async def tick(force: bool = False) -> dict:
                     print(f"[scheduler] source {source_id} run error: {exc}")
         if ran:
             print(f"[scheduler] tick 完成，自动采集 {ran} 个到期数据源")
-        _last_tick_result = {"ran": ran}
+        _last_tick_result = {"ran": ran, "skipped_cooldown": skipped_cooldown}
         return _last_tick_result
     finally:
         _tick_running = False
