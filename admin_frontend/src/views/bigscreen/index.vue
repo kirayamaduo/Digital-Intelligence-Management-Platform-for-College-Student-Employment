@@ -142,10 +142,10 @@ function renderGlobe(cities: any[]) {
     globe: {
       baseTexture: makeGlobeTexture(),
       shading: 'color',
-      environment: 'transparent',
-      globeRadius: 86,
-      atmosphere: { show: true, color: 'rgba(120,150,180,0.28)' },
-      viewControl: { autoRotate: true, autoRotateSpeed: 8, distance: 190, alpha: 30, beta: 110, rotateSensitivity: 2 },
+      environment: 'none',
+      globeRadius: 90,
+      atmosphere: { show: true, color: 'rgba(120,150,180,0.30)' },
+      viewControl: { autoRotate: true, autoRotateSpeed: 8, distance: 185, alpha: 30, beta: 110, rotateSensitivity: 2 },
     },
     series: [
       {
@@ -312,17 +312,17 @@ onUnmounted(() => {
   border: 1px solid var(--border-color, #e0dfdb);
   border-radius: 10px; padding: 12px 14px; position: relative;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  display: flex; flex-direction: column; min-height: 0;
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
 }
 .bs-panel.grow { flex: 1; }
 .bs-panel-title {
   font-size: 14px; color: var(--text-primary, #2b2a27); letter-spacing: 0.1em; margin-bottom: 8px;
   padding-left: 10px; border-left: 3px solid var(--accent-vermilion, #C23B22); flex: 0 0 auto; font-weight: 600;
 }
-.bs-chart { flex: 1; width: 100%; min-height: 150px; }
+.bs-chart { flex: 1; width: 100%; min-height: 0; }
 .globe-panel { flex: 1; }
 .bs-globe {
-  flex: 1; width: 100%; min-height: 340px;
+  flex: 1; width: 100%; min-height: 0;
   background: radial-gradient(ellipse at 50% 42%, rgba(90,123,154,0.10) 0%, transparent 62%);
 }
 
