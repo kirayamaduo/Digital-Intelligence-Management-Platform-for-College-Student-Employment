@@ -8,6 +8,12 @@ const routes = [
     meta: { requiresAuth: false }
   },
   {
+    path: '/bigscreen',
+    name: 'BigScreen',
+    component: () => import('../views/bigscreen/index.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
     path: '/',
     component: () => import('../layouts/AdminLayout.vue'),
     meta: { requiresAuth: true },
@@ -19,7 +25,10 @@ const routes = [
       { path: 'datacollection', name: 'DataCollection', component: () => import('../views/datacollection/index.vue') },
       { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },
       { path: 'review', name: 'Review', component: () => import('../views/review/index.vue') },
+      { path: 'opinion', name: 'Opinion', component: () => import('../views/opinion/index.vue') },
       { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
+      { path: 'groups', name: 'Groups', component: () => import('../views/groups/index.vue') },
+      { path: 'files', name: 'Files', component: () => import('../views/files/index.vue') },
       { path: 'workflows', name: 'Workflows', component: () => import('../views/workflows/index.vue') },
       { path: 'settings', name: 'Settings', component: () => import('../views/settings/index.vue') },
       { path: 'cleaning', name: 'Cleaning', component: () => import('../views/cleaning/index.vue') },

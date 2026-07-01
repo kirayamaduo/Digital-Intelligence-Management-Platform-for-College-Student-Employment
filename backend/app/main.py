@@ -36,6 +36,8 @@ async def persist_chat_message(
     created_at: Optional[datetime] = None,
     message_type: str = "text",
     attachment_url: str = "",
+    attachment_name: str = "",
+    attachment_size: int = 0,
     reply_to_id: Optional[int] = None,
 ) -> tuple[int, datetime]:
     """Persist one chat message and optionally run moderation for user messages."""
@@ -69,6 +71,8 @@ async def persist_chat_message(
             content=content,
             message_type=message_type,
             attachment_url=attachment_url,
+            attachment_name=attachment_name,
+            attachment_size=attachment_size,
             reply_to_id=reply_to_id,
             created_at=created_at,
         )
@@ -150,6 +154,8 @@ async def _load_reply_preview(room_id: int, reply_to_id: Optional[int]) -> Optio
             preview = "[消息已撤回]"
         elif quoted.message_type == "image":
             preview = "[图片]"
+        elif quoted.message_type == "file":
+            preview = "[文件]"
         else:
             preview = quoted.content or ""
         return {
@@ -358,15 +364,38 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                 message_kind = data.get("message_type", "text") or "text"
                 content = (data.get("content") or "").strip()
                 attachment_url = (data.get("attachment_url") or "").strip()
+                attachment_name = (data.get("attachment_name") or "").strip()[:255]
+                try:
+                    attachment_size = int(data.get("attachment_size") or 0)
+                except (TypeError, ValueError):
+                    attachment_size = 0
                 reply_to_id = data.get("reply_to_id")
                 try:
                     reply_to_id = int(reply_to_id) if reply_to_id else None
                 except (TypeError, ValueError):
                     reply_to_id = None
 
+                # 禁言校验：被管理员禁言的成员无法在该群发言（管理员本人不受限）
+                if role != UserRole.ADMIN.value:
+                    async with async_session_factory() as _s:
+                        _m = (await _s.execute(
+                            select(ChatRoomMember).where(
+                                ChatRoomMember.room_id == room_id,
+                                ChatRoomMember.user_id == user_id,
+                            )
+                        )).scalar_one_or_none()
+                        if _m is not None and _m.is_muted:
+                            await websocket.send_json({"type": "error", "message": "你已被管理员禁言，暂时无法发言"})
+                            continue
+
                 if message_kind == "image":
                     if not attachment_url:
                         continue
+                elif message_kind == "file":
+                    if not attachment_url:
+                        continue
+                    if not content:
+                        content = attachment_name or "文件"
                 else:
                     message_kind = "text"
                     if not content:
@@ -379,10 +408,12 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                         room_id=room_id,
                         user_id=user_id,
                         content=content,
-                        run_moderation=True,
+                        run_moderation=(message_kind == "text"),
                         created_at=created_at,
                         message_type=message_kind,
                         attachment_url=attachment_url,
+                        attachment_name=attachment_name,
+                        attachment_size=attachment_size,
                         reply_to_id=reply_to_id,
                     )
                 except Exception as exc:
@@ -402,6 +433,8 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                     "content": content,
                     "message_type": message_kind,
                     "attachment_url": attachment_url,
+                    "attachment_name": attachment_name,
+                    "attachment_size": attachment_size,
                     "quote": reply_preview,
                     "timestamp": created_at.isoformat(),
                     "display_order": message_id * 10,

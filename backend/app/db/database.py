@@ -81,6 +81,8 @@ def _ensure_columns(sync_conn):
         chat_msg_additions = {
             "message_type": "VARCHAR(20) DEFAULT 'text'",
             "attachment_url": "VARCHAR(500) DEFAULT ''",
+            "attachment_name": "VARCHAR(255) DEFAULT ''",
+            "attachment_size": "INTEGER DEFAULT 0",
             "reply_to_id": "INTEGER",
             "is_recalled": "BOOLEAN DEFAULT 0",
             "recalled_at": "DATETIME",
@@ -91,6 +93,17 @@ def _ensure_columns(sync_conn):
                     sync_conn.execute(text(f"ALTER TABLE chat_messages ADD COLUMN {col} {ddl}"))
                 except Exception as exc:  # noqa: BLE001
                     print(f"[init_db] add chat_messages.{col} 跳过: {exc}")
+
+    # chat_rooms：群公告
+    try:
+        room_cols = {c["name"] for c in insp.get_columns("chat_rooms")}
+    except Exception:
+        room_cols = set()
+    if room_cols and "announcement" not in room_cols:
+        try:
+            sync_conn.execute(text("ALTER TABLE chat_rooms ADD COLUMN announcement VARCHAR(1000) DEFAULT ''"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add chat_rooms.announcement 跳过: {exc}")
 
     # friendships：好友备注名（各自视角独立）
     try:

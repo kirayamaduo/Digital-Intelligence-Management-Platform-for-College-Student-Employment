@@ -88,6 +88,15 @@
                     <div v-if="m.quote" class="msg-quote"><span class="msg-quote-name">{{ m.quote.nickname || '对方' }}</span>：{{ m.quote.content }}</div>
                     <div v-if="m.user_id === 0" class="ai-markdown" v-html="renderAi(m.content)"></div>
                     <img v-else-if="m.message_type === 'image' && m.attachment_url" :src="m.attachment_url" class="msg-image" @click="openImagePreview(m.attachment_url)" />
+                    <a v-else-if="m.message_type === 'file' && m.attachment_url" :href="m.attachment_url" target="_blank" rel="noopener" download class="msg-file">
+                      <span class="msg-file-icon">
+                        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v5h5"/><path d="M6 3h8l5 5v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/></svg>
+                      </span>
+                      <span class="msg-file-info">
+                        <span class="msg-file-name">{{ m.attachment_name || m.content || '文件' }}</span>
+                        <span class="msg-file-size">{{ formatFileSize(m.attachment_size) }} · 点击下载</span>
+                      </span>
+                    </a>
                     <template v-else>{{ m.content }}</template>
                   </div>
                   <div class="msg-actions">
@@ -113,10 +122,25 @@
             <button class="pending-remove" type="button" title="移除" @click="removePending(img.id)">✕</button>
           </div>
         </div>
-        <div style="padding:12px 24px;border-top:1px solid var(--border-light);" class="row">
+        <div style="padding:12px 24px;border-top:1px solid var(--border-light);position:relative;" class="row">
+          <div v-if="showEmoji" ref="emojiPanel" class="emoji-panel">
+            <div v-for="(group, gi) in emojiGroups" :key="gi" class="emoji-group">
+              <div class="emoji-group-title">{{ group.name }}</div>
+              <div class="emoji-grid">
+                <button v-for="e in group.list" :key="e" type="button" class="emoji-item" @click="insertEmoji(e)">{{ e }}</button>
+              </div>
+            </div>
+          </div>
+          <button class="btn btn-icon" type="button" title="表情" :disabled="!wsConnected" @click.stop="showEmoji = !showEmoji">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4 4 0 0 0 7 0"/><circle cx="9" cy="9.5" r="0.6" fill="currentColor"/><circle cx="15" cy="9.5" r="0.6" fill="currentColor"/></svg>
+          </button>
           <input ref="imageFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display:none;" @change="onImagePicked" />
           <button class="btn btn-icon" type="button" title="选择图片（可多张）" :disabled="!wsConnected" @click="imageFileInput?.click()">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-4 4-2-2-5 5"/></svg>
+          </button>
+          <input ref="attachFileInput" type="file" style="display:none;" @change="onFilePicked" />
+          <button class="btn btn-icon" type="button" title="发送文件" :disabled="!wsConnected || sending" @click="attachFileInput?.click()">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-8.49 8.49a5 5 0 0 1-7.07-7.07l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a2 2 0 0 1-2.83-2.83l7.78-7.78"/></svg>
           </button>
           <input
             v-model="newMessage"
@@ -182,7 +206,16 @@ const roomForm = ref({ name: '', description: '', tagsText: '' })
 
 const quoting = ref<{ id: number; nickname: string; content: string } | null>(null)
 const imageFileInput = ref<HTMLInputElement>()
+const attachFileInput = ref<HTMLInputElement>()
 const uploadError = ref('')
+const showEmoji = ref(false)
+const emojiPanel = ref<HTMLDivElement>()
+const emojiGroups = [
+  { name: '常用', list: ['😀','😄','😁','😆','😊','🙂','😉','😍','😘','😜','🤗','🤔','😐','😴','😎','🥳','😭','😂','🤣','😅','😳','😱','😡','🥺','😇','🤩','😏','🙄'] },
+  { name: '手势', list: ['👍','👎','👌','✌️','🤝','👏','🙌','🙏','💪','👋','🤙','🫶','✊','👉','👈','☝️'] },
+  { name: '职场', list: ['💼','📈','📊','📝','📌','💡','🎯','🚀','⭐','🔥','✅','❌','⏰','📚','🎓','💰','🏆','🤖'] },
+  { name: '心情', list: ['❤️','💔','💯','🎉','🎊','☕','🌈','🌟','😤','🥱','🫡','🤯','😮‍💨','😬','🫠'] },
+]
 const previewImageUrl = ref('')
 
 type PendingImage = { id: string; file: File; previewUrl: string; status: 'ready' | 'uploading' | 'error' }
@@ -349,10 +382,10 @@ function upsert(msg: any) {
   if (idx >= 0) messages.value[idx] = { ...messages.value[idx], ...msg }
   else messages.value.push(msg)
   messages.value.sort((a, b) => Number(a.display_order ?? a.id ?? 0) - Number(b.display_order ?? b.id ?? 0))
-  if (current.value?.isSingle && (msg.content || msg.message_type === 'image')) {
+  if (current.value?.isSingle && (msg.content || msg.message_type === 'image' || msg.message_type === 'file')) {
     const row = directs.value.find(d => d.id === current.value.id)
     if (row) {
-      row.last_message = msg.message_type === 'image' ? '[图片]' : msg.content
+      row.last_message = msg.message_type === 'image' ? '[图片]' : (msg.message_type === 'file' ? '[文件]' : msg.content)
       row.last_time = msg.created_at || msg.timestamp
       directs.value.sort((a, b) => (b.last_time || '').localeCompare(a.last_time || ''))
     }
@@ -396,6 +429,8 @@ async function send() {
   }
 }
 
+function insertEmoji(e: string) { newMessage.value += e }
+
 function mention(name: string) { newMessage.value = `@${name} ` }
 function renderAi(text: string) { return renderAiMarkdown(text) }
 
@@ -405,7 +440,7 @@ function recalledText(m: any) {
 
 function startQuote(m: any) {
   if (m.is_recalled) return
-  const preview = m.message_type === 'image' ? '[图片]' : (m.content || '')
+  const preview = m.message_type === 'image' ? '[图片]' : (m.message_type === 'file' ? '[文件]' : (m.content || ''))
   const who = m.user_id === 0 ? (m.nickname || m.username || 'AI') : (m.nickname || m.username || '用户')
   quoting.value = { id: m.id, nickname: who, content: preview.length > 60 ? preview.slice(0, 60) + '…' : preview }
 }
@@ -491,6 +526,50 @@ function sendImageMessage(url: string) {
   quoting.value = null
 }
 
+function formatFileSize(bytes: number): string {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+async function onFilePicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = (input.files || [])[0]
+  input.value = ''
+  if (!file || !current.value || !ws || !wsConnected.value) return
+  if (file.size > 20 * 1024 * 1024) {
+    uploadError.value = `「${file.name}」过大（上限 20MB）`
+    return
+  }
+  uploadError.value = ''
+  sending.value = true
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const res: any = await api.post(`/api/v1/chat/rooms/${current.value.id}/upload-file`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    if (res.code !== 200) throw new Error(res.message)
+    localMessageSeq += 1
+    ws.send(JSON.stringify({
+      type: 'message',
+      message_type: 'file',
+      attachment_url: res.data.url,
+      attachment_name: res.data.name,
+      attachment_size: res.data.size,
+      content: res.data.name,
+      client_id: `user-msg-${Date.now()}-${localMessageSeq}`,
+      reply_to_id: quoting.value?.id || null,
+    }))
+    quoting.value = null
+  } catch (err: any) {
+    uploadError.value = err?.message || '文件上传失败'
+  } finally {
+    sending.value = false
+  }
+}
+
 function recallMessage(m: any) {
   if (!ws || !wsConnected.value || !m.id) return
   ws.send(JSON.stringify({ type: 'recall', message_id: m.id }))
@@ -550,7 +629,15 @@ onMounted(async () => {
     fetchRooms()
   }
 })
-onUnmounted(() => { if (ws) ws.close(); clearPendingImages() })
+function onDocClick(e: MouseEvent) {
+  if (!showEmoji.value) return
+  const t = e.target as Node
+  if (emojiPanel.value && !emojiPanel.value.contains(t) && !(t as HTMLElement).closest?.('[title="表情"]')) {
+    showEmoji.value = false
+  }
+}
+onMounted(() => document.addEventListener('click', onDocClick))
+onUnmounted(() => { if (ws) ws.close(); clearPendingImages(); document.removeEventListener('click', onDocClick) })
 </script>
 
 <style scoped>
@@ -679,6 +766,53 @@ onUnmounted(() => { if (ws) ws.close(); clearPendingImages() })
   cursor: pointer;
   object-fit: cover;
 }
+
+.msg-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 200px;
+  max-width: 280px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  text-decoration: none;
+  color: inherit;
+}
+.msg-file:hover { background: var(--bg-tertiary); }
+.msg-file-icon { flex-shrink: 0; color: var(--accent-sage, #6b8e6b); }
+.msg-file-info { display: flex; flex-direction: column; min-width: 0; }
+.msg-file-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-file-size { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; }
+
+.emoji-panel {
+  position: absolute;
+  bottom: 60px;
+  left: 24px;
+  width: 320px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+  z-index: 50;
+}
+.emoji-group + .emoji-group { margin-top: 8px; }
+.emoji-group-title { font-size: 11px; color: var(--text-tertiary); margin: 4px 2px; }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.emoji-item {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+  padding: 5px;
+  border-radius: 6px;
+}
+.emoji-item:hover { background: var(--bg-secondary); }
 
 .msg-recalled-row {
   text-align: center;

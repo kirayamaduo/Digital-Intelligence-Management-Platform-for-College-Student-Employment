@@ -9,7 +9,7 @@ from ...db.database import get_db
 from ...models.models import ChatRoom, ChatRoomMember, ChatMessage, User as UserModel
 from ...schemas.schemas import ApiResponse
 from ...core.security import get_current_user, require_admin
-from ...services.upload_service import UploadError, save_image
+from ...services.upload_service import UploadError, save_image, save_upload_dedup
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Chat"])
 
@@ -301,7 +301,8 @@ async def get_room_messages(
                 "id": m.reply_to_id,
                 "nickname": "AI" if reply_is_ai else (msg.reply_nickname or msg.reply_username or ""),
                 "content": "[消息已撤回]" if msg.reply_is_recalled else (
-                    "[图片]" if msg.reply_message_type == "image" else (msg.reply_content or "")
+                    "[图片]" if msg.reply_message_type == "image"
+                    else ("[文件]" if msg.reply_message_type == "file" else (msg.reply_content or ""))
                 ),
             }
         messages.append({
@@ -311,6 +312,8 @@ async def get_room_messages(
             "content": "" if m.is_recalled else m.content,
             "message_type": m.message_type or "text",
             "attachment_url": "" if m.is_recalled else (m.attachment_url or ""),
+            "attachment_name": "" if m.is_recalled else (getattr(m, "attachment_name", "") or ""),
+            "attachment_size": 0 if m.is_recalled else (getattr(m, "attachment_size", 0) or 0),
             "is_recalled": bool(m.is_recalled),
             "quote": quote,
             "nickname": "AI" if is_ai else (msg.nickname or ""),
@@ -352,3 +355,26 @@ async def upload_chat_image(
         return ApiResponse(code=400, message=str(exc))
 
     return ApiResponse(data={"url": url})
+
+
+@router.post("/rooms/{room_id}/upload-file", response_model=ApiResponse)
+async def upload_chat_file(
+    room_id: int,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """上传聊天文件（任意受支持类型，按内容哈希去重）。返回 {url, name, size}。"""
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    await _ensure_room_member_or_admin(db, room_id, current_user)
+
+    try:
+        info = await save_upload_dedup(
+            db, file, subdir="chat_files", uploader_id=int(current_user["sub"])
+        )
+    except UploadError as exc:
+        return ApiResponse(code=400, message=str(exc))
+
+    return ApiResponse(data=info)
