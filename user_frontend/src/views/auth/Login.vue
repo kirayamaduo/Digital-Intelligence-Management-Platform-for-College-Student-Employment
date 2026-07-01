@@ -123,6 +123,7 @@ import { ref, reactive, computed, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../../stores/auth'
 import { authApi } from '../../api/auth'
+import { isValidEmail, parseApiError } from '../../utils/apiError'
 import NeuralCanvas from '../../components/NeuralCanvas.vue'
 
 const router = useRouter()
@@ -137,8 +138,6 @@ const notice = ref('')
 const countdown = ref(0)
 let timer: number | undefined
 const form = reactive({ username: '', email: '', password: '', password2: '', nickname: '', code: '' })
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 const submitLabel = computed(() => {
   if (loading.value) return '处理中…'
@@ -180,8 +179,8 @@ function startCountdown(seconds = 60) {
 
 async function sendCode(purpose: 'register' | 'reset') {
   clearMessages()
-  if (!EMAIL_RE.test(form.email.trim())) {
-    error.value = '请输入有效的邮箱地址'
+  if (!isValidEmail(form.email)) {
+    error.value = '请输入有效的邮箱地址（不可含连续点号或缺少域名）'
     return
   }
   sending.value = true
@@ -192,8 +191,8 @@ async function sendCode(purpose: 'register' | 'reset') {
     if (res.code !== 200) throw new Error(res.message || '验证码发送失败')
     notice.value = res.message || '验证码已发送，请查收邮箱'
     startCountdown(60)
-  } catch (e: any) {
-    error.value = e?.message || e?.response?.data?.message || '验证码发送失败，请稍后重试'
+  } catch (e: unknown) {
+    error.value = parseApiError(e, '验证码发送失败，请稍后重试')
   } finally {
     sending.value = false
   }
@@ -202,18 +201,22 @@ async function sendCode(purpose: 'register' | 'reset') {
 async function submit() {
   clearMessages()
   if (mode.value === 'register') {
-    if (!EMAIL_RE.test(form.email.trim())) {
-      error.value = '请输入有效的邮箱地址'
+    if (!isValidEmail(form.email)) {
+      error.value = '请输入有效的邮箱地址（不可含连续点号或缺少域名）'
       return
     }
     if (!form.code.trim()) {
       error.value = '请输入邮箱验证码'
       return
     }
+    if (form.password.length < 6) {
+      error.value = '密码至少 6 位'
+      return
+    }
   }
   if (mode.value === 'reset') {
-    if (!EMAIL_RE.test(form.email.trim())) {
-      error.value = '请输入有效的邮箱地址'
+    if (!isValidEmail(form.email)) {
+      error.value = '请输入有效的邮箱地址（不可含连续点号或缺少域名）'
       return
     }
     if (!form.code.trim()) {
@@ -255,8 +258,8 @@ async function submit() {
       await authStore.login(form.username, form.password)
       router.push('/home')
     }
-  } catch (e: any) {
-    error.value = e?.message || e?.response?.data?.message || '操作失败，请稍后重试'
+  } catch (e: unknown) {
+    error.value = parseApiError(e, '操作失败，请稍后重试')
   } finally {
     loading.value = false
   }

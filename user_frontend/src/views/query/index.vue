@@ -85,7 +85,7 @@
           <thead><tr><th v-for="c in result.columns" :key="c">{{ c }}</th></tr></thead>
           <tbody>
             <tr v-for="(r, i) in result.rows" :key="i">
-              <td v-for="c in result.columns" :key="c">{{ r[c] }}</td>
+              <td v-for="c in result.columns" :key="c">{{ formatCell(r[c]) }}</td>
             </tr>
           </tbody>
         </table>
@@ -189,6 +189,30 @@ let chart: echarts.ECharts | null = null
 
 const canChart = ref(false)
 function renderAi(text: string) { return renderAiMarkdown(text) }
+
+/** 把对象 / 数组 / JSON 字符串等转成可读文本，避免表格里出现未解析的 JSON 描述字段 */
+function objectToText(obj: any): string {
+  if (Array.isArray(obj)) {
+    return obj.map(x => (x && typeof x === 'object') ? objectToText(x) : String(x)).filter(Boolean).join('、')
+  }
+  if (obj && typeof obj === 'object') {
+    return Object.entries(obj)
+      .map(([k, v]) => `${k}：${(v && typeof v === 'object') ? objectToText(v) : v}`)
+      .join('；')
+  }
+  return String(obj)
+}
+function formatCell(val: any): string {
+  if (val === null || val === undefined || val === '') return '—'
+  if (typeof val === 'object') return objectToText(val)
+  if (typeof val === 'string') {
+    const s = val.trim()
+    if ((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('[') && s.endsWith(']'))) {
+      try { return objectToText(JSON.parse(s)) } catch { return val }
+    }
+  }
+  return String(val)
+}
 
 async function ask() {
   if (!question.value.trim()) return

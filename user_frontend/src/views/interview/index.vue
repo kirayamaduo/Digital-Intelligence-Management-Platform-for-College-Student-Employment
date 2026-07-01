@@ -261,7 +261,7 @@
           </div>
         </div>
         <p v-if="!resumeMaterial && !resumeLoading" class="muted" style="font-size:13px;">{{ t('resumeHint') }}</p>
-        <pre v-if="resumeMaterial" class="resume-material">{{ resumeMaterial }}</pre>
+        <div v-if="resumeMaterial" class="ai-markdown resume-material" v-html="resumeMaterialHtml"></div>
       </div>
 
       <div class="card">
@@ -304,6 +304,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../../api'
 import { crossPortRedirect, HTTPS_PORT } from '../../utils/portBridge'
+import { renderAiMarkdown } from '../../utils/markdown'
 
 const route = useRoute()
 const presets = ['前端开发工程师', '后端开发工程师', '数据分析师', '产品经理', '人力资源专员']
@@ -521,6 +522,7 @@ function formatTime(tm: string) {
 
 /* ---------- 简历素材 ---------- */
 const resumeMaterial = ref('')
+const resumeMaterialHtml = computed(() => renderAiMarkdown(resumeMaterial.value))
 const resumeLoading = ref(false)
 const copied = ref(false)
 async function genResume() {
@@ -784,5 +786,5 @@ onBeforeUnmount(() => { stopAll() })
 .sources-title { font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-bottom: 10px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .tip-list { margin: 0; padding-left: 18px; line-height: 1.8; color: var(--text-primary); font-size: 14px; }
-.resume-material { white-space: pre-wrap; font-family: inherit; font-size: 13px; line-height: 1.7; background: var(--bg-secondary, #fbfbf9); border: 1px solid var(--border-light, #eee); border-radius: 10px; padding: 14px; margin-top: 10px; color: var(--text-primary); }
+.resume-material { font-size: 13px; line-height: 1.7; background: var(--bg-secondary, #fbfbf9); border: 1px solid var(--border-light, #eee); border-radius: 10px; padding: 14px; margin-top: 10px; color: var(--text-primary); }
 </style>

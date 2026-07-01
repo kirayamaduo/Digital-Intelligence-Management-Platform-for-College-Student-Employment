@@ -149,6 +149,10 @@
         <span class="toolbar-hint" v-if="profileHint">已结合你的画像「{{ profileHint }}」</span>
       </div>
 
+      <div v-if="!loading && total" class="muted" style="font-size:13px;margin:4px 2px 12px;">
+        共 <b>{{ total }}</b> 条结果<span v-if="totalPages > 1"> · 共 {{ totalPages }} 页</span>
+      </div>
+
       <div v-if="loading" class="loading-stack">
         <div class="skeleton-card"></div>
         <div class="skeleton-card"></div>
@@ -185,6 +189,8 @@
               </template>
               <template v-else>
                 <span v-for="t in (it.tags || []).slice(0,3)" :key="t" class="tag">{{ t }}</span>
+                <span v-if="hasArticleLink(it)" class="tag tag-info">原文 ↗</span>
+                <span v-else class="tag" style="opacity:.6;">暂无原文链接</span>
               </template>
             </div>
           </div>
@@ -208,7 +214,7 @@
 
       <div v-if="items.length" class="row" style="justify-content:center;margin-top:20px;">
         <button class="btn btn-sm" :disabled="page <= 1" @click="changePage(-1)">上一页</button>
-        <span class="muted" style="font-size:13px;">第 {{ page }} 页 · 共 {{ total }} 条</span>
+        <span class="muted" style="font-size:13px;">第 {{ page }} / {{ totalPages }} 页</span>
         <button class="btn btn-sm" :disabled="page * pageSize >= total" @click="changePage(1)">下一页</button>
       </div>
     </div>
@@ -282,6 +288,7 @@ const profileChecklist = computed(() => {
 })
 const profileCompletion = computed(() => Math.round((profileChecklist.value.filter(i => i.done).length / profileChecklist.value.length) * 100))
 const hasFilters = computed(() => !!(keyword.value || province.value || city.value || district.value || category.value || salaryMin.value !== '' || sort.value !== 'latest'))
+const totalPages = computed(() => Math.max(1, Math.ceil((total.value || 0) / pageSize)))
 const journeySteps = computed(() => copilot.value?.journey?.length ? copilot.value.journey : [
   { key: 'assessment', label: '测评', done: false, status: '待定位' },
   { key: 'profile', label: '画像', done: profileCompletion.value >= 100, status: `${profileCompletion.value}%` },
@@ -350,11 +357,16 @@ function salaryOf(it: any) {
   }
   return ''
 }
+function hasArticleLink(it: any): boolean {
+  const url = (it?.source_url || '').toString().trim()
+  return /^https?:\/\//i.test(url)
+}
+
 function openSource(it: any) {
   if (cat.value === 'job') {
     router.push(`/jobs/${it.id}`)
-  } else if (it.source_url) {
-    window.open(it.source_url, '_blank')
+  } else if (hasArticleLink(it)) {
+    window.open(it.source_url, '_blank', 'noopener')
   }
 }
 
@@ -523,7 +535,13 @@ async function generateCareerPlan() {
       onError: (message) => { planError.value = message },
     })
   } catch (e: any) {
-    planError.value = e?.message || '生成失败，请稍后再试'
+    // 已有内容说明只是尾部连接中断，不打扰用户；否则给出中文提示
+    if (!planText.value) {
+      const raw = String(e?.message || '')
+      planError.value = /load failed|network|fetch|failed to fetch/i.test(raw)
+        ? '网络连接中断，请稍后重试'
+        : (raw || '生成失败，请稍后再试')
+    }
   } finally {
     planLoading.value = false
   }

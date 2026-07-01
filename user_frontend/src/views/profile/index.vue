@@ -110,6 +110,8 @@
                   v-model="skillDraft"
                   class="chip-field"
                   :placeholder="form.skills.length ? '' : '输入技能后回车，如 Vue、Python'"
+                  @compositionstart="skillComposing = true"
+                  @compositionend="skillComposing = false"
                   @keydown.enter.prevent="commitSkill"
                   @keydown="onSkillKeydown"
                   @blur="commitSkill"
@@ -351,6 +353,7 @@ const form = reactive<{ nickname: string; major: string; target_city: string; cu
 })
 const skillInputEl = ref<HTMLInputElement>()
 const skillDraft = ref('')
+const skillComposing = ref(false)
 
 function snapshotForm() {
   return JSON.stringify({ ...form, skills: [...form.skills] })
@@ -401,7 +404,15 @@ function commitSkill() {
 }
 function onSkillKeydown(e: KeyboardEvent) {
   if (e.key === ',' || e.key === '，') { e.preventDefault(); commitSkill() }
-  else if (e.key === 'Backspace' && !skillDraft.value && form.skills.length) { form.skills.pop() }
+  else if (
+    e.key === 'Backspace'
+    && !e.isComposing
+    && !skillComposing.value
+    && !skillDraft.value
+    && form.skills.length
+  ) {
+    form.skills.pop()
+  }
 }
 function removeSkill(i: number) { form.skills.splice(i, 1) }
 

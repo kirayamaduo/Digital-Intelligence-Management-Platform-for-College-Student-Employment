@@ -269,7 +269,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, reactive } from 'vue'
+import { ref, computed, onMounted, reactive, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../../api'
 
@@ -567,6 +567,24 @@ async function fetchJobs() {
   catch { jobs.value = [] }
 }
 
+/** 从路由 ?job= 预选目标岗位，并保证下拉框里有对应 option */
+async function applyJobFromQuery() {
+  const jobQ = route.query.job
+  if (!jobQ) return
+  const jid = Number(Array.isArray(jobQ) ? jobQ[0] : jobQ)
+  if (Number.isNaN(jid)) return
+
+  targetJobId.value = jid
+  if (jobs.value.some(j => j.id === jid)) return
+
+  try {
+    const res: any = await api.get(`/api/v1/portal/jobs/${jid}`)
+    if (res.code === 200 && res.data) {
+      jobs.value = [res.data, ...jobs.value.filter(j => j.id !== jid)]
+    }
+  } catch { /* 岗位不存在时保留 id，便于后续列表刷新后匹配 */ }
+}
+
 async function optimize() {
   if (!current.value) return
   await saveResume()
@@ -580,13 +598,13 @@ async function optimize() {
 
 onMounted(async () => {
   await Promise.all([fetchList(), fetchJobs()])
-  const jobQ = route.query.job
-  if (jobQ) {
-    const jid = Number(jobQ)
-    if (!Number.isNaN(jid)) targetJobId.value = jid
-    if (resumes.value.length) await openResume(resumes.value[0].id)
+  await applyJobFromQuery()
+  if (route.query.job && resumes.value.length) {
+    await openResume(resumes.value[0].id)
   }
 })
+
+watch(() => route.query.job, () => { applyJobFromQuery() })
 </script>
 
 <style scoped>

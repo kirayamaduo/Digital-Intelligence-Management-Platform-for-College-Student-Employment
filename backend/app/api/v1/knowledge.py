@@ -23,6 +23,28 @@ class AskRequest(BaseModel):
     top_k: int = Field(4, ge=1, le=8)
 
 
+_UNGROUNDED_MARKERS = (
+    "无法回答",
+    "无法根据",
+    "没有相关",
+    "未提及",
+    "未找到",
+    "没有找到",
+    "无法提供",
+    "资料中没有",
+    "资料未涉及",
+    "根据提供的资料，无法",
+)
+
+
+def _looks_ungrounded(answer: str) -> bool:
+    """判断模型回答是否表示「资料里答不出来」。用于纠正弱相关召回导致的假命中。"""
+    if not answer or not answer.strip():
+        return True
+    text = answer.strip()
+    return any(marker in text for marker in _UNGROUNDED_MARKERS)
+
+
 def _build_sources(hits: list[dict]) -> list[dict]:
     """统一构造引用来源结构，兼容前端字段（doc_title/source）与历史字段（title/source_type）。"""
     sources = []
@@ -63,10 +85,11 @@ async def policy_ask(
         temperature=0.3,
         source="rag",
     )
+    grounded = not _looks_ungrounded(answer)
     return ApiResponse(data={
         "answer": answer,
-        "sources": _build_sources(hits),
-        "used_rag": True,
+        "sources": _build_sources(hits) if grounded else [],
+        "used_rag": grounded,
     })
 
 
@@ -115,10 +138,14 @@ async def policy_ask_stream(
                 yield sse("error", {"message": f"政策问答响应异常：{str(exc)[:120]}"})
                 return
 
+            answer_text = "".join(full_answer)
+            # 检索到了切片，但模型明确表示资料里答不出来时，纠正为「未命中」并隐藏来源，
+            # 避免出现「回答说无法回答，却仍标注已检索知识库+引用来源」的矛盾。
+            grounded = not _looks_ungrounded(answer_text)
             yield sse("done", {
-                "answer": "".join(full_answer),
-                "sources": sources,
-                "used_rag": True,
+                "answer": answer_text,
+                "sources": sources if grounded else [],
+                "used_rag": grounded,
             })
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)

@@ -28,7 +28,7 @@
       </div>
 
       <h3 class="section-title">岗位描述</h3>
-      <p style="white-space:pre-wrap;line-height:1.8;">{{ job.description || '该岗位暂无详细描述。' }}</p>
+      <p style="white-space:pre-wrap;line-height:1.8;">{{ jobDescription }}</p>
 
       <div class="row" style="margin-top:24px;gap:12px;flex-wrap:wrap;">
         <button class="btn btn-primary" @click="goOptimize">用此岗位优化我的简历</button>
@@ -165,6 +165,15 @@ const salary = computed(() => {
   const a = salary_min ? Math.round(salary_min) : ''
   const b = salary_max ? Math.round(salary_max) : ''
   return `${a}${a && b ? '-' : ''}${b}K`
+})
+
+const jobDescription = computed(() => {
+  const raw = (job.value?.description ?? '').toString().trim()
+  // 纯空白、或采集残留的空 JSON（如 {} / [] / null）都按「暂无描述」处理
+  if (!raw || raw === '{}' || raw === '[]' || raw.toLowerCase() === 'null') {
+    return '该岗位暂无详细描述。'
+  }
+  return raw
 })
 
 async function fetchJob() {

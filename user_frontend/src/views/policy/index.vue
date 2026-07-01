@@ -62,7 +62,7 @@
             <div class="source-title">{{ s.doc_title }}</div>
             <div class="muted" style="font-size:12px;">
               来源：{{ s.source || '平台收录' }} · 相关度 {{ (s.score * 100).toFixed(0) }}%
-              <a v-if="s.source_url" :href="s.source_url" target="_blank" rel="noopener" style="margin-left:6px;">原文</a>
+              <a v-if="s.source_url" :href="s.source_url" target="_blank" rel="noopener" style="margin-left:6px;">{{ hasDeepLink(s.source_url) ? '原文' : '来源站点' }}</a>
             </div>
           </div>
         </div>
@@ -99,6 +99,18 @@ function renderAi(text: string) {
   return renderAiMarkdown(text)
 }
 
+/** 判断链接是否指向具体文章（有实际路径），而不仅仅是站点根域名。 */
+function hasDeepLink(url: string): boolean {
+  if (!url) return false
+  try {
+    const u = new URL(url)
+    const path = u.pathname.replace(/\/+$/, '')
+    return path.length > 0 || !!u.search
+  } catch {
+    return false
+  }
+}
+
 async function ask() {
   if (!question.value.trim() || loading.value) return
   loading.value = true
@@ -114,6 +126,11 @@ async function ask() {
       },
       onDelta: (text) => {
         answer.value += text
+      },
+      onDone: (data) => {
+        // 后端在流结束时会根据最终答案是否「答不出来」纠正命中状态与来源
+        if (data && typeof data.used_rag === 'boolean') usedRag.value = data.used_rag
+        if (data && Array.isArray(data.sources)) sources.value = data.sources
       },
       onError: (message) => {
         error.value = message || '问答执行失败'

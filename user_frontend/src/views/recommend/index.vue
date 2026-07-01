@@ -168,7 +168,49 @@
       </div>
     </div>
 
-    <h3 class="section-title">推荐讨论组</h3>
+    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <h3 class="section-title" style="margin:0;">{{ roomSearch.trim() ? '讨论组搜索结果' : '推荐讨论组' }}</h3>
+      <input
+        v-model="roomSearch"
+        class="form-input"
+        style="max-width:260px;"
+        placeholder="搜索讨论组：名称 / 标签…"
+      />
+    </div>
+
+    <!-- 搜索模式：从全部讨论组中过滤 -->
+    <div v-if="roomSearch.trim()">
+      <div v-if="!searchedRooms.length" class="state-panel">
+        <div class="state-icon">搜</div>
+        <div class="state-title">没有匹配的讨论组</div>
+        <div class="state-copy">换个关键词试试，或去讨论区手动浏览、创建新的讨论群。</div>
+        <div class="hero-actions" style="justify-content:center;">
+          <router-link to="/chat" class="btn btn-primary btn-sm">去讨论区</router-link>
+        </div>
+      </div>
+      <div v-else class="agent-grid">
+        <div v-for="r in searchedRooms" :key="r.id" class="match-card">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div style="font-weight:600;font-size:16px;font-family:var(--font-serif);">{{ r.name }}</div>
+              <div class="muted" style="font-size:12px;margin-top:4px;">{{ r.member_count }} 人</div>
+            </div>
+            <span v-if="r.is_member" class="tag tag-success">已加入</span>
+          </div>
+          <div v-if="r.description" class="muted" style="font-size:13px;">{{ r.description }}</div>
+          <div class="row" v-if="r.tags?.length">
+            <span v-for="t in r.tags" :key="t" class="tag">{{ t }}</span>
+          </div>
+          <div class="row" style="justify-content:flex-end;">
+            <button v-if="r.is_member" class="btn btn-sm" @click="router.push('/chat')">进入群聊</button>
+            <button v-else class="btn btn-sm btn-primary" @click="joinAndGo(r)">加入群聊</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 默认：推荐讨论组 -->
+    <template v-else>
     <div v-if="loading" class="loading-stack"><div class="skeleton-card"></div><div class="skeleton-card"></div></div>
     <div v-else-if="!rooms.length" class="state-panel">
       <div class="state-icon">群</div>
@@ -200,6 +242,7 @@
         </div>
       </div>
     </div>
+    </template>
   </div>
 </template>
 
@@ -216,6 +259,8 @@ const router = useRouter()
 const authStore = useAuthStore()
 const rooms = ref<any[]>([])
 const loading = ref(false)
+const roomSearch = ref('')
+const allRooms = ref<any[]>([])
 const users = ref<any[]>([])
 const loadingUsers = ref(false)
 const dmLoading = ref<number | null>(null)
@@ -246,6 +291,22 @@ async function fetchRecommended() {
   try { const res: any = await api.get('/api/v1/chat/recommended'); rooms.value = res.data || [] }
   catch { rooms.value = [] } finally { loading.value = false }
 }
+
+async function fetchAllRooms() {
+  try { const res: any = await api.get('/api/v1/chat/rooms'); allRooms.value = res.data || [] }
+  catch { allRooms.value = [] }
+}
+
+const searchedRooms = computed(() => {
+  const q = roomSearch.value.trim().toLowerCase()
+  if (!q) return []
+  return allRooms.value.filter((r: any) => {
+    const name = String(r.name || '').toLowerCase()
+    const desc = String(r.description || '').toLowerCase()
+    const tags = Array.isArray(r.tags) ? r.tags.join(' ').toLowerCase() : ''
+    return name.includes(q) || desc.includes(q) || tags.includes(q)
+  })
+})
 
 async function fetchUsers() {
   loadingUsers.value = true
@@ -338,7 +399,7 @@ async function applyFriend(u: any) {
   }
 }
 
-onMounted(() => { fetchGap(); fetchJobs(); fetchUsers(); fetchRecommended() })
+onMounted(() => { fetchGap(); fetchJobs(); fetchUsers(); fetchRecommended(); fetchAllRooms() })
 </script>
 
 <style scoped>

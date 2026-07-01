@@ -66,6 +66,8 @@
               class="chip-field"
               :placeholder="localTags.length ? '继续添加…' : '输入标签后回车，如 Vue、成都、慢热'"
               maxlength="30"
+              @compositionstart="isComposing = true"
+              @compositionend="isComposing = false"
               @keydown.enter.prevent="commitTag"
               @keydown="onTagKeydown"
               @blur="commitTag"
@@ -166,6 +168,7 @@ const emit = defineEmits<{ 'go-basic': []; 'go-ask': []; 'go-home': []; updated:
 
 const tagInputEl = ref<HTMLInputElement>()
 const tagDraft = ref('')
+const isComposing = ref(false)
 const localTags = ref<string[]>([])
 const tagSaving = ref(false)
 const tagSaved = ref(false)
@@ -248,7 +251,15 @@ function commitTag() {
 
 function onTagKeydown(e: KeyboardEvent) {
   if (e.key === ',' || e.key === '，') { e.preventDefault(); commitTag() }
-  else if (e.key === 'Backspace' && !tagDraft.value && localTags.value.length) localTags.value.pop()
+  else if (
+    e.key === 'Backspace'
+    && !e.isComposing
+    && !isComposing.value
+    && !tagDraft.value
+    && localTags.value.length
+  ) {
+    localTags.value.pop()
+  }
 }
 
 function removeTag(i: number) { localTags.value.splice(i, 1) }
