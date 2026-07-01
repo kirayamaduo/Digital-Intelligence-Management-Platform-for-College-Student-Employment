@@ -5,7 +5,10 @@
         <span class="bs-chip">在线用户 {{ overview.total_users }}</span>
         <span class="bs-chip">讨论群 {{ overview.total_rooms }}</span>
       </div>
-      <h1 class="bs-title">数智职导 · 大学生就业数据大屏</h1>
+      <div class="bs-title-wrap">
+        <h1 class="bs-title">数智职导 · 大学生就业数据大屏</h1>
+        <span class="bs-title-rule"></span>
+      </div>
       <div class="bs-header-side right">
         <span class="bs-clock">{{ clock }}</span>
         <button class="bs-exit" @click="goBack">返回中台</button>
@@ -82,6 +85,7 @@ import * as echarts from 'echarts'
 import 'echarts-gl'
 import 'echarts-wordcloud'
 import api from '../../api'
+import { chartColors, chartPalette } from '../../utils/chartTheme'
 
 const router = useRouter()
 const overview = ref<any>({ total_jobs: 0, total_users: 0, total_applications: 0, total_rooms: 0, total_messages: 0, total_resumes: 0, total_interviews: 0, total_cities: 0 })
@@ -111,15 +115,15 @@ const CITY_COORDS: Record<string, [number, number]> = {
   贵阳: [106.71, 26.65], 南宁: [108.37, 22.82], 哈尔滨: [126.53, 45.80], 石家庄: [114.51, 38.04],
 }
 
-/** 生成一张风格化地球贴图（深蓝海洋 + 经纬网格），避免依赖外部纹理资源。 */
+/** 生成一张纸媒浅色地球贴图（暖白海洋 + 淡墨经纬网格），与平台浅色风一致。 */
 function makeGlobeTexture(): string {
   const c = document.createElement('canvas')
   c.width = 1024; c.height = 512
   const ctx = c.getContext('2d')!
   const grd = ctx.createLinearGradient(0, 0, 0, 512)
-  grd.addColorStop(0, '#0a2a4a'); grd.addColorStop(0.5, '#0d3a5c'); grd.addColorStop(1, '#0a2540')
+  grd.addColorStop(0, '#dbe4ea'); grd.addColorStop(0.5, '#cdd9e1'); grd.addColorStop(1, '#c2d0d9')
   ctx.fillStyle = grd; ctx.fillRect(0, 0, 1024, 512)
-  ctx.strokeStyle = 'rgba(80,180,230,0.18)'; ctx.lineWidth = 1
+  ctx.strokeStyle = 'rgba(90,123,154,0.22)'; ctx.lineWidth = 1
   for (let x = 0; x <= 1024; x += 1024 / 24) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 512); ctx.stroke() }
   for (let y = 0; y <= 512; y += 512 / 12) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1024, y); ctx.stroke() }
   return c.toDataURL()
@@ -139,34 +143,43 @@ function renderGlobe(cities: any[]) {
       baseTexture: makeGlobeTexture(),
       shading: 'color',
       environment: 'transparent',
-      globeRadius: 82,
-      atmosphere: { show: true, color: 'rgba(80,180,230,0.35)' },
-      viewControl: { autoRotate: true, autoRotateSpeed: 8, distance: 200, alpha: 30, beta: 110, rotateSensitivity: 2 },
+      globeRadius: 86,
+      atmosphere: { show: true, color: 'rgba(120,150,180,0.28)' },
+      viewControl: { autoRotate: true, autoRotateSpeed: 8, distance: 190, alpha: 30, beta: 110, rotateSensitivity: 2 },
     },
     series: [
       {
         type: 'scatter3D', coordinateSystem: 'globe',
-        blendMode: 'lighter',
         symbolSize: (val: any) => 6 + (val[2] / maxV) * 22,
-        itemStyle: { color: '#3fe0c9', opacity: 0.9, borderColor: '#fff', borderWidth: 0.5 },
-        label: { show: true, formatter: (p: any) => p.data.name, textStyle: { color: '#cfeff0', fontSize: 11 }, distance: 4 },
+        itemStyle: { color: chartColors.vermilion, opacity: 0.92, borderColor: '#fff', borderWidth: 0.8 },
+        label: { show: true, formatter: (p: any) => p.data.name, textStyle: { color: chartColors.textSecondary, fontSize: 11, borderWidth: 0, backgroundColor: 'transparent' }, distance: 4 },
         data: points,
       },
     ],
   })
 }
 
+function axisCommon() {
+  return {
+    axisLabel: { color: chartColors.textSecondary },
+    axisLine: { lineStyle: { color: chartColors.border } },
+    splitLine: { lineStyle: { color: chartColors.borderLight } },
+  }
+}
+
 function renderCharts(d: any) {
-  // 方向分布（玫瑰饼）
+  const palette = chartPalette()
+  // 方向分布（环形 + 底部滚动图例，避免标签挤叠）
   if (catRef.value) {
     const c = echarts.init(catRef.value); charts.push(c)
     c.setOption({
-      tooltip: { trigger: 'item' },
+      tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+      legend: { type: 'scroll', bottom: 0, textStyle: { color: chartColors.textSecondary, fontSize: 11 } },
       series: [{
-        type: 'pie', radius: ['30%', '70%'], center: ['50%', '50%'], roseType: 'radius',
-        itemStyle: { borderColor: '#0a1929', borderWidth: 2 },
-        label: { color: '#bcd6e6', fontSize: 11 },
-        data: (d.categories || []).map((x: any, i: number) => ({ name: x.name, value: x.value, itemStyle: { color: NEON[i % NEON.length] } })),
+        type: 'pie', radius: ['42%', '66%'], center: ['50%', '44%'], avoidLabelOverlap: true, minAngle: 6,
+        itemStyle: { borderColor: '#fbfaf7', borderWidth: 2 },
+        label: { show: false }, labelLine: { show: false },
+        data: (d.categories || []).map((x: any, i: number) => ({ name: x.name, value: x.value, itemStyle: { color: palette[i % palette.length] } })),
       }],
     })
   }
@@ -176,11 +189,11 @@ function renderCharts(d: any) {
     const items = (d.salary || []).slice(0, 8).reverse()
     c.setOption({
       grid: { left: 70, right: 24, top: 10, bottom: 20 },
-      tooltip: { trigger: 'axis' },
-      xAxis: { type: 'value', axisLabel: { color: '#7fa8c0' }, splitLine: { lineStyle: { color: 'rgba(80,140,180,0.12)' } } },
-      yAxis: { type: 'category', data: items.map((x: any) => x.category), axisLabel: { color: '#bcd6e6' } },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      xAxis: { type: 'value', ...axisCommon() },
+      yAxis: { type: 'category', data: items.map((x: any) => x.category), ...axisCommon(), splitLine: { show: false } },
       series: [{ type: 'bar', data: items.map((x: any) => x.avg), barWidth: '55%',
-        itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: '#2a7fb8' }, { offset: 1, color: '#3fe0c9' }]) } }],
+        itemStyle: { borderRadius: [0, 4, 4, 0], color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: chartColors.sage }, { offset: 1, color: chartColors.success }]) } }],
     })
   }
   // 趋势
@@ -189,11 +202,11 @@ function renderCharts(d: any) {
     c.setOption({
       grid: { left: 40, right: 20, top: 16, bottom: 24 },
       tooltip: { trigger: 'axis' },
-      xAxis: { type: 'category', data: (d.trend || []).map((x: any) => x.date.slice(5)), axisLabel: { color: '#7fa8c0', fontSize: 10 } },
-      yAxis: { type: 'value', axisLabel: { color: '#7fa8c0' }, splitLine: { lineStyle: { color: 'rgba(80,140,180,0.12)' } } },
+      xAxis: { type: 'category', data: (d.trend || []).map((x: any) => x.date.slice(5)), ...axisCommon(), splitLine: { show: false } },
+      yAxis: { type: 'value', ...axisCommon() },
       series: [{ type: 'line', smooth: true, data: (d.trend || []).map((x: any) => x.value),
-        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(63,224,201,0.5)' }, { offset: 1, color: 'rgba(63,224,201,0.02)' }]) },
-        lineStyle: { color: '#3fe0c9' }, itemStyle: { color: '#3fe0c9' } }],
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(90,123,154,0.35)' }, { offset: 1, color: 'rgba(90,123,154,0.02)' }]) },
+        lineStyle: { color: chartColors.info, width: 2 }, itemStyle: { color: chartColors.info } }],
     })
   }
   // 词云
@@ -203,8 +216,9 @@ function renderCharts(d: any) {
       tooltip: { show: true },
       series: [{
         type: 'wordCloud', shape: 'circle', width: '95%', height: '95%',
-        sizeRange: [12, 42], rotationRange: [-45, 45], gridSize: 6,
-        textStyle: { color: () => NEON[Math.floor(Math.random() * NEON.length)] },
+        sizeRange: [12, 40], rotationRange: [-30, 30], gridSize: 6,
+        textStyle: { color: () => palette[Math.floor(Math.random() * palette.length)] },
+        emphasis: { textStyle: { fontWeight: 'bold' } },
         data: (d.word_cloud || []).map((x: any) => ({ name: x.name, value: x.value })),
       }],
     })
@@ -215,16 +229,14 @@ function renderCharts(d: any) {
     const items = (d.cities || []).slice(0, 10).reverse()
     c.setOption({
       grid: { left: 60, right: 24, top: 10, bottom: 20 },
-      tooltip: { trigger: 'axis' },
-      xAxis: { type: 'value', axisLabel: { color: '#7fa8c0' }, splitLine: { lineStyle: { color: 'rgba(80,140,180,0.12)' } } },
-      yAxis: { type: 'category', data: items.map((x: any) => x.name), axisLabel: { color: '#bcd6e6' } },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      xAxis: { type: 'value', ...axisCommon() },
+      yAxis: { type: 'category', data: items.map((x: any) => x.name), ...axisCommon(), splitLine: { show: false } },
       series: [{ type: 'bar', data: items.map((x: any) => x.value), barWidth: '55%',
-        itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: '#b8975a' }, { offset: 1, color: '#f0d78a' }]) } }],
+        itemStyle: { borderRadius: [0, 4, 4, 0], color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: chartColors.gold }, { offset: 1, color: chartColors.vermilion }]) } }],
     })
   }
 }
-
-const NEON = ['#3fe0c9', '#2a9fd8', '#f0d78a', '#e86a6a', '#8a7ff0', '#5ad18a', '#f09a5a']
 
 async function load() {
   try {
@@ -262,58 +274,69 @@ onUnmounted(() => {
 <style scoped>
 .bigscreen {
   position: fixed; inset: 0; z-index: 2000;
-  background: radial-gradient(ellipse at 50% 0%, #0e2c4a 0%, #071a2e 55%, #04101c 100%);
-  color: #d6ecf7; display: flex; flex-direction: column;
+  background:
+    radial-gradient(ellipse at 50% -10%, rgba(194,59,34,0.05) 0%, transparent 45%),
+    var(--bg-secondary, #f4f2ec);
+  color: var(--text-primary, #2b2a27);
+  display: flex; flex-direction: column;
   font-family: var(--font-sans, system-ui);
   overflow: hidden;
 }
 .bs-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 14px 28px; border-bottom: 1px solid rgba(80,160,210,0.25);
-  background: linear-gradient(180deg, rgba(20,60,100,0.5), transparent);
+  padding: 14px 28px; border-bottom: 1px solid var(--border-color, #e0dfdb);
+  background: var(--bg-primary, #fbfaf7);
 }
+.bs-title-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .bs-title {
-  font-size: 26px; font-weight: 700; letter-spacing: 0.18em; margin: 0;
-  background: linear-gradient(90deg, #7fe6ff, #3fe0c9); -webkit-background-clip: text;
-  background-clip: text; color: transparent; text-shadow: 0 0 18px rgba(63,224,201,0.25);
+  font-size: 25px; font-weight: 700; letter-spacing: 0.18em; margin: 0;
+  color: var(--text-primary, #2b2a27);
+}
+.bs-title-rule {
+  width: 120px; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent-vermilion, #C23B22), transparent);
 }
 .bs-header-side { display: flex; align-items: center; gap: 12px; min-width: 260px; }
 .bs-header-side.right { justify-content: flex-end; }
-.bs-chip { font-size: 13px; padding: 4px 12px; border: 1px solid rgba(80,180,230,0.35); border-radius: 20px; color: #8fd8e6; }
-.bs-clock { font-size: 14px; color: #9fc6da; font-variant-numeric: tabular-nums; }
-.bs-exit { background: rgba(80,160,210,0.15); border: 1px solid rgba(80,180,230,0.4); color: #bfe6f2; padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
-.bs-exit:hover { background: rgba(80,180,230,0.3); }
+.bs-chip { font-size: 13px; padding: 4px 12px; border: 1px solid var(--border-color, #e0dfdb); border-radius: 20px; color: var(--text-secondary, #5a5956); background: var(--bg-secondary, #f4f2ec); }
+.bs-clock { font-size: 14px; color: var(--text-tertiary, #8b8a86); font-variant-numeric: tabular-nums; }
+.bs-exit { background: var(--bg-secondary, #f4f2ec); border: 1px solid var(--border-color, #e0dfdb); color: var(--text-secondary, #5a5956); padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; transition: all 0.2s; }
+.bs-exit:hover { color: var(--accent-vermilion, #C23B22); border-color: var(--accent-vermilion, #C23B22); }
 
 .bs-body { flex: 1; display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 16px; padding: 16px 20px; min-height: 0; }
 .bs-col { display: flex; flex-direction: column; gap: 16px; min-height: 0; }
 .bs-col.center { min-height: 0; }
 
 .bs-panel {
-  background: rgba(12,40,68,0.55); border: 1px solid rgba(80,160,210,0.28);
+  background: var(--bg-primary, #fbfaf7);
+  border: 1px solid var(--border-color, #e0dfdb);
   border-radius: 10px; padding: 12px 14px; position: relative;
-  box-shadow: inset 0 0 24px rgba(20,80,130,0.25);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   display: flex; flex-direction: column; min-height: 0;
 }
 .bs-panel.grow { flex: 1; }
 .bs-panel-title {
-  font-size: 14px; color: #7fe6ff; letter-spacing: 0.1em; margin-bottom: 8px;
-  padding-left: 10px; border-left: 3px solid #3fe0c9; flex: 0 0 auto;
+  font-size: 14px; color: var(--text-primary, #2b2a27); letter-spacing: 0.1em; margin-bottom: 8px;
+  padding-left: 10px; border-left: 3px solid var(--accent-vermilion, #C23B22); flex: 0 0 auto; font-weight: 600;
 }
 .bs-chart { flex: 1; width: 100%; min-height: 150px; }
 .globe-panel { flex: 1; }
-.bs-globe { flex: 1; width: 100%; min-height: 320px; }
+.bs-globe {
+  flex: 1; width: 100%; min-height: 340px;
+  background: radial-gradient(ellipse at 50% 42%, rgba(90,123,154,0.10) 0%, transparent 62%);
+}
 
 .bs-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.bs-metric { text-align: center; padding: 10px 4px; background: rgba(20,60,100,0.35); border-radius: 8px; border: 1px solid rgba(80,160,210,0.2); }
-.bs-metric-num { font-size: 26px; font-weight: 700; color: #3fe0c9; font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(63,224,201,0.4); }
-.bs-metric-label { font-size: 12px; color: #9fc6da; margin-top: 2px; }
+.bs-metric { text-align: center; padding: 10px 4px; background: var(--bg-secondary, #f4f2ec); border-radius: 8px; border: 1px solid var(--border-light, #edece8); }
+.bs-metric-num { font-size: 26px; font-weight: 700; color: var(--accent-vermilion, #C23B22); font-variant-numeric: tabular-nums; }
+.bs-metric-label { font-size: 12px; color: var(--text-tertiary, #8b8a86); margin-top: 2px; }
 
 .bs-ticker { height: 96px; overflow: hidden; position: relative; }
 .bs-ticker-track { animation: bs-scroll 18s linear infinite; }
-.bs-ticker-item { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-bottom: 1px dashed rgba(80,160,210,0.18); font-size: 13px; }
-.bs-ticker-dot { width: 6px; height: 6px; border-radius: 50%; background: #3fe0c9; flex: 0 0 auto; box-shadow: 0 0 8px #3fe0c9; }
-.bs-ticker-title { color: #d6ecf7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
-.bs-ticker-meta { color: #7fa8c0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bs-ticker-item { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-bottom: 1px dashed var(--border-light, #edece8); font-size: 13px; }
+.bs-ticker-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-sage, #7B8D6E); flex: 0 0 auto; }
+.bs-ticker-title { color: var(--text-primary, #2b2a27); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.bs-ticker-meta { color: var(--text-tertiary, #8b8a86); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes bs-scroll { from { transform: translateY(0); } to { transform: translateY(-50%); } }
 
 @media (max-width: 1200px) {
