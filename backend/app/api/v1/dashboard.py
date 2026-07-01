@@ -1,5 +1,6 @@
 """Dashboard stats routes — /api/v1/dashboard"""
 
+import re
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
@@ -92,8 +93,21 @@ def _clean_dim(value: str | None, fallback: str = "未知") -> str:
     return text
 
 
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+
+
+def _looks_like_foreign_address(text: str) -> bool:
+    """部分国际招聘站点源（如 Python.org Jobs）的原始 location 从未做过中文城市
+    映射，形如 "Durham, North Carolina, USA" / "REMOTE, REMOTE" / "Full-time"——
+    真实中国城市名不含拉丁字母，这里用启发式识别并当噪声处理，不进城市榜单/地图。
+    """
+    return bool(_ASCII_LETTER_RE.search(text))
+
+
 def _normalize_city(value: str | None) -> str:
     text = _clean_dim(value, "未知")
+    if _looks_like_foreign_address(text):
+        return "未知"
     for suffix in ("市", "省"):
         if text.endswith(suffix) and len(text) > 2:
             text = text[:-1]

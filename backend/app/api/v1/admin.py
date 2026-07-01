@@ -1535,9 +1535,12 @@ async def bigscreen_overview(
 
     today = date.today()
     for j in jobs:
-        # “未知”城市不是真实地点，会污染 3D 地球/城市榜单——大屏城市维度直接跳过。
-        if j.city and j.city.strip() and j.city.strip() != "未知":
-            city_counter[j.city.strip()] += 1
+        # “未知”城市 / 未做中文映射的国际招聘站点原始地址（含拉丁字母，如
+        # "Durham, North Carolina, USA"）都不是真实城市，会污染 3D 地球/城市榜单，
+        # 大屏城市维度直接跳过。
+        city = (j.city or "").strip()
+        if city and city != "未知" and not re.search(r"[A-Za-z]", city):
+            city_counter[city] += 1
         if j.category:
             cat_counter[j.category.strip()] += 1
         if j.salary_min and j.salary_max:
