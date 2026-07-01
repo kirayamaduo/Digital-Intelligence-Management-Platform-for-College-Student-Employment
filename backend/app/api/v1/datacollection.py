@@ -125,9 +125,6 @@ async def list_sources(
                 "status": s.status,
                 "last_run_at": s.last_run_at,
                 "next_due_at": scheduler.next_due_at(s) if s.status == "active" else None,
-                "cooldown_until": (s.selector_config or {}).get("cooldown_until"),
-                "consecutive_timeout_count": (s.selector_config or {}).get("consecutive_timeout_count", 0),
-                "last_failure_reason": (s.selector_config or {}).get("last_failure_reason", ""),
                 "created_at": s.created_at,
             }
             for s in sources
