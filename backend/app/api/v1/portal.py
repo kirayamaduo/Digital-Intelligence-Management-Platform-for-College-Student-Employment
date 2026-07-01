@@ -335,12 +335,14 @@ async def recommended_users(
         return ApiResponse(data=[])
 
     result = await db.execute(
-        select(User).where(
+        select(User)
+        .where(
             User.id != me_id,
             User.role == UserRole.USER,
             User.status == UserStatus.ACTIVE,
             User.username != "__ai__",
         )
+        .order_by(User.id.asc())
     )
     candidates = result.scalars().all()
     my_skills = {s.lower() for s in (me.skills or [])}

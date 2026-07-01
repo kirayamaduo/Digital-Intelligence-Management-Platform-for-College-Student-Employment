@@ -1306,6 +1306,9 @@ async def run_configured_workflow(
                 elif action == "output":
                     step["output"] = {"ready": True}
                 else:
+                    # 该节点声明的 action 还没有接入通用执行引擎的真实逻辑，
+                    # 明确标记为 skipped（而不是 success），避免管理员误以为节点已真正执行。
+                    step["status"] = "skipped"
                     step["output"] = {"skipped": True, "reason": f"unsupported action {action}"}
                 step["duration_ms"] = int((datetime.now(timezone.utc) - node_started).total_seconds() * 1000)
                 steps.append(step)
@@ -1320,11 +1323,13 @@ async def run_configured_workflow(
         jobs = context.get("matched_jobs") or []
         gaps = context.get("skill_gaps") or []
         advice = context.get("llm_result") or _build_advice(query, context.get("profile") or {}, policies, jobs, gaps)
+        skipped_steps = len([item for item in steps if item.get("status") == "skipped"])
         admin_summary = {
             "workflow_code": workflow.code,
             "trigger_mode": trigger_mode,
             "node_count": len(nodes),
             "success_steps": len([item for item in steps if item.get("status") == "success"]),
+            "skipped_steps": skipped_steps,
             "rag_hit_count": len(policies),
             "job_hit_count": len(jobs),
             "business_module": "resume" if context.get("resume_optimization") else workflow.code,
@@ -1347,6 +1352,8 @@ async def run_configured_workflow(
             "admin_summary": admin_summary,
             "run_id": run.id,
         }
+        if skipped_steps:
+            output["run_message"] = f"运行完成，但 {skipped_steps}/{len(nodes)} 个节点尚未接入真实执行逻辑（仅做流程演示，未产生真实业务效果）"
         run.status = "success"
         run.output_payload = output
         run.admin_summary = admin_summary

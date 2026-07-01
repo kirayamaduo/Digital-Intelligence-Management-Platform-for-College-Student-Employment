@@ -134,7 +134,7 @@
 
           <div v-if="lastRun" class="last-run">
             <div><span class="muted">最近运行</span><strong>{{ statusText(lastRun.status) }} · {{ executionModeText(lastRun.output_payload?.execution_mode) }}</strong></div>
-            <div class="metric-line"><span>处理 {{ runSummary.total || 0 }}</span><span>入库 {{ runSummary.cleaned || 0 }}</span><span>去重 {{ runSummary.duplicates_skipped || 0 }}</span><span>错误 {{ runSummary.errors || 0 }}</span></div>
+            <div class="metric-line"><span>处理 {{ runSummary.total || 0 }}</span><span>入库 {{ runSummary.cleaned || 0 }}</span><span>去重 {{ runSummary.duplicates_skipped || 0 }}</span><span>非岗位拦截 {{ runSummary.rejected_non_job || 0 }}</span><span>错误 {{ runSummary.errors || 0 }}</span></div>
           </div>
 
           <details class="advanced-details">
@@ -240,7 +240,7 @@
     <div v-if="pipelineResult" class="dialog-overlay" @click.self="pipelineResult = null">
       <div class="card dialog-card">
         <div class="card-header"><span class="card-title">清洗完成</span><button class="btn btn-text" @click="pipelineResult = null">关闭</button></div>
-        <div class="metric-line"><span>处理 {{ pipelineResult.total }}</span><span>入库 {{ pipelineResult.cleaned }}</span><span>去重 {{ pipelineResult.duplicates_skipped }}</span><span>错误 {{ pipelineResult.errors }}</span></div>
+        <div class="metric-line"><span>处理 {{ pipelineResult.total }}</span><span>入库 {{ pipelineResult.cleaned }}</span><span>去重 {{ pipelineResult.duplicates_skipped }}</span><span>非岗位拦截 {{ pipelineResult.rejected_non_job || 0 }}</span><span>错误 {{ pipelineResult.errors }}</span></div>
       </div>
     </div>
   </div>

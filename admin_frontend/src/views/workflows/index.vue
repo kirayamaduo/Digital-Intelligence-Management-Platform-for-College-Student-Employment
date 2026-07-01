@@ -77,7 +77,10 @@
               <tr v-for="run in runs" :key="run.id">
                 <td>{{ run.id }}</td>
                 <td>{{ triggerText(run.trigger_mode) }}</td>
-                <td>{{ run.status }}</td>
+                <td>
+                  {{ run.status }}
+                  <span v-if="run.admin_summary?.skipped_steps" class="run-partial-tag" title="部分节点尚未接入真实执行逻辑">部分演示</span>
+                </td>
                 <td>{{ run.admin_summary?.rag_hit_count || 0 }} 政策 / {{ run.admin_summary?.job_hit_count || 0 }} 岗位</td>
                 <td>{{ formatDate(run.created_at) }}</td>
               </tr>
@@ -118,7 +121,12 @@
             <button class="btn btn-primary" :disabled="isProtected(activeWorkflow)" @click="startEdit(activeWorkflow)">
               {{ isProtected(activeWorkflow) ? '系统工作流不可直接编辑' : '编辑' }}
             </button>
-            <button class="btn" :disabled="!canRun(activeWorkflow)" @click="runWorkflow">试运行</button>
+            <button
+              class="btn"
+              :disabled="!canRun(activeWorkflow)"
+              :title="canRun(activeWorkflow) ? '' : '工作流未启用（草稿/已停用），请先编辑并保存为启用状态后再试运行'"
+              @click="runWorkflow"
+            >试运行</button>
             <button class="btn" @click="duplicateWorkflow(activeWorkflow)">复制为新版本</button>
             <button
               v-if="needsWorkflowAgent(activeWorkflow)"
@@ -127,6 +135,14 @@
               @click="bindWorkflowAgent(activeWorkflow)"
             >
               {{ bindingAgent ? '补齐中...' : '补齐数字员工入口' }}
+            </button>
+            <button
+              v-if="!isProtected(activeWorkflow)"
+              class="btn btn-danger"
+              :disabled="deleting"
+              @click="deleteWorkflow(activeWorkflow)"
+            >
+              {{ deleting ? '删除中...' : '删除' }}
             </button>
           </div>
           <div class="detail-grid">
@@ -149,7 +165,7 @@
                 <span v-for="mode in activeWorkflow.trigger_modes || []" :key="mode">{{ triggerText(mode) }}</span>
               </div>
               <div class="closure-list">
-                <div v-for="mode in activeWorkflow.trigger_modes || []" :key="mode">
+                <div v-for="mode in activeWorkflow.trigger_modes || []" :key="mode" :title="triggerClosure(mode).hint">
                   <b>{{ triggerText(mode) }}</b>
                   <span :class="triggerClosure(mode).status">{{ triggerClosure(mode).text }}</span>
                 </div>
@@ -175,12 +191,16 @@
             </div>
             <div v-if="runResult" class="run-result">
               <strong>结果摘要</strong>
+              <p v-if="runResult.admin_summary?.skipped_steps" class="run-warning">
+                {{ runResult.admin_summary.skipped_steps }}/{{ runResult.admin_summary.node_count || runResult.steps?.length || 0 }}
+                个节点尚未接入真实执行逻辑（灰色 · 仅做流程演示），不代表运行出错。
+              </p>
               <p>{{ runResult.natural_language_advice }}</p>
               <div v-if="runResult.steps?.length" class="step-list">
                 <div v-for="step in runResult.steps" :key="step.id" :class="step.status">
                   <span>{{ step.name }}</span>
                   <b>{{ step.action }}</b>
-                  <small>{{ step.status }} · {{ step.duration_ms || 0 }}ms</small>
+                  <small>{{ step.status === 'skipped' ? '未接入真实逻辑' : step.status }} · {{ step.duration_ms || 0 }}ms</small>
                 </div>
               </div>
             </div>
@@ -363,6 +383,7 @@ const builderPrompt = ref('')
 const saving = ref(false)
 const drafting = ref(false)
 const bindingAgent = ref(false)
+const deleting = ref(false)
 let renderSeq = 0
 
 const persona = computed(() => status.value.persona || {})
@@ -390,9 +411,9 @@ const triggerOptions = [
   { value: 'agent_panel', label: '数字员工', description: '需绑定数字员工' },
   { value: 'admin_manual', label: '管理员', description: '后台可直接试运行' },
   { value: 'event_sink', label: '事件沉淀', description: '画像事件链路可用' },
-  { value: 'batch', label: '批处理', description: '待接后台批处理器' },
-  { value: 'schedule_daily', label: '每日定时', description: '待接定时器' },
-  { value: 'webhook', label: 'Webhook', description: '待接外部入口' },
+  { value: 'batch', label: '批处理', description: '规划中 · 待建设批处理调度器' },
+  { value: 'schedule_daily', label: '每日定时', description: '规划中 · 待建设定时调度器' },
+  { value: 'webhook', label: 'Webhook', description: '规划中 · 待建设外部入口' },
 ]
 const triggerModeOptions = computed(() => {
   const map = new Map(triggerOptions.map(item => [item.value, item.label]))
@@ -630,6 +651,27 @@ function canRun(item: any) {
   return item?.status === 'active'
 }
 
+async function deleteWorkflow(item: any) {
+  if (!item?.code || isProtected(item)) return
+  if (!confirm(`确认删除工作流「${item.name}」？删除后不可恢复；若已有运行记录会自动改为停用。`)) return
+  deleting.value = true
+  try {
+    const res: any = await api.delete(`/api/v1/workflows/${item.code}`)
+    if (res.code && res.code !== 200) {
+      message.value = res.message || '删除失败'
+      await fetchWorkflows()
+      return
+    }
+    message.value = res.message || '工作流已删除'
+    closeDrawer()
+    await refreshAll()
+  } catch (error: any) {
+    message.value = error?.response?.data?.message || '工作流删除失败'
+  } finally {
+    deleting.value = false
+  }
+}
+
 function isProtected(item: any) {
   return !!(item?.protected || item?.is_system || item?.workflow_type === 'system' || item?.definition?.system_protected || item?.definition?.managed_by_system)
 }
@@ -648,17 +690,20 @@ function triggerClosure(mode: string) {
     agent_panel: '需绑定数字员工入口',
     chat_mention: '需绑定数字员工入口',
   }
-  const pending: Record<string, string> = {
-    batch: '待接后台批处理器',
-    schedule_daily: '待接定时调度器',
-    webhook: '待接 Webhook 路由',
+  // 注意："规划中"不代表工作流本身异常——这里说明的是该触发通道（定时批处理/Webhook 等）
+  // 对应的基础设施尚未建设，工作流的其它入口（如后台试运行、事件触发）不受影响。
+  const planned: Record<string, string> = {
+    batch: '规划中 · 批处理调度器',
+    schedule_daily: '规划中 · 定时调度器',
+    webhook: '规划中 · Webhook 路由',
   }
-  if (pending[mode]) return { status: 'pending', text: pending[mode] }
+  const plannedHint = '该触发通道对应的基础设施尚未建设，不影响工作流通过其他入口（如后台试运行、事件触发）正常使用。'
+  if (planned[mode]) return { status: 'planned', text: planned[mode], hint: plannedHint }
   if ((mode === 'agent_panel' || mode === 'chat_mention') && activeWorkflow.value?.workflow_agents?.some((agent: any) => agent.status === 'active')) {
-    return { status: 'ready', text: '已绑定数字员工入口' }
+    return { status: 'ready', text: '已绑定数字员工入口', hint: '' }
   }
-  if (ready[mode]) return { status: mode.includes('agent') || mode.includes('mention') ? 'action' : 'ready', text: ready[mode] }
-  return { status: 'custom', text: '自定义触发器，需确认执行入口' }
+  if (ready[mode]) return { status: mode.includes('agent') || mode.includes('mention') ? 'action' : 'ready', text: ready[mode], hint: '' }
+  return { status: 'custom', text: '自定义触发器，需确认执行入口', hint: '该触发方式为自定义配置，请确认已有对应服务负责实际执行。' }
 }
 
 
@@ -671,10 +716,15 @@ async function runWorkflow() {
       query: runQuery.value,
       trigger_mode: 'admin_manual'
     })
+    if (res.code && res.code !== 200) {
+      message.value = res.message || '工作流运行失败'
+      return
+    }
     runResult.value = res.data || {}
+    message.value = res.message && res.message !== 'success' ? res.message : ''
     await fetchRuns()
-  } catch {
-    message.value = '工作流运行失败'
+  } catch (error: any) {
+    message.value = error?.response?.data?.message || '工作流运行失败'
   } finally {
     running.value = false
   }
@@ -1069,8 +1119,9 @@ onMounted(refreshAll)
   color: var(--accent-gold);
 }
 
-.closure-list span.pending {
-  color: var(--danger);
+.closure-list span.planned,
+.closure-list span.custom {
+  color: var(--text-tertiary);
 }
 
 .node-list {
@@ -1153,6 +1204,27 @@ onMounted(refreshAll)
 
 .step-list div.failed {
   border-color: rgba(170, 70, 70, .4);
+}
+
+.step-list div.skipped {
+  border-color: var(--border-light);
+  color: var(--text-tertiary);
+  opacity: .75;
+}
+
+.run-warning {
+  color: var(--accent-gold);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
+.run-partial-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  font-size: 11px;
+  color: var(--accent-gold);
+  border: 1px solid rgba(184, 151, 90, .42);
 }
 
 .step-list span {

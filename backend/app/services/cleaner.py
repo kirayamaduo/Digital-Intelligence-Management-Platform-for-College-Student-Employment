@@ -216,6 +216,19 @@ def compute_fingerprint(title: str, company: str, city: str) -> str:
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
+async def dwd_record_exists(db: AsyncSession, title: str, company: str, city: str) -> bool:
+    """跨批次去重：检查 DWD 岗位库里是否已有相同 title+company+city 的记录，
+    而不是只在本批次内部去重（否则同一岗位反复清洗会反复重复入库）。"""
+    from ..models.models import DwdJobPost
+
+    existing_id = await db.scalar(
+        select(DwdJobPost.id)
+        .where(DwdJobPost.title == title, DwdJobPost.company == company, DwdJobPost.city == city)
+        .limit(1)
+    )
+    return existing_id is not None
+
+
 def format_salary_display(salary_min: Optional[float], salary_max: Optional[float], unit: str) -> str:
     """格式化薪资显示"""
     if unit == "面议" or unit == "未解析":
@@ -359,8 +372,10 @@ async def batch_clean_and_save(
                     })
                 continue
 
-            # 查重
-            if cleaned["fingerprint"] in stats["fingerprints"]:
+            # 查重：先查本批次内部指纹，再查 DWD 库里是否已有同 title+company+city 的记录
+            if cleaned["fingerprint"] in stats["fingerprints"] or await dwd_record_exists(
+                db, cleaned["title"], cleaned["company"], cleaned["city"]
+            ):
                 stats["duplicates_skipped"] += 1
                 continue
             stats["fingerprints"].add(cleaned["fingerprint"])

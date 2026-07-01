@@ -353,6 +353,7 @@ async def workflows_run(
             trigger_mode=body.trigger_mode,
             room_id=body.room_id,
         )
-        return ApiResponse(data=result)
+        run_message = result.get("run_message") if isinstance(result, dict) else None
+        return ApiResponse(message=run_message or "success", data=result)
     except ValueError as exc:
         return ApiResponse(code=400, message=str(exc))

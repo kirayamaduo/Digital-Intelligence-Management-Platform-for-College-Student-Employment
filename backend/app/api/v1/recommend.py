@@ -54,10 +54,12 @@ async def get_recommended_rooms(
     joined_ids = {row[0] for row in joined.all()}
 
     rooms_result = await db.execute(
-        select(ChatRoom).where(
+        select(ChatRoom)
+        .where(
             ChatRoom.is_active == True,
             ChatRoom.room_type != "single",
         )
+        .order_by(ChatRoom.id.asc())
     )
     all_rooms = [r for r in rooms_result.scalars().all() if r.id not in joined_ids]
     room_ids = [r.id for r in all_rooms]

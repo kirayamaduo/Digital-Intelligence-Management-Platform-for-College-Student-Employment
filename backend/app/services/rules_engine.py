@@ -9,6 +9,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.models import CleaningRule, DwdJobPost
+from .cleaner import looks_like_job, dwd_record_exists
 
 
 async def get_rules(db: AsyncSession, field: str = None) -> list[CleaningRule]:
@@ -204,14 +205,21 @@ def compute_fingerprint(title: str, company: str, city: str) -> str:
 
 
 async def batch_clean_with_rules(db: AsyncSession, raw_records: list[dict]) -> dict:
-    """批量清洗，使用数据库中的规则"""
+    """批量清洗，使用数据库中的规则
+
+    质量门禁（quality_gate）是真正的写入前置拦截：未通过岗位识别门禁（非招聘岗位）
+    或与 DWD 现有记录重复的数据不会写入 DwdJobPost，而是计入 rejected_non_job /
+    duplicates_skipped 统计，供人工/AI 后续复核处理。
+    """
     stats = {
         "total": 0,
         "cleaned": 0,
         "duplicates_skipped": 0,
+        "rejected_non_job": 0,
         "errors": 0,
         "fingerprints": set(),
         "failed_samples": [],
+        "rejected_samples": [],
     }
     
     for record in raw_records:
@@ -228,8 +236,31 @@ async def batch_clean_with_rules(db: AsyncSession, raw_records: list[dict]) -> d
                 source=record.get("source", ""),
                 source_url=record.get("source_url", ""),
             )
-            
-            if cleaned["fingerprint"] in stats["fingerprints"]:
+
+            # 语义校验：与 batch_clean_and_save 共用同一套「是否真的是岗位」判断，
+            # 避免规则清洗接口把非岗位内容（开源仓库/资讯/论文等）也写进岗位库。
+            if not looks_like_job(
+                cleaned["title"],
+                category=cleaned.get("category", ""),
+                salary_min=cleaned.get("salary_min"),
+                salary_max=cleaned.get("salary_max"),
+                experience=cleaned.get("experience", ""),
+                education=cleaned.get("education", ""),
+                company=cleaned.get("company", ""),
+                source=cleaned.get("source", ""),
+            ):
+                stats["rejected_non_job"] += 1
+                if len(stats["rejected_samples"]) < 8:
+                    stats["rejected_samples"].append({
+                        "url": record.get("source_url", ""),
+                        "preview": record.get("_raw_preview") or record.get("title", ""),
+                        "reason": "未通过岗位识别门禁，需改走资讯/知识库/其他清洗策略",
+                    })
+                continue
+
+            if cleaned["fingerprint"] in stats["fingerprints"] or await dwd_record_exists(
+                db, cleaned["title"], cleaned["company"], cleaned["city"]
+            ):
                 stats["duplicates_skipped"] += 1
                 continue
             stats["fingerprints"].add(cleaned["fingerprint"])
@@ -260,8 +291,8 @@ async def batch_clean_with_rules(db: AsyncSession, raw_records: list[dict]) -> d
             print(f"Clean error: {e}")
     
     stats["quality_gate"] = {
-        "passed": stats["errors"] == 0,
-        "failed": stats["errors"],
+        "passed": stats["errors"] == 0 and stats["rejected_non_job"] == 0,
+        "failed": stats["errors"] + stats["rejected_non_job"],
         "checked": stats["total"],
     }
     await db.commit()

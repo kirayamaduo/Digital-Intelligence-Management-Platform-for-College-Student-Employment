@@ -495,9 +495,9 @@ async def list_users(
     total_result = await db.execute(count_q)
     total = total_result.scalar()
 
-    # 分页
+    # 分页（按创建时间倒序，同一时间戳用 id 兜底，避免种子数据同时间戳导致的乱序）
     offset = (page - 1) * page_size
-    query = query.offset(offset).limit(page_size).order_by(User.created_at.desc())
+    query = query.order_by(User.created_at.desc(), User.id.desc()).offset(offset).limit(page_size)
     result = await db.execute(query)
     users = result.scalars().all()
     user_ids = [user.id for user in users]

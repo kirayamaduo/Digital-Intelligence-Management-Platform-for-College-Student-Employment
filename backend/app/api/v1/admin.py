@@ -394,7 +394,9 @@ async def get_pending_vectors(
     if ref_type == "user":
         rows = (
             await db.execute(
-                select(User).where(User.role == UserRole.USER, User.status == UserStatus.ACTIVE)
+                select(User)
+                .where(User.role == UserRole.USER, User.status == UserStatus.ACTIVE)
+                .order_by(User.id.asc())
             )
         ).scalars().all()
         ids = [u.id for u in rows]
@@ -402,7 +404,9 @@ async def get_pending_vectors(
         for u in rows:
             texts[u.id] = vector_store.user_profile_text(u, extra_keywords=keyword_map.get(u.id, []))
     else:
-        rows = (await db.execute(select(ChatRoom).where(ChatRoom.is_active == True))).scalars().all()  # noqa: E712
+        rows = (
+            await db.execute(select(ChatRoom).where(ChatRoom.is_active == True).order_by(ChatRoom.id.asc()))  # noqa: E712
+        ).scalars().all()
         for r in rows:
             texts[r.id] = vector_store.room_text(r)
 
