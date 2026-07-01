@@ -331,7 +331,8 @@ class ChatRoom(Base):
     description = Column(String(500), default="")
     room_type = Column(String(20), default="group")  # group / match_group
     tags = Column(JSON, default=list)
-    is_active = Column(Boolean, default=True)
+    announcement = Column(String(1000), default="")  # 系统/管理员群公告
+    is_active = Column(Boolean, default=True)         # False = 已封禁/已解散
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -360,12 +361,38 @@ class ChatMessage(Base):
     room_id = Column(Integer, ForeignKey("chat_rooms.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(Text, nullable=False)
-    message_type = Column(String(20), default="text")  # text / image
+    message_type = Column(String(20), default="text")  # text / image / file
     attachment_url = Column(String(500), default="")
+    attachment_name = Column(String(255), default="")   # 原始文件名（file 类型用）
+    attachment_size = Column(Integer, default=0)         # 文件字节数（file 类型用）
     reply_to_id = Column(Integer, ForeignKey("chat_messages.id"), nullable=True)
     is_recalled = Column(Boolean, default=False)
     recalled_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class UploadedFile(Base):
+    """上传文件登记表（按内容哈希去重存储 + 后台集中管理）。
+
+    同一份内容（sha256 相同）只在磁盘保留一份，重复上传只累加引用计数，
+    既满足"文件收发"，又满足后台"优化存储逻辑、避免重复存储"的要求。
+    """
+    __tablename__ = "uploaded_files"
+    __table_args__ = (
+        Index("idx_uploaded_sha", "sha256"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    sha256 = Column(String(64), unique=True, nullable=False)
+    url = Column(String(500), nullable=False)
+    original_name = Column(String(255), default="")
+    content_type = Column(String(120), default="")
+    size = Column(Integer, default=0)
+    category = Column(String(20), default="file")   # file / image
+    ref_count = Column(Integer, default=1)           # 被引用次数（重复上传 +1）
+    uploader_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    last_used_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 # ---------- 内容审核 ----------

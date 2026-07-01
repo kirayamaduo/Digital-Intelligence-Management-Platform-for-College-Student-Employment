@@ -331,3 +331,101 @@ async def analyze_user_persona(data_type: str, raw_content: str, timestamp: str 
             f"平均置信度 {meta.get('average_confidence', 0)}。"
         ),
     }
+
+
+_WEATHER_ICON = {
+    "Sunny": "☀️", "Clear": "🌙", "Partly cloudy": "⛅", "Cloudy": "☁️",
+    "Overcast": "☁️", "Mist": "🌫️", "Fog": "🌫️", "Patchy rain possible": "🌦️",
+    "Light rain": "🌧️", "Moderate rain": "🌧️", "Heavy rain": "⛈️",
+    "Light snow": "🌨️", "Heavy snow": "❄️", "Thundery outbreaks possible": "⛈️",
+}
+
+
+@registry.register(
+    name="get_weather",
+    description=(
+        "查询指定城市的实时天气与未来预报。当用户询问天气、气温、是否下雨、"
+        "出行/面试当天天气、要不要带伞等问题时调用。返回温度、天气状况、体感、湿度、风力等。"
+    ),
+    parameters_schema={
+        "type": "object",
+        "properties": {
+            "city": {"type": "string", "description": "城市名，如 成都、北京、上海；缺省为成都"},
+        },
+        "required": [],
+    },
+)
+async def get_weather(city: str = "成都") -> dict:
+    """实时天气技能 — 调用免费的 wttr.in（无需密钥）。"""
+    import httpx
+
+    city = (city or "成都").strip()
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            resp = await client.get(f"https://wttr.in/{city}", params={"format": "j1", "lang": "zh"})
+            data = resp.json()
+    except Exception as e:  # noqa: BLE001
+        return {"result": "error", "city": city, "summary": f"天气查询失败：{e}"}
+
+    cur = (data.get("current_condition") or [{}])[0]
+    desc_list = cur.get("lang_zh") or cur.get("weatherDesc") or [{}]
+    desc = (desc_list[0] or {}).get("value", "") if desc_list else ""
+    desc_en = (cur.get("weatherDesc") or [{}])[0].get("value", "")
+    icon = _WEATHER_ICON.get(desc_en, "🌡️")
+
+    forecast = []
+    for day in (data.get("weather") or [])[:3]:
+        d_desc = ((day.get("hourly") or [{}])[len(day.get("hourly") or []) // 2] or {})
+        d_desc_zh = (d_desc.get("lang_zh") or d_desc.get("weatherDesc") or [{}])[0].get("value", "")
+        forecast.append({
+            "date": day.get("date", ""),
+            "min_c": day.get("mintempC", ""),
+            "max_c": day.get("maxtempC", ""),
+            "desc": d_desc_zh,
+        })
+
+    return {
+        "result": "success",
+        "city": city,
+        "icon": icon,
+        "temp_c": cur.get("temp_C", ""),
+        "feels_like_c": cur.get("FeelsLikeC", ""),
+        "desc": desc or desc_en,
+        "humidity": cur.get("humidity", ""),
+        "wind_kmph": cur.get("windspeedKmph", ""),
+        "forecast": forecast,
+        "summary": (
+            f"{icon} {city} 当前 {cur.get('temp_C', '?')}°C（体感 {cur.get('FeelsLikeC', '?')}°C），"
+            f"{desc or desc_en}，湿度 {cur.get('humidity', '?')}%，风速 {cur.get('windspeedKmph', '?')}km/h。"
+        ),
+    }
+
+
+_TOXIC_SOUP = [
+    "只要肯努力，没有什么是可以轻易实现的。",
+    "别灰心，人生就像心电图，一帆风顺代表你挂了。",
+    "你不是一无所有，你还有一身的毛病。",
+    "努力不一定成功，但不努力真的好舒服。",
+    "上帝为你关上一扇门，然后就去洗手了。",
+    "有时候你不逼自己一把，你都不知道自己也可以两把三把地输。",
+    "我们最大的差距，就是我没背景，你有背景。",
+    "失败并不可怕，可怕的是你还相信这句话。",
+    "投出去的简历就像喜欢的人，已读不回。",
+    "面试官说'回去等通知'，通知它自己也在等通知。",
+    "你以为的极限，只是别人的起点，认命吧。",
+    "钱不是万能的，因为它总是不够。",
+    "只要思想不滑坡，办法总比困难少；只要困难足够多，你就滑坡了。",
+    "年轻人别熬夜，因为白天的机会也没多少。",
+    "当你觉得为时已晚的时候，恰恰是最晚的时候。",
+]
+
+
+@registry.register(
+    name="get_toxic_soup",
+    description="随机返回一碗'毒鸡汤'（反鸡汤励志语），用于活跃气氛、调侃解压。用户求安慰/求鼓励/emo 或点名要毒鸡汤时可调用。",
+    parameters_schema={"type": "object", "properties": {}, "required": []},
+)
+async def get_toxic_soup() -> dict:
+    """毒鸡汤技能 — 从本地语料随机取一条（离线可用）。"""
+    quote = random.choice(_TOXIC_SOUP)
+    return {"result": "success", "quote": quote, "summary": f"🍵 {quote}"}

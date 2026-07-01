@@ -109,6 +109,8 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
       // 数据仓库：堆叠
       { path: '/warehouse', label: '数据仓库', icon: ic('<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/>') },
       { path: '/query-logs', label: '问数日志', icon: ic('<path d="M4 6h16v12H4z"/><path d="M8 10h8M8 14h5"/>') },
+      // 数智大屏：全屏可视化
+      { path: '/bigscreen', label: '数智大屏', icon: ic('<rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/><path d="M7 12l3-3 2 2 4-4"/>') },
     ],
   },
   {
@@ -130,8 +132,14 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
     items: [
       // 内容审核：盾牌对勾
       { path: '/review', label: '内容审核', icon: ic('<path d="M12 3.2l7 2.8v5c0 4.4-3 7.4-7 8.8-4-1.4-7-4.4-7-8.8V6z"/><path d="M9 11.8l2 2 4-4"/>') },
+      // 舆情分析：波形+放大镜
+      { path: '/opinion', label: '舆情分析', icon: ic('<path d="M3 12h3l2-5 3 10 2-7 2 4h4"/><circle cx="19" cy="17" r="2.4"/><path d="M20.8 18.8L23 21"/>') },
       // 讨论群组：双气泡
       { path: '/chat', label: '讨论群组', icon: ic('<path d="M4 5h10v7H7l-3 2.5z"/><path d="M9 12.5V14a1 1 0 0 0 1 1h7l3 2.2V9.5a1 1 0 0 0-1-1h-2.5"/>') },
+      // 群组管理：盾牌+人
+      { path: '/groups', label: '群组管理', icon: ic('<path d="M12 3l7 2.5v5c0 4-3 6.8-7 8-4-1.2-7-4-7-8v-5z"/><circle cx="12" cy="10" r="1.8"/><path d="M9 15c0-1.6 1.3-2.6 3-2.6s3 1 3 2.6"/>') },
+      // 文件管理：文档
+      { path: '/files', label: '文件管理', icon: ic('<path d="M14 3v5h5"/><path d="M7 3h7l5 5v11a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>') },
     ],
   },
 ]
@@ -147,7 +155,11 @@ const pageTitle = computed(() => {
     '/agents': '数字员工管理',
     '/workflows': '工作流管理',
     '/review': '内容审核',
+    '/review': '内容审核',
+    '/opinion': '智能舆情分析',
     '/chat': '就业讨论群',
+    '/groups': '群组管理',
+    '/files': '文件管理',
     '/settings': '模型与设置',
     '/cleaning': '数据清洗',
     '/warehouse': '数据仓库',

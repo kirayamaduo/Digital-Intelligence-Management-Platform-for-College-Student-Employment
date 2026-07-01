@@ -1120,3 +1120,575 @@ async def get_system_logs(
             }
             for t in tasks
         ]}
+
+
+# ----- 文件管理（聊天/上传文件集中管理 + 去重统计） -----
+
+@router.get("/files")
+async def list_uploaded_files(
+    category: Optional[str] = Query(None, description="file / image，留空为全部"),
+    limit: int = Query(50, ge=1, le=200),
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """列出集中管理的上传文件（含去重引用次数）。"""
+    from sqlalchemy import func
+    from ...models.models import UploadedFile, User
+
+    stmt = select(UploadedFile).order_by(UploadedFile.last_used_at.desc())
+    if category in ("file", "image"):
+        stmt = stmt.where(UploadedFile.category == category)
+    rows = (await db.execute(stmt.limit(limit))).scalars().all()
+
+    uploader_ids = {r.uploader_id for r in rows if r.uploader_id}
+    names: dict[int, str] = {}
+    if uploader_ids:
+        for uid, uname, nick in (await db.execute(
+            select(User.id, User.username, User.nickname).where(User.id.in_(uploader_ids))
+        )).all():
+            names[uid] = nick or uname
+
+    items = [
+        {
+            "id": r.id,
+            "name": r.original_name,
+            "url": r.url,
+            "size": r.size,
+            "category": r.category,
+            "content_type": r.content_type,
+            "ref_count": r.ref_count,
+            "uploader": names.get(r.uploader_id or 0, "-"),
+            "created_at": str(r.created_at) if r.created_at else None,
+        }
+        for r in rows
+    ]
+    return {"code": 200, "data": {"items": items}}
+
+
+@router.get("/files/stats")
+async def uploaded_files_stats(
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """文件存储概览：文件数、占用空间、去重节省空间、分类分布。"""
+    from ...models.models import UploadedFile
+
+    rows = (await db.execute(select(UploadedFile))).scalars().all()
+    total_files = len(rows)
+    stored_bytes = sum(r.size or 0 for r in rows)
+    # 去重节省 = 每个文件 (引用次数-1) * 大小（这些字节因去重未重复落盘）
+    saved_bytes = sum((max(0, (r.ref_count or 1) - 1)) * (r.size or 0) for r in rows)
+    total_refs = sum(r.ref_count or 1 for r in rows)
+    by_cat: dict[str, int] = {}
+    for r in rows:
+        by_cat[r.category] = by_cat.get(r.category, 0) + 1
+    return {"code": 200, "data": {
+        "total_files": total_files,
+        "total_references": total_refs,
+        "stored_bytes": stored_bytes,
+        "saved_bytes": saved_bytes,
+        "dedup_ratio": round(saved_bytes / (stored_bytes + saved_bytes) * 100, 1) if (stored_bytes + saved_bytes) else 0,
+        "by_category": by_cat,
+    }}
+
+
+@router.delete("/files/{file_id}")
+async def delete_uploaded_file(
+    file_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """删除一个上传文件（同时删除磁盘文件与登记记录）。"""
+    from ...models.models import UploadedFile
+    from ...services.upload_service import delete_local_upload
+
+    row = await db.get(UploadedFile, file_id)
+    if not row:
+        return {"code": 404, "message": "文件不存在"}
+    delete_local_upload(row.url)
+    await db.delete(row)
+    await db.commit()
+    return {"code": 200, "message": "已删除"}
+
+
+# ----- 群组管理（解散 / 封禁 / 禁言 / 移出 / 系统群公告 / 成员） -----
+
+class AnnounceBody(BaseModel):
+    content: str
+
+
+async def _broadcast_room_system(room_id: int, content: str) -> None:
+    """向群内在线成员广播一条系统消息，并持久化到聊天记录。"""
+    try:
+        from ...services.ws_manager import manager
+        from ...main import persist_chat_message
+        from datetime import datetime, timezone
+
+        msg_id, created = await persist_chat_message(
+            room_id=room_id, user_id=None, content=content, message_type="text",
+        )
+        await manager.broadcast(room_id, {
+            "type": "system", "id": msg_id, "content": content,
+            "timestamp": created.isoformat(),
+        })
+    except Exception as exc:  # noqa: BLE001
+        print(f"[group-admin] broadcast system 跳过: {exc}")
+
+
+@router.get("/groups")
+async def list_groups(
+    include_inactive: bool = Query(True),
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """群组列表（含成员数/消息数/公告/封禁状态），供后台集中管理。"""
+    from sqlalchemy import func
+    from ...models.models import ChatRoom, ChatRoomMember, ChatMessage
+
+    stmt = select(ChatRoom).order_by(ChatRoom.created_at.desc())
+    if not include_inactive:
+        stmt = stmt.where(ChatRoom.is_active == True)  # noqa: E712
+    rooms = (await db.execute(stmt)).scalars().all()
+
+    member_counts = dict((await db.execute(
+        select(ChatRoomMember.room_id, func.count(ChatRoomMember.id)).group_by(ChatRoomMember.room_id)
+    )).all())
+    msg_counts = dict((await db.execute(
+        select(ChatMessage.room_id, func.count(ChatMessage.id)).group_by(ChatMessage.room_id)
+    )).all())
+
+    items = [
+        {
+            "id": r.id,
+            "name": r.name,
+            "description": r.description,
+            "room_type": r.room_type,
+            "tags": r.tags or [],
+            "announcement": r.announcement or "",
+            "is_active": bool(r.is_active),
+            "member_count": member_counts.get(r.id, 0),
+            "message_count": msg_counts.get(r.id, 0),
+            "created_at": str(r.created_at) if r.created_at else None,
+        }
+        for r in rooms
+    ]
+    return {"code": 200, "data": {"items": items}}
+
+
+@router.get("/groups/{room_id}/members")
+async def list_group_members(
+    room_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """查看群成员（含禁言状态）。"""
+    from ...models.models import ChatRoom, ChatRoomMember, User
+
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        return {"code": 404, "message": "群组不存在"}
+    rows = (await db.execute(
+        select(ChatRoomMember, User)
+        .join(User, User.id == ChatRoomMember.user_id)
+        .where(ChatRoomMember.room_id == room_id)
+        .order_by(ChatRoomMember.joined_at.asc())
+    )).all()
+    members = [
+        {
+            "user_id": u.id,
+            "username": u.username,
+            "nickname": u.nickname or "",
+            "avatar": u.avatar or "",
+            "is_muted": bool(m.is_muted),
+            "joined_at": str(m.joined_at) if m.joined_at else None,
+        }
+        for m, u in rows
+    ]
+    return {"code": 200, "data": {"room": {"id": room.id, "name": room.name}, "members": members}}
+
+
+@router.post("/groups/{room_id}/announce")
+async def set_group_announcement(
+    room_id: int,
+    body: AnnounceBody,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """设置/更新系统群公告，并向群内广播。"""
+    from ...models.models import ChatRoom
+
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        return {"code": 404, "message": "群组不存在"}
+    content = (body.content or "").strip()[:1000]
+    room.announcement = content
+    await db.commit()
+    if content:
+        await _broadcast_room_system(room_id, f"【群公告】{content}")
+    return {"code": 200, "message": "公告已发布"}
+
+
+@router.post("/groups/{room_id}/ban")
+async def ban_group(
+    room_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """封禁群组（停用，成员不可再发言/进入，可解封）。"""
+    from ...models.models import ChatRoom
+
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        return {"code": 404, "message": "群组不存在"}
+    await _broadcast_room_system(room_id, "本群已被管理员封禁，暂停使用。")
+    room.is_active = False
+    await db.commit()
+    return {"code": 200, "message": "已封禁"}
+
+
+@router.post("/groups/{room_id}/unban")
+async def unban_group(
+    room_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """解封群组。"""
+    from ...models.models import ChatRoom
+
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        return {"code": 404, "message": "群组不存在"}
+    room.is_active = True
+    await db.commit()
+    return {"code": 200, "message": "已解封"}
+
+
+@router.delete("/groups/{room_id}")
+async def dissolve_group(
+    room_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """解散群组：停用并清空成员（历史消息保留以备审计）。"""
+    from sqlalchemy import delete as sa_delete
+    from ...models.models import ChatRoom, ChatRoomMember
+
+    room = await db.get(ChatRoom, room_id)
+    if not room:
+        return {"code": 404, "message": "群组不存在"}
+    await _broadcast_room_system(room_id, "本群已被管理员解散。")
+    room.is_active = False
+    await db.execute(sa_delete(ChatRoomMember).where(ChatRoomMember.room_id == room_id))
+    await db.commit()
+    return {"code": 200, "message": "已解散"}
+
+
+@router.post("/groups/{room_id}/members/{user_id}/mute")
+async def mute_member(
+    room_id: int,
+    user_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """禁言群成员。"""
+    from ...models.models import ChatRoomMember
+
+    m = (await db.execute(
+        select(ChatRoomMember).where(
+            ChatRoomMember.room_id == room_id, ChatRoomMember.user_id == user_id
+        )
+    )).scalar_one_or_none()
+    if not m:
+        return {"code": 404, "message": "该成员不在群内"}
+    m.is_muted = True
+    await db.commit()
+    return {"code": 200, "message": "已禁言"}
+
+
+@router.post("/groups/{room_id}/members/{user_id}/unmute")
+async def unmute_member(
+    room_id: int,
+    user_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """解除禁言。"""
+    from ...models.models import ChatRoomMember
+
+    m = (await db.execute(
+        select(ChatRoomMember).where(
+            ChatRoomMember.room_id == room_id, ChatRoomMember.user_id == user_id
+        )
+    )).scalar_one_or_none()
+    if not m:
+        return {"code": 404, "message": "该成员不在群内"}
+    m.is_muted = False
+    await db.commit()
+    return {"code": 200, "message": "已解除禁言"}
+
+
+@router.delete("/groups/{room_id}/members/{user_id}")
+async def kick_member(
+    room_id: int,
+    user_id: int,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """将成员移出群组。"""
+    from ...models.models import ChatRoomMember
+
+    m = (await db.execute(
+        select(ChatRoomMember).where(
+            ChatRoomMember.room_id == room_id, ChatRoomMember.user_id == user_id
+        )
+    )).scalar_one_or_none()
+    if not m:
+        return {"code": 404, "message": "该成员不在群内"}
+    await db.delete(m)
+    await db.commit()
+    return {"code": 200, "message": "已移出"}
+
+
+# ----- 数智大屏（可视化大屏数据聚合） -----
+
+@router.get("/bigscreen")
+async def bigscreen_overview(
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """数智大屏聚合数据：概览指标 / 城市分布(3D地球) / 方向分布 / 薪资 / 热门技能词云 / 岗位趋势 / 滚动播报。"""
+    from collections import Counter
+    from datetime import date, timedelta
+    from sqlalchemy import func
+    from ...models.models import (
+        DwdJobPost, User, JobApplication, ChatRoom, ChatMessage, Resume, InterviewSession,
+    )
+    from ...services.job_match_service import extract_job_skills
+
+    jobs = (await db.execute(select(DwdJobPost))).scalars().all()
+
+    total_users = (await db.execute(select(func.count(User.id)))).scalar() or 0
+    total_apps = (await db.execute(select(func.count(JobApplication.id)))).scalar() or 0
+    total_rooms = (await db.execute(select(func.count(ChatRoom.id)))).scalar() or 0
+    total_msgs = (await db.execute(select(func.count(ChatMessage.id)))).scalar() or 0
+    total_resumes = (await db.execute(select(func.count(Resume.id)))).scalar() or 0
+    total_interviews = (await db.execute(select(func.count(InterviewSession.id)))).scalar() or 0
+
+    # 城市分布
+    city_counter: Counter = Counter()
+    cat_counter: Counter = Counter()
+    salary_by_cat: dict[str, list[float]] = {}
+    skill_counter: Counter = Counter()
+    trend_counter: Counter = Counter()
+
+    today = date.today()
+    for j in jobs:
+        if j.city:
+            city_counter[j.city.strip()] += 1
+        if j.category:
+            cat_counter[j.category.strip()] += 1
+        if j.salary_min and j.salary_max:
+            salary_by_cat.setdefault(j.category or "其他", []).append((j.salary_min + j.salary_max) / 2)
+        for sk in extract_job_skills(j):
+            skill_counter[sk] += 1
+        if j.publish_date:
+            try:
+                delta = (today - j.publish_date).days
+                if 0 <= delta < 14:
+                    trend_counter[j.publish_date.isoformat()] += 1
+            except Exception:
+                pass
+
+    cities = [{"name": n, "value": v} for n, v in city_counter.most_common(15)]
+    categories = [{"name": n, "value": v} for n, v in cat_counter.most_common(10)]
+    salary = sorted(
+        [{"category": c, "avg": round(sum(v) / len(v), 1)} for c, v in salary_by_cat.items() if v],
+        key=lambda x: x["avg"], reverse=True,
+    )[:10]
+    word_cloud = [{"name": n, "value": v} for n, v in skill_counter.most_common(60)]
+
+    trend = []
+    for i in range(13, -1, -1):
+        d = (today - timedelta(days=i)).isoformat()
+        trend.append({"date": d, "value": trend_counter.get(d, 0)})
+
+    recent = (await db.execute(
+        select(DwdJobPost).order_by(DwdJobPost.created_at.desc()).limit(20)
+    )).scalars().all()
+    ticker = [
+        {
+            "title": r.title, "company": r.company or "-", "city": r.city or "-",
+            "salary": (f"{int(r.salary_min)}-{int(r.salary_max)}K" if r.salary_min and r.salary_max else "面议"),
+        }
+        for r in recent
+    ]
+
+    return {"code": 200, "data": {
+        "overview": {
+            "total_jobs": len(jobs),
+            "total_users": total_users,
+            "total_applications": total_apps,
+            "total_rooms": total_rooms,
+            "total_messages": total_msgs,
+            "total_resumes": total_resumes,
+            "total_interviews": total_interviews,
+            "total_cities": len(city_counter),
+        },
+        "cities": cities,
+        "categories": categories,
+        "salary": salary,
+        "word_cloud": word_cloud,
+        "trend": trend,
+        "ticker": ticker,
+    }}
+
+
+# ----- 智能舆情分析 -----
+
+_OPINION_POS = {
+    "感谢", "谢谢", "太好了", "棒", "优秀", "喜欢", "满意", "加油", "希望", "机会",
+    "offer", "录用", "通过", "成功", "顺利", "开心", "厉害", "有用", "支持", "推荐",
+    "不错", "给力", "赞", "帮助", "学到",
+}
+_OPINION_NEG = {
+    "难", "焦虑", "压力", "拒", "失败", "凉", "没戏", "垃圾", "坑", "骗", "投诉",
+    "差", "失望", "崩溃", "累", "卷", "内卷", "996", "画饼", "裁员", "被裁",
+    "迷茫", "无助", "害怕", "担心", "郁闷", "烦", "气", "坑人", "虚假",
+}
+
+
+def _opinion_sentiment(text: str) -> str:
+    t = text or ""
+    pos = sum(1 for w in _OPINION_POS if w in t)
+    neg = sum(1 for w in _OPINION_NEG if w in t)
+    if neg > pos:
+        return "negative"
+    if pos > neg:
+        return "positive"
+    return "neutral"
+
+
+@router.get("/opinion")
+async def opinion_overview(
+    days: int = Query(7, ge=1, le=30),
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """舆情看板：情感分布 / 热点关键词 / 风险分布 / 讨论趋势 / 高风险样本。"""
+    from collections import Counter
+    from datetime import datetime, timezone, timedelta
+    from sqlalchemy import func
+    from ...models.models import ChatMessage, ModerationRecord, User
+
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    msgs = (await db.execute(
+        select(ChatMessage).where(
+            ChatMessage.created_at >= since,
+            ChatMessage.message_type == "text",
+            ChatMessage.is_recalled == False,  # noqa: E712
+        ).order_by(ChatMessage.created_at.desc()).limit(2000)
+    )).scalars().all()
+    # 排除 AI 系统账号发言
+    ai_ids = set((await db.execute(select(User.id).where(User.username == "__ai__"))).scalars().all())
+    msgs = [m for m in msgs if m.user_id not in ai_ids]
+
+    sentiment = Counter()
+    corpus_parts: list[str] = []
+    for m in msgs:
+        sentiment[_opinion_sentiment(m.content)] += 1
+        corpus_parts.append(m.content or "")
+
+    # 关键词（jieba，失败则降级为空）
+    keywords: list[dict] = []
+    try:
+        import jieba.analyse  # type: ignore
+        text = " ".join(corpus_parts)[:100000]
+        for kw, weight in jieba.analyse.extract_tags(text, topK=50, withWeight=True):
+            if len(kw) >= 2:
+                keywords.append({"name": kw, "value": round(float(weight) * 1000, 1)})
+    except Exception as exc:  # noqa: BLE001
+        print(f"[opinion] jieba 关键词跳过: {exc}")
+
+    # 风险分布
+    risk_since = (await db.execute(
+        select(ModerationRecord.risk_level, func.count(ModerationRecord.id))
+        .where(ModerationRecord.created_at >= since)
+        .group_by(ModerationRecord.risk_level)
+    )).all()
+    risk = {lvl: cnt for lvl, cnt in risk_since}
+
+    # 讨论趋势（按天）
+    day_counter: Counter = Counter()
+    for m in msgs:
+        if m.created_at:
+            day_counter[m.created_at.date().isoformat()] += 1
+    trend = []
+    from datetime import date
+    for i in range(days - 1, -1, -1):
+        d = (date.today() - timedelta(days=i)).isoformat()
+        trend.append({"date": d, "value": day_counter.get(d, 0)})
+
+    # 高风险样本
+    flagged_rows = (await db.execute(
+        select(ModerationRecord, ChatMessage)
+        .join(ChatMessage, ChatMessage.id == ModerationRecord.message_id)
+        .where(ModerationRecord.risk_level != "normal")
+        .order_by(ModerationRecord.created_at.desc())
+        .limit(10)
+    )).all()
+    flagged = [
+        {
+            "risk_level": r.risk_level,
+            "risk_category": r.risk_category or "",
+            "content": (msg.content or "")[:120],
+            "created_at": str(r.created_at) if r.created_at else None,
+        }
+        for r, msg in flagged_rows
+    ]
+
+    total = sum(sentiment.values()) or 1
+    return {"code": 200, "data": {
+        "total_messages": len(msgs),
+        "days": days,
+        "sentiment": {
+            "positive": sentiment.get("positive", 0),
+            "neutral": sentiment.get("neutral", 0),
+            "negative": sentiment.get("negative", 0),
+        },
+        "positive_ratio": round(sentiment.get("positive", 0) / total * 100, 1),
+        "negative_ratio": round(sentiment.get("negative", 0) / total * 100, 1),
+        "keywords": keywords,
+        "risk": risk,
+        "trend": trend,
+        "flagged": flagged,
+    }}
+
+
+@router.post("/opinion/analyze")
+async def opinion_ai_analyze(
+    days: int = Query(7, ge=1, le=30),
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """基于聚合舆情数据生成 AI 研判（就业心态/风险提示/运营建议）。"""
+    stats = (await opinion_overview(days=days, admin=admin, db=db))["data"]
+    top_kw = "、".join(k["name"] for k in (stats.get("keywords") or [])[:15]) or "（暂无）"
+    s = stats.get("sentiment", {})
+    prompt = (
+        f"你是高校就业中心的舆情分析员。以下是最近 {days} 天学生就业讨论区的数据统计：\n"
+        f"- 总讨论消息：{stats.get('total_messages', 0)} 条\n"
+        f"- 情感分布：正向 {s.get('positive', 0)}、中性 {s.get('neutral', 0)}、负向 {s.get('negative', 0)}"
+        f"（负向占比 {stats.get('negative_ratio', 0)}%）\n"
+        f"- 高频关键词：{top_kw}\n"
+        f"- 风险消息分布：{stats.get('risk', {})}\n\n"
+        "请用中文输出一份简洁的舆情研判，包含三部分，用小标题分点：\n"
+        "1) 学生就业心态总体判断；2) 需要关注的风险与苗头；3) 给就业中心的 2-3 条运营/帮扶建议。"
+        "控制在 350 字以内，务实、不空话。"
+    )
+    try:
+        summary = await llm_service.chat(
+            [{"role": "user", "content": prompt}], temperature=0.5, source="opinion_analysis",
+        )
+    except Exception as exc:  # noqa: BLE001
+        summary = f"AI 研判暂不可用：{exc}"
+    return {"code": 200, "data": {"summary": summary, "stats": stats}}
