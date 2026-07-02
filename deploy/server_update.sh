@@ -135,6 +135,9 @@ cat <<EOF
     index index.html;
     location / { try_files \$uri \$uri/ /index.html; }
 
+    # 无尾斜杠的 /admin 会落到学生端 root，导致管理端白屏
+    location = /admin { return 301 /admin/; }
+
     location /admin/ {
         alias $APP_DIR/admin_frontend/dist/;
         try_files \$uri \$uri/ /admin/index.html;

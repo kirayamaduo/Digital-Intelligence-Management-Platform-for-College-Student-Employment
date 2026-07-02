@@ -866,6 +866,71 @@ def workflow_code_from_agent(agent: Any) -> str | None:
     return None
 
 
+AGENT_TRIGGER_MODES = frozenset({"agent_panel", "chat_mention"})
+
+
+async def ensure_workflow_bound_agent(
+    db: AsyncSession,
+    workflow: WorkflowDefinition,
+    *,
+    sync_trigger_modes: bool = True,
+) -> dict[str, Any] | None:
+    """当工作流开放数字员工/群聊 @ 入口时，自动创建或复用同名绑定数字员工。
+
+    数字员工名称与工作流 name 保持一致，便于群聊里直接 @工作流名称 触发。
+    """
+    modes = list(workflow.trigger_modes or [])
+    if not AGENT_TRIGGER_MODES.intersection(modes):
+        return None
+
+    skill = f"run_workflow:{workflow.code}"
+    candidates = (
+        await db.execute(select(Agent).where(Agent.role_type == "workflow_runner"))
+    ).scalars().all()
+    existing = next((agent for agent in candidates if skill in (agent.skills or [])), None)
+
+    if sync_trigger_modes:
+        changed = False
+        for mode in ("agent_panel", "chat_mention"):
+            if mode not in modes:
+                modes.append(mode)
+                changed = True
+        if changed:
+            workflow.trigger_modes = modes
+
+    agent_name = (workflow.name or workflow.code or "工作流")[:100]
+    prompt = f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。"
+
+    if existing:
+        existing.status = "active"
+        existing.name = agent_name
+        existing.system_prompt = existing.system_prompt or prompt
+        await db.flush()
+        return {
+            "agent_id": existing.id,
+            "agent_name": existing.name,
+            "created": False,
+            "trigger_modes": modes,
+        }
+
+    agent = Agent(
+        name=agent_name,
+        role_type="workflow_runner",
+        system_prompt=prompt,
+        skills=[skill],
+        model="deepseek-chat",
+        status="active",
+    )
+    db.add(agent)
+    await db.flush()
+    return {
+        "agent_id": agent.id,
+        "agent_name": agent.name,
+        "created": True,
+        "trigger_modes": modes,
+    }
+
+
 async def run_agent_bound_workflow(
     db: AsyncSession,
     *,

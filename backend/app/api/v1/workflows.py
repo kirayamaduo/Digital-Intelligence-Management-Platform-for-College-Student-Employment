@@ -11,10 +11,11 @@ from fastapi import APIRouter, Depends
 
 from ...core.security import get_current_user, require_admin
 from ...db.database import get_db
-from ...models.models import Agent as AgentModel, WorkflowDefinition, WorkflowRun
+from ...models.models import WorkflowDefinition, WorkflowRun
 from ...schemas.schemas import ApiResponse
 from ...ai.llm_service import llm_service
 from ...services.workflow_service import (
+    ensure_workflow_bound_agent,
     get_workflow_by_code,
     list_workflows,
     recent_workflow_runs,
@@ -64,8 +65,8 @@ class WorkflowRunRequest(BaseModel):
     input_payload: dict = Field(default_factory=dict)
 
 
-def _workflow_payload(workflow: WorkflowDefinition) -> dict:
-    return {
+def _workflow_payload(workflow: WorkflowDefinition, bound_agent: dict | None = None) -> dict:
+    payload = {
         "id": workflow.id,
         "code": workflow.code,
         "name": workflow.name,
@@ -82,6 +83,22 @@ def _workflow_payload(workflow: WorkflowDefinition) -> dict:
         "created_at": workflow.created_at,
         "updated_at": workflow.updated_at,
     }
+    if bound_agent:
+        payload["bound_agent"] = bound_agent
+        payload["workflow_agents"] = [{
+            "id": bound_agent["agent_id"],
+            "name": bound_agent["agent_name"],
+            "status": "active",
+        }]
+    return payload
+
+
+def _append_agent_bind_message(message: str, bound_agent: dict | None) -> str:
+    if not bound_agent:
+        return message
+    if bound_agent.get("created"):
+        return f"{message}，已自动创建同名数字员工「{bound_agent['agent_name']}」"
+    return f"{message}，已关联数字员工「{bound_agent['agent_name']}」"
 
 
 def _slugify_code(value: str) -> str:
@@ -199,14 +216,15 @@ async def workflows_create(
         status=body.status,
     )
     db.add(workflow)
+    bound_agent = await ensure_workflow_bound_agent(db, workflow)
     await db.commit()
     await db.refresh(workflow)
     gaps = unimplemented_workflow_actions(workflow.definition)
-    message = "工作流已创建"
+    message = _append_agent_bind_message("工作流已创建", bound_agent)
     if gaps:
         names = "、".join(item["name"] or item["id"] for item in gaps[:5])
-        message = f"工作流已创建，但 {len(gaps)} 个节点（如：{names}）尚未接入真实执行逻辑，试运行时会明确标出，建议改用已支持的 action 或后续补充"
-    return ApiResponse(message=message, data={**_workflow_payload(workflow), "unimplemented_actions": gaps})
+        message = f"{message}；但 {len(gaps)} 个节点（如：{names}）尚未接入真实执行逻辑，试运行时会明确标出，建议改用已支持的 action 或后续补充"
+    return ApiResponse(message=message, data={**_workflow_payload(workflow, bound_agent), "unimplemented_actions": gaps})
 
 
 @router.put("/{code}", response_model=ApiResponse)
@@ -226,14 +244,15 @@ async def workflows_update(
             return ApiResponse(code=400, message="系统工作流受保护，不能直接修改类型、来源、状态、触发器、节点定义或图例；请复制为新版本后编辑")
     for field, value in payload.items():
         setattr(workflow, field, value)
+    bound_agent = await ensure_workflow_bound_agent(db, workflow)
     await db.commit()
     await db.refresh(workflow)
     gaps = unimplemented_workflow_actions(workflow.definition)
-    message = "工作流已更新"
+    message = _append_agent_bind_message("工作流已更新", bound_agent)
     if gaps:
         names = "、".join(item["name"] or item["id"] for item in gaps[:5])
-        message = f"工作流已更新，但 {len(gaps)} 个节点（如：{names}）尚未接入真实执行逻辑，试运行时会明确标出"
-    return ApiResponse(message=message, data={**_workflow_payload(workflow), "unimplemented_actions": gaps})
+        message = f"{message}；但 {len(gaps)} 个节点（如：{names}）尚未接入真实执行逻辑，试运行时会明确标出"
+    return ApiResponse(message=message, data={**_workflow_payload(workflow, bound_agent), "unimplemented_actions": gaps})
 
 
 @router.delete("/{code}", response_model=ApiResponse)
@@ -269,39 +288,26 @@ async def workflows_bind_agent(
     if not workflow:
         return ApiResponse(code=404, message="工作流不存在")
 
-    skill = f"run_workflow:{workflow.code}"
-    candidates = (
-        await db.execute(select(AgentModel).where(AgentModel.role_type == "workflow_runner"))
-    ).scalars().all()
-    existing = next((agent for agent in candidates if skill in (agent.skills or [])), None)
-    trigger_modes = list(workflow.trigger_modes or [])
-    changed = False
+    modes = list(workflow.trigger_modes or [])
     for mode in ("agent_panel", "chat_mention"):
-        if mode not in trigger_modes:
-            trigger_modes.append(mode)
-            changed = True
-    if changed:
-        workflow.trigger_modes = trigger_modes
+        if mode not in modes:
+            modes.append(mode)
+    workflow.trigger_modes = modes
 
-    if existing:
-        existing.status = "active"
-        existing.system_prompt = existing.system_prompt or f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。"
-        await db.commit()
-        await db.refresh(existing)
-        return ApiResponse(message="已复用并启用绑定数字员工", data={"agent_id": existing.id, "agent_name": existing.name, "trigger_modes": trigger_modes})
-
-    agent = AgentModel(
-        name=f"{workflow.name}助手"[:80],
-        role_type="workflow_runner",
-        system_prompt=f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。",
-        skills=[skill],
-        model="deepseek-chat",
-        status="active",
-    )
-    db.add(agent)
+    bound_agent = await ensure_workflow_bound_agent(db, workflow, sync_trigger_modes=False)
+    if not bound_agent:
+        return ApiResponse(code=400, message="该工作流未配置数字员工或群聊 @ 触发器，请先添加后再绑定")
     await db.commit()
-    await db.refresh(agent)
-    return ApiResponse(message="已创建绑定数字员工", data={"agent_id": agent.id, "agent_name": agent.name, "trigger_modes": trigger_modes})
+    await db.refresh(workflow)
+    message = "已创建绑定数字员工" if bound_agent.get("created") else "已复用并启用绑定数字员工"
+    return ApiResponse(
+        message=message,
+        data={
+            "agent_id": bound_agent["agent_id"],
+            "agent_name": bound_agent["agent_name"],
+            "trigger_modes": workflow.trigger_modes or [],
+        },
+    )
 
 
 @router.post("/draft", response_model=ApiResponse)
