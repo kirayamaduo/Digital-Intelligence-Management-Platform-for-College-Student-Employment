@@ -43,6 +43,9 @@ SUPPORTED_WORKFLOW_ACTIONS = frozenset({
     "match_cleaning_rule", "clean_record", "quality_gate", "save_cleaned_record",
     "index_knowledge", "create_cleaning_task",
     "probe_network", "classify_network", "generate_recipe", "validate_recipe_step", "persist_recipe",
+    # Agent 生成的数据清洗方案（cleaning_rules.py 动态生成的 workflow_draft）
+    "sample_review", "confirm_plan", "run_internal_cleaning", "handoff_external_cleaning",
+    "inspect_result", "business_sync",
 })
 
 
@@ -1697,6 +1700,129 @@ async def run_configured_workflow(
                 elif action == "noop":
                     step["status"] = "noop"
                     step["output"] = {"note": "该节点为流程占位/收尾节点，按设计不执行真实逻辑"}
+                # ---- Agent 生成的数据清洗方案（cleaning_rules.py 动态生成的 workflow_draft）----
+                # 这类工作流由「清洗方案生成」页面按方案动态生成 5 个节点，与
+                # /api/v1/datacollection/cleaning/workflow/{code}/run 复用同一套真实逻辑，
+                # 保证不管管理员从哪个入口点"试运行"都会真实执行/如实汇报，而不是流程演示。
+                elif action == "sample_review":
+                    from sqlalchemy import or_ as _or_
+                    from ..models.models import OddsCollectedRecord
+                    rows = (
+                        await db.execute(
+                            select(OddsCollectedRecord)
+                            .where(
+                                OddsCollectedRecord.processed == False,  # noqa: E712
+                                _or_(
+                                    OddsCollectedRecord.raw_content.like('%"company"%'),
+                                    OddsCollectedRecord.raw_content.like('%"salary_text"%'),
+                                    OddsCollectedRecord.raw_content.like('%"salary"%'),
+                                    OddsCollectedRecord.raw_content.like('%"education"%'),
+                                ),
+                            )
+                            .order_by(OddsCollectedRecord.id.desc())
+                            .limit(8)
+                        )
+                    ).scalars().all()
+                    context["cleaning_agent_samples"] = rows
+                    step["output"] = {
+                        "pending_count": len(rows),
+                        "preview": [(r.raw_content or "")[:200] for r in rows[:3]],
+                    }
+                elif action == "confirm_plan":
+                    plan = (workflow.definition or {}).get("plan") if isinstance(workflow.definition, dict) else {}
+                    plan = plan or {}
+                    step["output"] = {
+                        "recommended_toolkit": plan.get("recommended_toolkit"),
+                        "summary": plan.get("summary"),
+                        "quality_gates": plan.get("quality_gates"),
+                        "note": "方案已在管理员保存该工作流时确认，此处回显已确认的方案快照",
+                    }
+                elif action == "run_internal_cleaning":
+                    if context["_safe_trial"]:
+                        rows = context.get("cleaning_agent_samples") or []
+                        step["output"] = {
+                            "dry_run": True,
+                            "would_process": len(rows),
+                            "note": "试运行不会真实清洗写库；传 input_payload.commit_write=true 可真实执行一批（最多 100 条）",
+                        }
+                    else:
+                        from sqlalchemy import or_ as _or_
+                        from .data_cleaning_router import create_cleaning_task, job_payload
+                        from .rules_engine import batch_clean_with_rules
+                        from ..models.models import OddsCollectedRecord
+                        rows = (
+                            await db.execute(
+                                select(OddsCollectedRecord)
+                                .where(
+                                    OddsCollectedRecord.processed == False,  # noqa: E712
+                                    _or_(
+                                        OddsCollectedRecord.raw_content.like('%"company"%'),
+                                        OddsCollectedRecord.raw_content.like('%"salary_text"%'),
+                                        OddsCollectedRecord.raw_content.like('%"salary"%'),
+                                        OddsCollectedRecord.raw_content.like('%"education"%'),
+                                    ),
+                                )
+                                .limit(100)
+                            )
+                        ).scalars().all()
+                        input_records = []
+                        for record in rows:
+                            payload = job_payload(record)
+                            if not payload:
+                                record.processed = True
+                                continue
+                            payload["_ods_id"] = record.id
+                            input_records.append(payload)
+                            record.processed = True
+                        if not input_records:
+                            step["output"] = {"total": 0, "cleaned": 0, "note": "当前没有待清洗的岗位类原始记录"}
+                        else:
+                            stats = await batch_clean_with_rules(db, input_records)
+                            stats.pop("fingerprints", None)
+                            context["cleaning_agent_stats"] = stats
+                            gate = stats.get("quality_gate") or {}
+                            if not gate.get("passed", True):
+                                task = await create_cleaning_task(
+                                    db, source_id=None, task_id=None, data_type="job",
+                                    title=f"{workflow.name} 质检复核",
+                                    reason=f"质量门禁未通过：errors {stats.get('errors', 0)}/{stats.get('total', 0)}，rejected {stats.get('rejected_non_job', 0)}",
+                                    samples=stats.get("failed_samples") or stats.get("rejected_samples") or [],
+                                    priority="high",
+                                )
+                                await db.flush()
+                                stats["cleaning_task_id"] = task.id
+                            step["output"] = {
+                                k: stats.get(k) for k in ("total", "cleaned", "duplicates_skipped", "rejected_non_job", "errors", "cleaning_task_id")
+                            }
+                elif action == "handoff_external_cleaning":
+                    definition = workflow.definition if isinstance(workflow.definition, dict) else {}
+                    artifacts = definition.get("artifacts") or {}
+                    plan = definition.get("plan") or {}
+                    step["output"] = {
+                        "execution_mode": "external_handoff",
+                        "recommended_toolkit": plan.get("recommended_toolkit"),
+                        "has_yaml_config": bool(artifacts.get("yaml_config")),
+                        "has_toml_config": bool(artifacts.get("toml_config")),
+                        "has_runner_script": bool(artifacts.get("runner_script")),
+                        "note": "该方案交付到外部批处理工具执行（如 Data-Juicer/Dolma/TextDedup），不在本平台内运行，需下载配置/脚本后在对应环境执行",
+                    }
+                elif action == "inspect_result":
+                    stats = context.get("cleaning_agent_stats")
+                    if not stats:
+                        step["output"] = {"note": "没有可检查的清洗结果（试运行安全模式/外部交付分支，或本批没有可清洗记录）"}
+                    else:
+                        gate = stats.get("quality_gate") or {}
+                        step["output"] = {"quality_gate_passed": gate.get("passed"), "cleaned": stats.get("cleaned"), "errors": stats.get("errors")}
+                elif action == "business_sync":
+                    stats = context.get("cleaning_agent_stats")
+                    if not stats or not stats.get("cleaned"):
+                        step["output"] = {"synced": False, "note": "没有新清洗入库的记录需要回流知识库"}
+                    elif context["_safe_trial"]:
+                        step["output"] = {"synced": False, "dry_run": True, "note": "试运行不会真实回流知识库"}
+                    else:
+                        from .knowledge_index_service import index_jobs
+                        result = await index_jobs(db, limit=max(int(stats.get("cleaned") or 0), 1), only_missing=True)
+                        step["output"] = {"synced": True, "indexed_job_chunks": result}
                 elif str(node.get("type") or "").strip().lower() == "manual":
                     # 未声明具体 action、但节点类型是人工审核类：按设计不自动执行，
                     # 不应算作"未接入真实逻辑"的缺口。

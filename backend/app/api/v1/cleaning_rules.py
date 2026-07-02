@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -211,7 +212,33 @@ def _recommend_toolkit(req: CleaningPlanRequest) -> str:
 
 def _slugify_code(value: str) -> str:
     text = re.sub(r"[^a-zA-Z0-9]+", "_", value.strip().lower()).strip("_")
-    return (text or "cleaning_workflow")[:58]
+    if text:
+        return text[:48]
+    # 纯中文/非 ASCII 标题会被清空，此时用内容哈希兜底，避免所有这类草稿
+    # 都退化成同一个固定 slug（"cleaning_workflow"）而互相覆盖，甚至撞上
+    # 系统受保护工作流的 code。
+    digest = hashlib.md5(value.strip().encode("utf-8")).hexdigest()[:10]
+    return f"draft_{digest}"
+
+
+async def _resolve_draft_workflow_code(db: AsyncSession, base_code: str) -> str:
+    """Pick a code that never silently overwrites a system-protected workflow.
+
+    Falls back to appending an incrementing/hash suffix when `base_code`
+    already belongs to a `system`/`system_protected` workflow definition.
+    """
+    code = base_code[:80]
+    suffix = 0
+    while True:
+        existing = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == code))
+        if not existing:
+            return code
+        definition = existing.definition if isinstance(existing.definition, dict) else {}
+        if existing.workflow_type != "system" and not definition.get("system_protected"):
+            return code
+        suffix += 1
+        digest = hashlib.md5(f"{base_code}:{suffix}".encode("utf-8")).hexdigest()[:6]
+        code = f"{base_code}_{digest}"[:80]
 
 
 def _workflow_code_for_plan(plan: dict) -> str:
@@ -728,6 +755,7 @@ async def save_cleaning_workflow(
 ):
     plan = _attach_workflow_draft(dict(body.plan or {}))
     draft = plan["workflow_draft"]
+    draft["code"] = await _resolve_draft_workflow_code(db, draft["code"])
     workflow = await db.scalar(select(WorkflowDefinition).where(WorkflowDefinition.code == draft["code"]))
     if workflow:
         workflow.name = draft["name"]
