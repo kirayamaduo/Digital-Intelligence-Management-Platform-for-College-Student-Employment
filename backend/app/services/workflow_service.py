@@ -48,6 +48,8 @@ SUPPORTED_WORKFLOW_ACTIONS = frozenset({
     "inspect_result", "business_sync",
 })
 
+AGENT_TRIGGER_MODES = frozenset({"agent_panel", "chat_mention"})
+
 
 def unimplemented_workflow_actions(definition: dict[str, Any] | None) -> list[dict[str, str]]:
     """返回 definition.nodes 里 action 不在 SUPPORTED_WORKFLOW_ACTIONS 里的节点清单
@@ -601,7 +603,10 @@ async def ensure_default_workflows(session_factory: async_sessionmaker[AsyncSess
                     existing.source = spec.get("source") or existing.source or "builtin"
                     existing.version = spec.get("version") or existing.version or "1.0.0"
                     existing.description = spec.get("description") or existing.description or ""
-                    existing.trigger_modes = spec.get("trigger_modes") or existing.trigger_modes
+                    base_modes = list(spec.get("trigger_modes") or [])
+                    prior_modes = list(existing.trigger_modes or [])
+                    preserved = [mode for mode in prior_modes if mode in AGENT_TRIGGER_MODES]
+                    existing.trigger_modes = list(dict.fromkeys([*base_modes, *preserved]))
                     existing.definition = {
                         **spec_definition,
                         "system_protected": True,
@@ -866,7 +871,108 @@ def workflow_code_from_agent(agent: Any) -> str | None:
     return None
 
 
-AGENT_TRIGGER_MODES = frozenset({"agent_panel", "chat_mention"})
+def normalize_mention_content(content: str) -> str:
+    """Normalize full-width @ and trim zero-width chars that break mention matching."""
+    text = (content or "").replace("\uff20", "@")
+    for ch in ("\u200b", "\u200c", "\u200d", "\ufeff"):
+        text = text.replace(ch, "")
+    return text
+
+
+def _agent_mention_aliases(agent: Agent, workflow_name: str | None = None) -> list[str]:
+    aliases: list[str] = []
+    name = str(agent.name or "").strip()
+    wf_name = str(workflow_name or "").strip()
+    if name:
+        aliases.append(name)
+    if wf_name and wf_name not in aliases:
+        aliases.append(wf_name)
+    if name.endswith("助手") and wf_name and wf_name not in aliases:
+        aliases.append(name[:-2])
+    if wf_name and not wf_name.endswith("助手"):
+        legacy = f"{wf_name}助手"
+        if legacy not in aliases:
+            aliases.append(legacy)
+    return aliases
+
+
+def resolve_mentioned_agents(
+    content: str,
+    agents: list[Agent],
+    *,
+    workflow_names: dict[str, str] | None = None,
+) -> list[Agent]:
+    """Resolve @mentioned agents, supporting spaced names and legacy/workflow aliases."""
+    text = normalize_mention_content(content)
+    workflow_names = workflow_names or {}
+    pairs: list[tuple[Agent, str]] = []
+    for agent in agents:
+        code = workflow_code_from_agent(agent)
+        wf_name = workflow_names.get(code or "", None) if code else None
+        for alias in _agent_mention_aliases(agent, wf_name):
+            pairs.append((agent, alias))
+    pairs.sort(key=lambda item: len(item[1]), reverse=True)
+
+    matched: list[Agent] = []
+    seen: set[int] = set()
+    for agent, alias in pairs:
+        if agent.id in seen:
+            continue
+        if f"@{alias}" in text:
+            matched.append(agent)
+            seen.add(agent.id)
+    return matched
+
+
+def strip_mention_tokens(
+    content: str,
+    agents: list[Agent],
+    *,
+    workflow_names: dict[str, str] | None = None,
+) -> str:
+    text = normalize_mention_content(content)
+    workflow_names = workflow_names or {}
+    for agent in agents:
+        code = workflow_code_from_agent(agent)
+        wf_name = workflow_names.get(code or "", None) if code else None
+        for alias in _agent_mention_aliases(agent, wf_name):
+            text = text.replace(f"@{alias}", "")
+    text = re.sub(r"@\S+", "", text).strip()
+    return text or "你好"
+
+
+async def sync_workflow_runner_agents(db: AsyncSession) -> int:
+    """Keep workflow-bound agents aligned with workflow names/triggers after restarts."""
+    agents = (
+        await db.execute(select(Agent).where(Agent.role_type == "workflow_runner"))
+    ).scalars().all()
+    changed = 0
+    for agent in agents:
+        code = workflow_code_from_agent(agent)
+        if not code:
+            continue
+        workflow = await get_workflow_by_code(db, code)
+        if not workflow:
+            continue
+        desired_name = (workflow.name or workflow.code or "工作流")[:100]
+        if agent.name != desired_name:
+            agent.name = desired_name
+            changed += 1
+        modes = list(workflow.trigger_modes or [])
+        mode_changed = False
+        for mode in ("agent_panel", "chat_mention"):
+            if mode not in modes:
+                modes.append(mode)
+                mode_changed = True
+        if mode_changed:
+            workflow.trigger_modes = modes
+            changed += 1
+        if agent.status != "active":
+            agent.status = "active"
+            changed += 1
+    if changed:
+        await db.flush()
+    return changed
 
 
 async def ensure_workflow_bound_agent(
@@ -900,6 +1006,10 @@ async def ensure_workflow_bound_agent(
 
     agent_name = (workflow.name or workflow.code or "工作流")[:100]
     prompt = f"你是工作流《{workflow.name}》的数字员工入口。收到用户需求后调用绑定工作流，并用工作流结果回答。"
+
+    # 开放群聊/数字员工入口的工作流必须能实际运行；草稿状态下 @ 会提示「未启用」。
+    if workflow.status == "draft":
+        workflow.status = "active"
 
     if existing:
         existing.status = "active"

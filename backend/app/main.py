@@ -249,10 +249,15 @@ async def lifespan(app: FastAPI):
 
     # 启动数据采集定时调度器（按数据源 frequency 自动采集）
     try:
-        from .services.workflow_service import ensure_default_workflows
+        from .services.workflow_service import ensure_default_workflows, sync_workflow_runner_agents
         added = await ensure_default_workflows(async_session_factory)
         if added:
             print(f"default workflows added: {added}")
+        async with async_session_factory() as session:
+            synced = await sync_workflow_runner_agents(session)
+            if synced:
+                await session.commit()
+                print(f"workflow-runner agents synced: {synced}")
     except Exception as e:
         print(f"default workflow init warning: {e}")
 
@@ -497,6 +502,12 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
 
                 # --- @数字员工 检测（群聊专用，仅对文本消息生效）---
                 mentions = re.findall(r"@(\S+)", content) if content else []
+                if mentions and is_single:
+                    await manager.broadcast(room_id, {
+                        "type": "system",
+                        "content": "群聊 @ 数字员工仅在「讨论群」中可用，请切换到群聊后再 @。",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    })
                 if mentions and not is_single:
                     try:
                         async with async_session_factory() as session:
@@ -505,24 +516,41 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
                                     select(AgentModel).where(AgentModel.status == "active")
                                 )
                             ).scalars().all()
+                            from .services.workflow_service import (
+                                get_workflow_by_code,
+                                normalize_mention_content,
+                                resolve_mentioned_agents,
+                                strip_mention_tokens,
+                                workflow_code_from_agent,
+                            )
+                            workflow_names: dict[str, str] = {}
+                            for agent in rows:
+                                code = workflow_code_from_agent(agent)
+                                if not code or code in workflow_names:
+                                    continue
+                                workflow = await get_workflow_by_code(session, code)
+                                if workflow:
+                                    workflow_names[code] = workflow.name
 
                         from .ai.multi_agent import collaborate, is_team_trigger
                         from .ai.request_context import set_request_context
 
+                        normalized_content = normalize_mention_content(content)
                         # @团队 / @全体 → 自动组队：由协调员从面向用户的在岗员工里挑选（排除后台审核员）
                         team_mode = is_team_trigger(mentions)
                         if team_mode:
                             candidates = [a for a in rows if a.role_type != "safety_auditor"]
                         else:
-                            candidates = [a for a in rows if f"@{a.name}" in content]
+                            candidates = resolve_mentioned_agents(
+                                normalized_content,
+                                rows,
+                                workflow_names=workflow_names,
+                            )
                         if not candidates:
-                            await manager.broadcast(room_id, {"type": "system", "content": "未找到可用的AI助手", "timestamp": datetime.now(timezone.utc).isoformat()})
+                            await manager.broadcast(room_id, {"type": "system", "content": "未找到可用的AI助手（请 @ 数字员工全名，或点击上方快捷 @ 按钮）", "timestamp": datetime.now(timezone.utc).isoformat()})
                             continue
 
-                        question = content
-                        for a in rows:
-                            question = question.replace(f"@{a.name}", "")
-                        question = re.sub(r"@\S+", "", question).strip() or "你好"
+                        question = strip_mention_tokens(normalized_content, rows, workflow_names=workflow_names)
 
                         set_request_context(user_id, room_id, "chat")
                         name_to_id = {a.name: a.id for a in rows}

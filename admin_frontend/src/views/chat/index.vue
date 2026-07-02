@@ -347,6 +347,7 @@ async function inviteUser(userId: number) {
 
 async function selectRoom(room: any) {
   currentRoom.value = room
+  await fetchAgents()
   messages.value = []
   roomMembers.value = []
   if (ws) {
@@ -560,7 +561,7 @@ onMounted(() => {
   fetchUserProfile()
   fetchAllUsers()
   fetchAgents()
-  agentsTimer = window.setInterval(fetchAgents, 30000)
+  agentsTimer = window.setInterval(fetchAgents, 10000)
   if (authStore.user?.id) currentUserId.value = authStore.user.id
 })
 

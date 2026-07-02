@@ -263,6 +263,7 @@ async function fetchAgents() {
 
 async function selectGroup(room: any) {
   current.value = { id: room.id, title: room.name, description: room.description, isSingle: false, is_member: room.is_member }
+  await fetchAgents()
   await openRoom(room.id, false)
 }
 async function selectDirect(c: any) {
