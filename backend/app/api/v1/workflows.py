@@ -19,6 +19,7 @@ from ...services.workflow_service import (
     list_workflows,
     recent_workflow_runs,
     run_workflow_by_code,
+    unimplemented_workflow_actions,
     workflow_is_system_protected,
 )
 
@@ -60,6 +61,7 @@ class WorkflowRunRequest(BaseModel):
     query: str
     trigger_mode: str = "agent_panel"
     room_id: int | None = None
+    input_payload: dict = Field(default_factory=dict)
 
 
 def _workflow_payload(workflow: WorkflowDefinition) -> dict:
@@ -199,7 +201,12 @@ async def workflows_create(
     db.add(workflow)
     await db.commit()
     await db.refresh(workflow)
-    return ApiResponse(message="工作流已创建", data=_workflow_payload(workflow))
+    gaps = unimplemented_workflow_actions(workflow.definition)
+    message = "工作流已创建"
+    if gaps:
+        names = "、".join(item["name"] or item["id"] for item in gaps[:5])
+        message = f"工作流已创建，但 {len(gaps)} 个节点（如：{names}）尚未接入真实执行逻辑，试运行时会明确标出，建议改用已支持的 action 或后续补充"
+    return ApiResponse(message=message, data={**_workflow_payload(workflow), "unimplemented_actions": gaps})
 
 
 @router.put("/{code}", response_model=ApiResponse)
@@ -221,7 +228,12 @@ async def workflows_update(
         setattr(workflow, field, value)
     await db.commit()
     await db.refresh(workflow)
-    return ApiResponse(message="工作流已更新", data=_workflow_payload(workflow))
+    gaps = unimplemented_workflow_actions(workflow.definition)
+    message = "工作流已更新"
+    if gaps:
+        names = "、".join(item["name"] or item["id"] for item in gaps[:5])
+        message = f"工作流已更新，但 {len(gaps)} 个节点（如：{names}）尚未接入真实执行逻辑，试运行时会明确标出"
+    return ApiResponse(message=message, data={**_workflow_payload(workflow), "unimplemented_actions": gaps})
 
 
 @router.delete("/{code}", response_model=ApiResponse)
@@ -309,9 +321,23 @@ async def workflows_draft(
                     "你是工作流生成器。请根据管理员需求输出一个 JSON 对象，字段必须包含："
                     "code,name,workflow_type,source,version,description,trigger_modes,definition,mermaid,status。"
                     "definition.nodes 使用 {id,name,type,action}，definition.edges 使用二维数组。"
-                    "action 只能使用这些安全动作：trigger,load_persona,rag_search,match_jobs,llm,"
-                    "record_event,process_persona,notify_user,output,noop。"
-                    "需要真正自动执行时，尽量用这些 action 串起完整业务闭环。"
+                    "action 必须从下面这份【已接入真实执行逻辑】的安全动作里选，"
+                    "不要发明新的 action 名字（发明的动作在运行时会被明确标记为「未接入真实逻辑」）：\n"
+                    "- 通用：trigger, llm, output, noop（noop 仅用于占位/收尾节点，不要滥用）\n"
+                    "- 用户与画像：load_resume, load_persona, load_target_job, process_persona, "
+                    "persona_ingest, persona_route, persona_extract_chat, persona_extract_search, "
+                    "persona_extract_resume, persona_normalize, persona_merge, persona_sync\n"
+                    "- 检索/推荐：rag_search, match_jobs, intent_classify\n"
+                    "- 简历：optimize_resume, save_resume_feedback\n"
+                    "- 事件与通知：record_event, notify_user, admin_observe\n"
+                    "- 风控与审核：risk_control, moderation_rule_scan, classify_risk, create_moderation_record, "
+                    "admin_review（type 设为 manual，代表人工审核环节，按设计不会被自动执行，不要指望它自动跑通）\n"
+                    "- 知识库向量化：chunk_knowledge, embed_chunks, save_vectors, mark_retry\n"
+                    "- 数据清洗：match_cleaning_rule, clean_record, quality_gate, save_cleaned_record, "
+                    "index_knowledge, create_cleaning_task\n"
+                    "- 反反爬：probe_network, classify_network, generate_recipe, validate_recipe_step, persist_recipe\n"
+                    "请尽量选用上面这些动作把需求串成一个真正会执行的闭环；如果需求确实超出这些动作能表达的范围，"
+                    "才允许使用 noop 并在该节点的 name 里如实说明还差什么能力，不要用 noop 敷衍本可以映射到已有动作的步骤。"
                     "mermaid 只使用 Mermaid flowchart LR。不要输出 Markdown。"
                     f"\n管理员需求：{prompt}\n工作流类型：{body.workflow_type}\n触发方式：{body.trigger_modes}"
                 ),
@@ -328,10 +354,16 @@ async def workflows_draft(
                 parsed.setdefault("source", "agent_generated")
                 parsed.setdefault("version", "0.1.0")
                 parsed.setdefault("status", "draft")
-                return ApiResponse(message="已生成工作流草稿", data=parsed)
+                gaps = unimplemented_workflow_actions(parsed.get("definition"))
+                message = "已生成工作流草稿"
+                if gaps:
+                    names = "、".join(item["name"] or item["id"] for item in gaps[:5])
+                    message = f"已生成工作流草稿，但 {len(gaps)} 个节点（如：{names}）AI 用了未接入真实逻辑的 action，建议改用受支持的 action 或人工调整后再保存"
+                return ApiResponse(message=message, data={**parsed, "unimplemented_actions": gaps})
     except Exception as exc:  # noqa: BLE001
         draft["definition"]["agent_warning"] = f"AI 草稿生成失败，已使用结构化模板：{exc}"
-    return ApiResponse(message="已生成工作流草稿", data=draft)
+    gaps = unimplemented_workflow_actions(draft.get("definition"))
+    return ApiResponse(message="已生成工作流草稿", data={**draft, "unimplemented_actions": gaps})
 
 
 @router.post("/{code}/run", response_model=ApiResponse)
@@ -352,6 +384,7 @@ async def workflows_run(
             query=query,
             trigger_mode=body.trigger_mode,
             room_id=body.room_id,
+            input_payload=body.input_payload,
         )
         run_message = result.get("run_message") if isinstance(result, dict) else None
         return ApiResponse(message=run_message or "success", data=result)

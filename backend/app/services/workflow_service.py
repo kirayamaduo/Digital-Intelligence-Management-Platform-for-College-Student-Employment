@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..ai.llm_service import llm_service
@@ -23,6 +23,45 @@ from ..models.models import (
 from .knowledge_index_service import search_knowledge
 from .notification_service import notify
 from .user_event_service import process_user_events, record_user_event
+
+
+# 通用节点执行器（run_configured_workflow）里已经接入真实逻辑的 action 全集，
+# 供创建/更新工作流时做前置校验用：不在这个集合里的 action（noop 除外）意味着
+# 试运行时会被标记为「未接入真实逻辑」，应该在保存草稿阶段就提示管理员，而不是等
+# 点了试运行才发现。manual 类型节点即使没有专属 action 也会被识别为人工审核环节，
+# 不算「未接入」。
+SUPPORTED_WORKFLOW_ACTIONS = frozenset({
+    "trigger", "llm", "output", "noop",
+    "load_resume", "load_persona", "load_target_job", "process_persona",
+    "persona_ingest", "persona_route", "persona_extract_chat", "persona_extract_search",
+    "persona_extract_resume", "persona_normalize", "persona_merge", "persona_sync",
+    "rag_search", "match_jobs", "intent_classify",
+    "optimize_resume", "save_resume_feedback",
+    "record_event", "notify_user", "admin_observe",
+    "risk_control", "moderation_rule_scan", "classify_risk", "create_moderation_record", "admin_review",
+    "chunk_knowledge", "embed_chunks", "save_vectors", "mark_retry",
+    "match_cleaning_rule", "clean_record", "quality_gate", "save_cleaned_record",
+    "index_knowledge", "create_cleaning_task",
+    "probe_network", "classify_network", "generate_recipe", "validate_recipe_step", "persist_recipe",
+})
+
+
+def unimplemented_workflow_actions(definition: dict[str, Any] | None) -> list[dict[str, str]]:
+    """返回 definition.nodes 里 action 不在 SUPPORTED_WORKFLOW_ACTIONS 里的节点清单
+    （manual 类型节点视为按设计的人工环节，不计入）。用于创建/更新工作流时提前提示。"""
+    nodes = definition.get("nodes") if isinstance(definition, dict) else []
+    if not isinstance(nodes, list):
+        return []
+    gaps = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("type") or "").strip().lower() == "manual":
+            continue
+        action = _node_action(node)
+        if action not in SUPPORTED_WORKFLOW_ACTIONS:
+            gaps.append({"id": str(node.get("id") or ""), "name": str(node.get("name") or ""), "action": action})
+    return gaps
 
 
 POLICY_JOB_WORKFLOW_CODE = "policy_job_recommend_coze_v1"
@@ -46,16 +85,19 @@ ANTI_CRAWL_MERMAID = """flowchart TD
 ANTI_CRAWL_DEFINITION = {
     "system_scope": ANTI_CRAWL_WORKFLOW_CODE,
     "nodes": [
-        {"id": "probe", "name": "直连/代理探测", "type": "service"},
-        {"id": "classify", "name": "分类：登录墙/反爬/网络不可达/正常", "type": "rule"},
-        {"id": "llm_recipe", "name": "AI 生成抓取配方", "type": "llm"},
-        {"id": "validate", "name": "配方验证", "type": "service"},
-        {"id": "persist", "name": "保存配方 + 运行记录", "type": "service"},
+        {"id": "probe", "name": "直连/代理探测", "type": "service", "action": "probe_network"},
+        {"id": "classify", "name": "分类：登录墙/反爬/网络不可达/正常", "type": "rule", "action": "classify_network"},
+        {"id": "llm_recipe", "name": "AI 生成抓取配方", "type": "llm", "action": "generate_recipe"},
+        {"id": "validate", "name": "配方验证", "type": "service", "action": "validate_recipe_step"},
+        {"id": "persist", "name": "保存配方 + 运行记录", "type": "service", "action": "persist_recipe"},
     ],
     "edges": [["probe", "classify"], ["classify", "llm_recipe"], ["llm_recipe", "validate"], ["validate", "persist"]],
     "notes": (
-        "由 backend/app/services/anti_crawl_service.py 直接执行（不走通用节点执行器），"
-        "此定义仅用于在工作流管理界面展示与审计，运行记录见 WorkflowRun。"
+        "由 backend/app/services/anti_crawl_service.py 的真实探测/配方/验证函数执行。"
+        "新增数据源/重新检测时走 datacollection.py 的完整闭环；在工作流管理界面点「试运行」时，"
+        "通用节点执行器会调用同一批函数对 input.url（默认取一个近期网络不可达的数据源，没有则用示例地址）"
+        "做一次真实探测，只有分类结果为 anti_bot 时才会真正调用 AI 生成配方并验证；"
+        "写回具体数据源配置需显式传 input.source_id + input.persist=true，避免误改生产配置。"
         "只生成受限字段的抓取配方（Header/Cookie/是否需浏览器/等待选择器），不生成可执行代码；"
         "对登录墙站点直接拒绝创建，对验证码/强风控站点如实报告是否可绕过。"
     ),
@@ -76,15 +118,15 @@ POLICY_JOB_MERMAID = """flowchart LR
 POLICY_JOB_DEFINITION = {
     "imported_from": "coze_project_20260629_174351",
     "nodes": [
-        {"id": "intent_classifier", "name": "意图识别", "type": "llm"},
-        {"id": "persona_loader", "name": "读取当前用户画像", "type": "service"},
-        {"id": "rag_retriever", "name": "RAG 检索", "type": "service"},
-        {"id": "match_scorer", "name": "匹配评分", "type": "service"},
-        {"id": "recommendation_generator", "name": "生成建议", "type": "llm"},
-        {"id": "risk_controller", "name": "风险控制", "type": "rule"},
-        {"id": "event_sinker", "name": "事件沉淀", "type": "service"},
-        {"id": "persona_updater", "name": "画像更新", "type": "workflow"},
-        {"id": "admin_observer", "name": "管理端观测", "type": "service"},
+        {"id": "intent_classifier", "name": "意图识别", "type": "llm", "action": "intent_classify"},
+        {"id": "persona_loader", "name": "读取当前用户画像", "type": "service", "action": "load_persona"},
+        {"id": "rag_retriever", "name": "RAG 检索", "type": "service", "action": "rag_search"},
+        {"id": "match_scorer", "name": "匹配评分", "type": "service", "action": "match_jobs"},
+        {"id": "recommendation_generator", "name": "生成建议", "type": "llm", "action": "llm"},
+        {"id": "risk_controller", "name": "风险控制", "type": "rule", "action": "risk_control"},
+        {"id": "event_sinker", "name": "事件沉淀", "type": "service", "action": "record_event"},
+        {"id": "persona_updater", "name": "画像更新", "type": "workflow", "action": "process_persona"},
+        {"id": "admin_observer", "name": "管理端观测", "type": "service", "action": "admin_observe"},
     ],
     "edges": [
         ["intent_classifier", "persona_loader"],
@@ -128,14 +170,14 @@ PERSONA_MATRIX_DEFINITION = {
     "system_protected": True,
     "system_scope": "persona_event_processing",
     "nodes": [
-        {"id": "event_ingestion", "name": "业务事件采集", "type": "service"},
-        {"id": "noise_filter", "name": "事件清洗与去噪", "type": "rule"},
-        {"id": "chat_parser", "name": "聊天意图抽取", "type": "llm"},
-        {"id": "search_parser", "name": "搜索偏好抽取", "type": "llm"},
-        {"id": "resume_parser", "name": "简历能力抽取", "type": "llm"},
-        {"id": "matrix_normalizer", "name": "标签矩阵归一", "type": "service"},
-        {"id": "persona_merger", "name": "画像置信合并", "type": "workflow"},
-        {"id": "business_sync", "name": "业务侧可见", "type": "service"},
+        {"id": "event_ingestion", "name": "业务事件采集", "type": "service", "action": "persona_ingest"},
+        {"id": "noise_filter", "name": "事件清洗与去噪", "type": "rule", "action": "persona_route"},
+        {"id": "chat_parser", "name": "聊天意图抽取", "type": "llm", "action": "persona_extract_chat"},
+        {"id": "search_parser", "name": "搜索偏好抽取", "type": "llm", "action": "persona_extract_search"},
+        {"id": "resume_parser", "name": "简历能力抽取", "type": "llm", "action": "persona_extract_resume"},
+        {"id": "matrix_normalizer", "name": "标签矩阵归一", "type": "service", "action": "persona_normalize"},
+        {"id": "persona_merger", "name": "画像置信合并", "type": "workflow", "action": "persona_merge"},
+        {"id": "business_sync", "name": "业务侧可见", "type": "service", "action": "persona_sync"},
     ],
     "edges": [
         ["event_ingestion", "noise_filter"],
@@ -854,25 +896,15 @@ def _node_label(node: dict[str, Any]) -> str:
 
 
 def _node_action(node: dict[str, Any]) -> str:
-    explicit = str(node.get("action") or node.get("operation") or node.get("type") or "").strip().lower()
-    label = _node_label(node)
-    if explicit in {
-        "trigger",
-        "load_persona",
-        "rag_search",
-        "match_jobs",
-        "llm",
-        "record_event",
-        "process_persona",
-        "notify_user",
-        "load_resume",
-        "load_target_job",
-        "optimize_resume",
-        "save_resume_feedback",
-        "output",
-        "noop",
-    }:
+    """节点声明的 action 永远优先：只要作者/AI 显式写了 action，就直接采用，
+    绝不允许标签关键词猜测去覆盖它（历史上曾出现 action=match_cleaning_rule 被
+    "match" 关键词误判成 match_jobs 的 bug）。只有完全没声明 action 时才走
+    id/name/type 的关键词猜测作为兜底。"""
+    explicit = str(node.get("action") or node.get("operation") or "").strip().lower()
+    if explicit:
         return explicit
+    node_type = str(node.get("type") or "").strip().lower()
+    label = _node_label(node)
     if "画像" in label or "persona" in label:
         if any(word in label for word in ("更新", "写回", "updat", "process", "merge")):
             return "process_persona"
@@ -887,11 +919,11 @@ def _node_action(node: dict[str, Any]) -> str:
         return "record_event"
     if "输出" in label or "output" in label or "结果" in label:
         return "output"
-    if explicit == "llm" or "ai" in label or "分析" in label or "生成" in label:
+    if node_type == "llm" or "ai" in label or "分析" in label or "生成" in label:
         return "llm"
-    if explicit in {"service", "workflow", "rule"}:
+    if node_type in {"service", "workflow", "rule"}:
         return "noop"
-    return explicit or "noop"
+    return node_type or "noop"
 
 
 def _ordered_nodes(definition: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1155,6 +1187,11 @@ async def run_configured_workflow(
         if not user:
             raise ValueError("user not found")
         context["user"] = {"id": user.id, "username": user.username, "major": user.major}
+        # 管理端「试运行」默认是安全演示模式：真实调用只读/探测类逻辑，涉及写库
+        # （封禁真实数据、写入 DWD、回写用户画像、保存数据源配方等）的动作默认只
+        # 报告"如果真实执行会发生什么"，需显式传 input_payload.commit_write=true
+        # 才会真正落库，避免管理员随手点一下试运行就产生真实业务副作用。
+        context["_safe_trial"] = trigger_mode == "admin_manual" and not bool((input_payload or {}).get("commit_write"))
 
         for node in nodes:
             node_started = datetime.now(timezone.utc)
@@ -1305,8 +1342,368 @@ async def run_configured_workflow(
                     step["output"] = {"notification_id": notification.id if notification else None}
                 elif action == "output":
                     step["output"] = {"ready": True}
+                # ---- 知识库切片/向量化闭环（knowledge_vectorization_loop_v1）----
+                elif action == "chunk_knowledge":
+                    from .knowledge_index_service import chunk_text
+                    sample_text = str((input_payload or {}).get("text") or query or "").strip()
+                    if not sample_text:
+                        sample_text = "示例文本：用于演示知识库切片逻辑的最小样例，实际运行时来自岗位/资讯/清洗后数据。"
+                    chunks = chunk_text(
+                        sample_text,
+                        chunk_size=int(node.get("chunk_size") or 900),
+                        overlap=int(node.get("overlap") or 120),
+                    )
+                    context["knowledge_chunk_preview"] = chunks
+                    step["output"] = {"chunk_count": len(chunks), "preview": chunks[:2]}
+                elif action == "embed_chunks":
+                    from ..ai.vector_store import embed_text
+                    sample = (context.get("knowledge_chunk_preview") or [str((input_payload or {}).get("text") or query or "示例文本")])[0]
+                    vector, backend = await embed_text(sample)
+                    step["output"] = {"dim": len(vector), "backend": backend}
+                elif action == "save_vectors":
+                    from .knowledge_index_service import index_all_pending, knowledge_stats
+                    if context["_safe_trial"]:
+                        stats = await knowledge_stats(db)
+                        step["output"] = {
+                            "dry_run": True,
+                            "current_stats": stats,
+                            "note": "试运行默认只读，不写入知识向量表；传 input_payload.commit_write=true 可真实索引一批未入库数据",
+                        }
+                    else:
+                        result = await index_all_pending(db, limit_each=int(node.get("limit_each") or 5))
+                        step["output"] = {"dry_run": False, "indexed": result}
+                elif action == "mark_retry":
+                    from .knowledge_index_service import knowledge_stats
+                    stats = await knowledge_stats(db)
+                    pending = max(int(stats.get("total_chunks") or 0) - int(stats.get("total_vectors") or 0), 0)
+                    step["output"] = {"pending_retry": pending, "stats": stats}
+                # ---- 内容安全审核闭环（content_moderation_workflow_v1）----
+                elif action == "moderation_rule_scan":
+                    from .moderation_service import analyze_content_safety
+                    scan_text = str((input_payload or {}).get("content") or query or "")
+                    result = analyze_content_safety(scan_text, source=str((input_payload or {}).get("source") or "workflow_trial"))
+                    context["moderation_result"] = result
+                    step["output"] = {"matched_rules": result.get("matched_rules"), "risk_level": result.get("risk_level")}
+                elif action == "classify_risk":
+                    result = context.get("moderation_result") or {}
+                    step["output"] = {
+                        "risk_level": result.get("risk_level"),
+                        "risk_category": result.get("risk_category"),
+                        "confidence": result.get("confidence"),
+                    }
+                elif action == "create_moderation_record":
+                    from ..models.models import ModerationRecord
+                    result = context.get("moderation_result") or {}
+                    message_id = (input_payload or {}).get("message_id")
+                    if result.get("risk_level", "normal") == "normal":
+                        step["output"] = {"created": False, "reason": "本次内容未命中风险规则，无需入库"}
+                    elif message_id and not context["_safe_trial"]:
+                        record = ModerationRecord(
+                            message_id=int(message_id),
+                            risk_level=result.get("risk_level", "low"),
+                            risk_category=result.get("risk_category", ""),
+                            analysis=result.get("analysis", ""),
+                        )
+                        db.add(record)
+                        await db.flush()
+                        step["output"] = {"created": True, "moderation_record_id": record.id}
+                    else:
+                        step["output"] = {
+                            "created": False,
+                            "dry_run": True,
+                            "would_create": {"risk_level": result.get("risk_level"), "risk_category": result.get("risk_category")},
+                            "note": "试运行/未提供真实 message_id，不写入审核记录；真实聊天消息命中规则时由 main.py 自动落库",
+                        }
+                elif action == "admin_review":
+                    from ..models.models import ModerationRecord
+                    pending_count = await db.scalar(select(func.count(ModerationRecord.id)).where(ModerationRecord.reviewed == False))
+                    step["status"] = "manual_pending"
+                    step["output"] = {
+                        "pending_count": int(pending_count or 0),
+                        "note": "该节点是人工审核环节，按设计不自动执行，请到「内容审核」页处理待审记录",
+                    }
+                # ---- 数据清洗与标准化流水线（clean_internal_job_pipeline_cleaning_workflow）----
+                elif action == "match_cleaning_rule":
+                    from .data_cleaning_router import classify_raw_record, job_payload
+                    from ..models.models import OddsCollectedRecord
+                    record_id = (input_payload or {}).get("record_id")
+                    record = await db.get(OddsCollectedRecord, int(record_id)) if record_id else None
+                    if not record:
+                        record = (
+                            await db.execute(
+                                select(OddsCollectedRecord)
+                                .where(OddsCollectedRecord.processed == False)  # noqa: E712
+                                .order_by(OddsCollectedRecord.id.desc())
+                                .limit(1)
+                            )
+                        ).scalar_one_or_none()
+                    if not record:
+                        step["output"] = {"matched": None, "note": "当前没有待清洗的 ODS 原始记录可供演示"}
+                    else:
+                        data_type = classify_raw_record(record)
+                        context["cleaning_record"] = record
+                        context["cleaning_data_type"] = data_type
+                        context["cleaning_payload"] = job_payload(record) if data_type == "job" else None
+                        step["output"] = {"ods_id": record.id, "data_type": data_type}
+                elif action == "clean_record":
+                    from .rules_engine import clean_with_rules
+                    payload = context.get("cleaning_payload")
+                    if not payload:
+                        step["output"] = {"cleaned": False, "note": "当前样例不是可清洗的岗位记录（data_type != job）"}
+                    else:
+                        cleaned = await clean_with_rules(
+                            db,
+                            title=payload.get("title", ""),
+                            company=payload.get("company", ""),
+                            salary_text=payload.get("salary_text") or payload.get("salary", ""),
+                            city=payload.get("city", ""),
+                            education=payload.get("education", ""),
+                            experience=payload.get("experience", ""),
+                            source=payload.get("source", ""),
+                            source_url=payload.get("source_url", ""),
+                        )
+                        context["cleaned_record"] = cleaned
+                        step["output"] = {
+                            "title": cleaned["title"], "company": cleaned["company"],
+                            "city": cleaned["city"], "category": cleaned["category"],
+                        }
+                elif action == "quality_gate":
+                    from .cleaner import dwd_record_exists, looks_like_job
+                    cleaned = context.get("cleaned_record")
+                    if not cleaned:
+                        step["output"] = {"passed": None, "note": "无清洗结果可供质检"}
+                    else:
+                        is_job = looks_like_job(
+                            cleaned.get("title", ""),
+                            category=cleaned.get("category", ""),
+                            salary_min=cleaned.get("salary_min"),
+                            salary_max=cleaned.get("salary_max"),
+                            experience=cleaned.get("experience", ""),
+                            education=cleaned.get("education", ""),
+                            company=cleaned.get("company", ""),
+                            source=cleaned.get("source", ""),
+                        )
+                        is_dup = (
+                            await dwd_record_exists(db, cleaned.get("title", ""), cleaned.get("company", ""), cleaned.get("city", ""))
+                            if is_job else False
+                        )
+                        context["quality_gate_passed"] = bool(is_job and not is_dup)
+                        step["output"] = {"looks_like_job": is_job, "is_duplicate": is_dup, "passed": context["quality_gate_passed"]}
+                elif action == "save_cleaned_record":
+                    cleaned = context.get("cleaned_record")
+                    passed = context.get("quality_gate_passed")
+                    if not cleaned or not passed:
+                        step["output"] = {"saved": False, "reason": "未通过质量门禁或无清洗结果，不写入 DWD"}
+                    elif context["_safe_trial"]:
+                        step["output"] = {
+                            "saved": False, "dry_run": True,
+                            "would_save": {k: cleaned.get(k) for k in ("title", "company", "city", "category")},
+                        }
+                    else:
+                        from ..models.models import DwdJobPost
+                        dwd = DwdJobPost(
+                            title=cleaned["title"], company=cleaned["company"],
+                            salary_min=cleaned["salary_min"], salary_max=cleaned["salary_max"],
+                            city=cleaned["city"], education=cleaned["education"], experience=cleaned["experience"],
+                            category=cleaned["category"], description=cleaned.get("description", ""),
+                            source=cleaned["source"], source_url=cleaned.get("source_url", ""),
+                        )
+                        db.add(dwd)
+                        await db.flush()
+                        cleaning_record = context.get("cleaning_record")
+                        if cleaning_record:
+                            cleaning_record.processed = True
+                        context["saved_dwd_id"] = dwd.id
+                        step["output"] = {"saved": True, "dwd_id": dwd.id}
+                elif action == "index_knowledge":
+                    from .knowledge_index_service import index_document, job_text
+                    from ..models.models import DwdJobPost
+                    dwd_id = context.get("saved_dwd_id")
+                    if not dwd_id:
+                        step["output"] = {"indexed": False, "note": "没有新写入的 DWD 记录需要回流知识库"}
+                    else:
+                        dwd = await db.get(DwdJobPost, dwd_id)
+                        count = await index_document(
+                            db, source_type="job", source_id=dwd.id, title=dwd.title,
+                            text=job_text(dwd), source_url=dwd.source_url or "",
+                        )
+                        step["output"] = {"indexed": True, "chunk_count": count}
+                elif action == "create_cleaning_task":
+                    from .data_cleaning_router import create_cleaning_task, samples_from_records
+                    cleaning_record = context.get("cleaning_record")
+                    passed = context.get("quality_gate_passed")
+                    if passed or not cleaning_record:
+                        step["output"] = {"created": False, "note": "质量门禁通过或没有样例记录，无需转人工清洗任务"}
+                    elif context["_safe_trial"]:
+                        step["output"] = {"created": False, "dry_run": True, "note": "试运行不会真的写入清洗任务队列"}
+                    else:
+                        task = await create_cleaning_task(
+                            db,
+                            source_id=cleaning_record.source_id,
+                            task_id=cleaning_record.task_id,
+                            data_type=context.get("cleaning_data_type") or "unknown",
+                            title=f"清洗任务-ODS#{cleaning_record.id}",
+                            reason="质量门禁未通过（工作流试运行触发）",
+                            samples=samples_from_records([cleaning_record], limit=1),
+                        )
+                        await db.flush()
+                        step["output"] = {"created": True, "cleaning_task_id": task.id}
+                # ---- 数据源 AI 反反爬脚本生成（anti_crawl_recipe_generation_v1）----
+                elif action == "probe_network":
+                    from .anti_crawl_service import probe_source
+                    from ..models.models import DataSource
+                    target_url = str((input_payload or {}).get("url") or "").strip()
+                    if not target_url:
+                        candidates = (
+                            await db.execute(
+                                select(DataSource).where(DataSource.status == "active").order_by(DataSource.id.desc()).limit(20)
+                            )
+                        ).scalars().all()
+                        for src in candidates:
+                            if (src.selector_config or {}).get("network_profile") in ("network_unreachable", "unreachable"):
+                                target_url = src.url
+                                break
+                        if not target_url and candidates:
+                            target_url = candidates[0].url
+                    if not target_url:
+                        target_url = "https://www.python.org/jobs/"
+                    probe = await probe_source(target_url, proxy_mode=str((input_payload or {}).get("proxy_mode") or "auto"))
+                    context["anti_crawl_url"] = target_url
+                    context["anti_crawl_probe"] = probe
+                    step["output"] = {"url": target_url, "classification": probe.get("classification"), "status": probe.get("status")}
+                elif action == "classify_network":
+                    probe = context.get("anti_crawl_probe") or {}
+                    step["output"] = {"classification": probe.get("classification"), "ok": probe.get("ok"), "error": probe.get("error")}
+                elif action == "generate_recipe":
+                    probe = context.get("anti_crawl_probe") or {}
+                    if probe.get("classification") != "anti_bot":
+                        step["status"] = "not_applicable"
+                        step["output"] = {"reason": f"当前探测分类为 {probe.get('classification')}，未命中 anti_bot 条件，本次不触发 AI 生成配方"}
+                    else:
+                        from .anti_crawl_service import generate_scraper_recipe
+                        recipe = await generate_scraper_recipe(
+                            db,
+                            source_name=str((input_payload or {}).get("source_name") or "工作流试运行"),
+                            url=context.get("anti_crawl_url"),
+                            probe_result=probe,
+                            admin_user_id=user_id,
+                        )
+                        context["anti_crawl_recipe"] = recipe
+                        step["output"] = {"recipe": recipe}
+                elif action == "validate_recipe_step":
+                    recipe = context.get("anti_crawl_recipe")
+                    if not recipe:
+                        step["status"] = "not_applicable"
+                        step["output"] = {"reason": "没有生成配方，无需验证"}
+                    else:
+                        from .anti_crawl_service import validate_recipe
+                        validation = await validate_recipe(
+                            context.get("anti_crawl_url"), recipe,
+                            proxy_mode=str((input_payload or {}).get("proxy_mode") or "auto"),
+                        )
+                        context["anti_crawl_validation"] = validation
+                        step["output"] = validation
+                elif action == "persist_recipe":
+                    recipe = context.get("anti_crawl_recipe")
+                    source_id = (input_payload or {}).get("source_id")
+                    if not recipe:
+                        step["output"] = {"persisted": False, "note": "没有配方需要保存"}
+                    elif source_id and not context["_safe_trial"]:
+                        from ..models.models import DataSource
+                        source = await db.get(DataSource, int(source_id))
+                        if source:
+                            cfg = dict(source.selector_config or {})
+                            cfg["scraper_recipe"] = recipe
+                            cfg["scraper_recipe_validation"] = context.get("anti_crawl_validation")
+                            source.selector_config = cfg
+                            step["output"] = {"persisted": True, "source_id": source.id}
+                        else:
+                            step["output"] = {"persisted": False, "note": "指定的数据源不存在"}
+                    else:
+                        step["output"] = {
+                            "persisted": False, "dry_run": True,
+                            "note": "试运行不会写回具体数据源配置；真实新增/重新检测数据源时由 datacollection.py 落库",
+                        }
+                # ---- 政策匹配与岗位推荐闭环补充节点（policy_job_recommend_coze_v1）----
+                elif action == "intent_classify":
+                    intent = _intent_from_query(query)
+                    context["intent"] = intent
+                    step["output"] = intent
+                elif action == "risk_control":
+                    from .moderation_service import analyze_content_safety
+                    text_to_check = str(context.get("llm_result") or query or "")
+                    result = analyze_content_safety(text_to_check, source="workflow_advice")
+                    step["output"] = {"risk_level": result.get("risk_level"), "blocked": result.get("blocked")}
+                    if result.get("blocked"):
+                        step["output"]["note"] = "生成内容命中风险规则，建议人工复核后再对外展示"
+                elif action == "admin_observe":
+                    step["output"] = {
+                        "run_id": run.id, "workflow_code": workflow.code,
+                        "observed_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                # ---- 用户画像标签矩阵闭环（career_persona_matrix_v1）----
+                elif action == "persona_ingest":
+                    from ..workflows.persona_matrix.service import run_persona_workflow
+                    data_type = str((input_payload or {}).get("event_type") or "chat_log")
+                    raw_content = str((input_payload or {}).get("content") or query or "")
+                    current_persona = (context.get("persona") or {}).get("raw") or {}
+                    result = await run_persona_workflow(data_type, raw_content, current_persona=current_persona)
+                    context["persona_matrix_result"] = result
+                    step["output"] = {
+                        "data_type": data_type,
+                        "route_branch": result.get("route_branch"),
+                        "noise_filtered": result.get("noise_filtered"),
+                    }
+                elif action == "persona_route":
+                    result = context.get("persona_matrix_result") or {}
+                    step["output"] = {"route_branch": result.get("route_branch"), "noise_filtered": result.get("noise_filtered")}
+                elif action in ("persona_extract_chat", "persona_extract_search", "persona_extract_resume"):
+                    expected_branch = {
+                        "persona_extract_chat": "chat",
+                        "persona_extract_search": "behavior",
+                        "persona_extract_resume": "resume",
+                    }[action]
+                    result = context.get("persona_matrix_result") or {}
+                    if result.get("noise_filtered") or result.get("route_branch") != expected_branch:
+                        step["status"] = "not_applicable"
+                        step["output"] = {"reason": f"本次事件命中的分支是 {result.get('route_branch')}，未走到该抽取节点"}
+                    else:
+                        step["output"] = {"extracted": result.get("extracted_entities")}
+                elif action == "persona_normalize":
+                    result = context.get("persona_matrix_result") or {}
+                    if result.get("noise_filtered"):
+                        step["status"] = "not_applicable"
+                        step["output"] = {"reason": "本次事件被判定为噪声，未进入标签归一环节"}
+                    else:
+                        step["output"] = {"normalized": result.get("normalized_entities")}
+                elif action == "persona_merge":
+                    result = context.get("persona_matrix_result") or {}
+                    step["output"] = {
+                        "updated_tags_count": len(result.get("updated_tags") or {}),
+                        "meta": (result.get("final_persona") or {}).get("meta"),
+                    }
+                elif action == "persona_sync":
+                    result = context.get("persona_matrix_result") or {}
+                    if context["_safe_trial"]:
+                        step["output"] = {
+                            "synced": False, "dry_run": True,
+                            "final_persona_preview": result.get("final_persona"),
+                            "note": "试运行不会写回真实用户画像；传 input_payload.commit_write=true 可真实写回",
+                        }
+                    else:
+                        from ..workflows.persona_matrix.service import save_user_persona
+                        await save_user_persona(db, user_id, result.get("final_persona") or {}, result.get("updated_tags") or {})
+                        step["output"] = {"synced": True}
+                elif action == "noop":
+                    step["status"] = "noop"
+                    step["output"] = {"note": "该节点为流程占位/收尾节点，按设计不执行真实逻辑"}
+                elif str(node.get("type") or "").strip().lower() == "manual":
+                    # 未声明具体 action、但节点类型是人工审核类：按设计不自动执行，
+                    # 不应算作"未接入真实逻辑"的缺口。
+                    step["status"] = "manual_pending"
+                    step["output"] = {"note": "该节点需要人工判断处理，按设计不自动执行"}
                 else:
-                    # 该节点声明的 action 还没有接入通用执行引擎的真实逻辑，
+                    # 该节点声明的 action 确实还没有接入通用执行引擎的真实逻辑，
                     # 明确标记为 skipped（而不是 success），避免管理员误以为节点已真正执行。
                     step["status"] = "skipped"
                     step["output"] = {"skipped": True, "reason": f"unsupported action {action}"}
@@ -1323,13 +1720,24 @@ async def run_configured_workflow(
         jobs = context.get("matched_jobs") or []
         gaps = context.get("skill_gaps") or []
         advice = context.get("llm_result") or _build_advice(query, context.get("profile") or {}, policies, jobs, gaps)
+        # 只有 status=="skipped"（动作确实没接入真实逻辑）才算真正的缺口；
+        # manual_pending（人工审核环节）、noop（占位/收尾节点）、not_applicable
+        # （本次输入没有走到的条件分支）都是按设计如此，不应计入"未接入"提示，
+        # 否则会把设计上就该如此的节点也吓唬成 bug。
         skipped_steps = len([item for item in steps if item.get("status") == "skipped"])
+        manual_steps = len([item for item in steps if item.get("status") == "manual_pending"])
+        not_applicable_steps = len([item for item in steps if item.get("status") == "not_applicable"])
+        noop_steps = len([item for item in steps if item.get("status") == "noop"])
         admin_summary = {
             "workflow_code": workflow.code,
             "trigger_mode": trigger_mode,
             "node_count": len(nodes),
             "success_steps": len([item for item in steps if item.get("status") == "success"]),
             "skipped_steps": skipped_steps,
+            "manual_steps": manual_steps,
+            "not_applicable_steps": not_applicable_steps,
+            "noop_steps": noop_steps,
+            "dry_run": context.get("_safe_trial", False),
             "rag_hit_count": len(policies),
             "job_hit_count": len(jobs),
             "business_module": "resume" if context.get("resume_optimization") else workflow.code,
@@ -1352,8 +1760,19 @@ async def run_configured_workflow(
             "admin_summary": admin_summary,
             "run_id": run.id,
         }
+        message_parts = []
         if skipped_steps:
-            output["run_message"] = f"运行完成，但 {skipped_steps}/{len(nodes)} 个节点尚未接入真实执行逻辑（仅做流程演示，未产生真实业务效果）"
+            message_parts.append(f"{skipped_steps}/{len(nodes)} 个节点尚未接入真实执行逻辑（仅做流程演示）")
+        if manual_steps:
+            message_parts.append(f"{manual_steps} 个节点是人工审核环节，按设计不自动执行")
+        if not_applicable_steps:
+            message_parts.append(f"{not_applicable_steps} 个节点本次未命中条件分支，按设计跳过")
+        if context.get("_safe_trial") and any(
+            isinstance(item.get("output"), dict) and item["output"].get("dry_run") for item in steps
+        ):
+            message_parts.append("试运行为安全演示模式，涉及写库的步骤未真实提交，可传 input_payload.commit_write=true 后重跑以真实执行")
+        if message_parts:
+            output["run_message"] = "运行完成，" + "；".join(message_parts)
         run.status = "success"
         run.output_payload = output
         run.admin_summary = admin_summary
@@ -1500,6 +1919,14 @@ async def run_policy_job_workflow(
         if not jobs:
             warnings.append("岗位库未匹配到强相关岗位，请补充目标城市或岗位方向。")
 
+        # 风险控制（对应 mermaid 里的「风险控制」节点）：AI 生成的建议文本也要过一遍
+        # 内容安全规则，避免联系方式/违规词等被当作"官方建议"发给用户。
+        from .moderation_service import analyze_content_safety
+        risk_check = analyze_content_safety(advice, source="workflow_policy_job_advice")
+        if risk_check.get("blocked"):
+            warnings.append("AI 生成的建议命中内容安全规则，已替换为保守版本，请管理员复核。")
+            advice = _build_advice(query, profile, policies, jobs, gaps)
+
         structured = {
             "recommended_jobs": jobs,
             "matched_policies": policies,
@@ -1526,6 +1953,11 @@ async def run_policy_job_workflow(
             "job_hit_count": len(jobs),
             "chat_context_count": len(chat_history),
             "confidence": confidence,
+            "risk_level": risk_check.get("risk_level"),
+            # 管理端观测：本次运行会落一条 WorkflowRun + admin_summary，管理员在
+            # 工作流运行记录里就能观测到每次调用的画像命中/风控结果，这就是
+            # mermaid 图上「管理端观测」节点的真实实现，不需要额外的空跑步骤。
+            "observed_at": datetime.now(timezone.utc).isoformat(),
         }
         output = {
             "natural_language_advice": advice,

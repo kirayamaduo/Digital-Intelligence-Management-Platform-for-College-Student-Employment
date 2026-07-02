@@ -194,12 +194,21 @@
                 {{ runResult.admin_summary.skipped_steps }}/{{ runResult.admin_summary.node_count || runResult.steps?.length || 0 }}
                 个节点尚未接入真实执行逻辑（灰色 · 仅做流程演示），不代表运行出错。
               </p>
+              <p v-if="runResult.admin_summary?.manual_steps" class="run-info">
+                {{ runResult.admin_summary.manual_steps }} 个节点是人工审核环节，按设计不自动执行。
+              </p>
+              <p v-if="runResult.admin_summary?.not_applicable_steps" class="run-info">
+                {{ runResult.admin_summary.not_applicable_steps }} 个节点本次未命中条件分支，按设计跳过。
+              </p>
+              <p v-if="runResult.admin_summary?.dry_run" class="run-info">
+                当前为安全试运行模式：涉及写库的步骤只报告"如果真实执行会发生什么"，未真正提交。
+              </p>
               <p>{{ runResult.natural_language_advice }}</p>
               <div v-if="runResult.steps?.length" class="step-list">
                 <div v-for="step in runResult.steps" :key="step.id" :class="step.status">
                   <span>{{ step.name }}</span>
                   <b>{{ step.action }}</b>
-                  <small>{{ step.status === 'skipped' ? '未接入真实逻辑' : step.status }} · {{ step.duration_ms || 0 }}ms</small>
+                  <small>{{ stepStatusText(step.status) }} · {{ step.duration_ms || 0 }}ms</small>
                 </div>
               </div>
             </div>
@@ -738,6 +747,18 @@ function statusText(status: string) {
   return map[status] || status || '-'
 }
 
+function stepStatusText(status: string) {
+  const map: Record<string, string> = {
+    success: '成功',
+    failed: '失败',
+    skipped: '未接入真实逻辑',
+    manual_pending: '待人工处理（按设计）',
+    noop: '占位节点（按设计）',
+    not_applicable: '本次未命中分支（按设计）',
+  }
+  return map[status] || status || '-'
+}
+
 function triggerText(mode: string) {
   const map: Record<string, string> = {
     chat_mention: '群聊 @',
@@ -1211,8 +1232,22 @@ onMounted(refreshAll)
   opacity: .75;
 }
 
+.step-list div.manual_pending,
+.step-list div.not_applicable,
+.step-list div.noop {
+  border-color: var(--border-light);
+  color: var(--text-tertiary);
+  opacity: .85;
+}
+
 .run-warning {
   color: var(--accent-gold);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
+.run-info {
+  color: var(--text-tertiary);
   font-size: 12px;
   margin: 0 0 8px;
 }
