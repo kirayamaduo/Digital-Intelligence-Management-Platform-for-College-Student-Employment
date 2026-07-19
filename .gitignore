@@ -1,5 +1,6 @@
 # ---- Python ----
 __pycache__/
+backend/app/static/
 *.py[cod]
 *.egg-info/
 *.egg
@@ -37,6 +38,7 @@ logs/
 .idea/
 .vscode/
 .DS_Store
+user_frontend/profile/index.png
 Thumbs.db
 *.swp
 *.swo
