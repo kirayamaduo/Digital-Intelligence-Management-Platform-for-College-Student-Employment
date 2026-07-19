@@ -6,13 +6,18 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import get_current_user, require_admin
 from ...db.database import get_db
-from ...models.models import ExternalAccountLink, User
+from ...models.models import (
+    ExternalAccountLink,
+    User,
+    WorkflowDefinition,
+    WorkflowRun,
+)
 from ...services.careerloop_analysis import (
     build_careerloop_analysis,
     suggested_intervention,
@@ -28,6 +33,7 @@ from ...services.careerloop_link_limiter import (
 )
 
 PROVIDER = "careerloop"
+INTERVENTION_WORKFLOW_CODE = "careerloop_intervention_workflow_v1"
 router = APIRouter(prefix="/api/v1/careerloop", tags=["CareerLoop 成长护照"])
 admin_router = APIRouter(
     prefix="/api/v1/admin/careerloop",
@@ -92,6 +98,56 @@ def _request_source_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+async def _ensure_intervention_audit_workflow(
+    db: AsyncSession,
+) -> WorkflowDefinition:
+    """Reuse the workflow ledger as an actor-aware intervention audit log."""
+    workflow = await db.scalar(
+        select(WorkflowDefinition).where(
+            WorkflowDefinition.code == INTERVENTION_WORKFLOW_CODE
+        )
+    )
+    if workflow:
+        return workflow
+    workflow = WorkflowDefinition(
+        code=INTERVENTION_WORKFLOW_CODE,
+        name="CareerLoop 高校成长干预闭环",
+        workflow_type="system",
+        source="builtin",
+        version="1.0.0",
+        description=(
+            "将 CareerLoop 成长证据与网站真实岗位缺口结合，"
+            "由高校管理员下发可追踪任务并记录操作人。"
+        ),
+        trigger_modes=["admin_manual"],
+        definition={
+            "system_protected": True,
+            "managed_by_system": True,
+            "system_scope": INTERVENTION_WORKFLOW_CODE,
+            "execution_mode": "external_endpoint",
+            "entrypoint": "/api/v1/admin/careerloop/students/{website_user_id}/interventions",
+            "nodes": [
+                {"id": "passport", "name": "读取成长护照", "type": "service", "action": "load_passport"},
+                {"id": "market", "name": "核验岗位缺口", "type": "service", "action": "analyze_market_gap"},
+                {"id": "deliver", "name": "下发成长任务", "type": "integration", "action": "create_intervention"},
+                {"id": "audit", "name": "记录管理员与结果", "type": "service", "action": "audit"},
+            ],
+            "edges": [["passport", "market"], ["market", "deliver"], ["deliver", "audit"]],
+        },
+        mermaid=(
+            'flowchart LR\n'
+            '  A["CareerLoop 成长护照"] --> B["真实岗位缺口"]\n'
+            '  B --> C["高校管理员审阅"]\n'
+            '  C --> D["下发成长任务"]\n'
+            '  D --> E["操作人与结果留痕"]'
+        ),
+        status="active",
+    )
+    db.add(workflow)
+    await db.flush()
+    return workflow
+
+
 async def _link_for_user(db: AsyncSession, website_user_id: int) -> ExternalAccountLink | None:
     return (
         await db.execute(
@@ -136,7 +192,15 @@ async def _fetch_passport(
 ) -> tuple[dict, datetime]:
     try:
         passport = await careerloop_bridge.get_passport(link.external_user_id)
-    except (CareerLoopBridgeUnavailable, CareerLoopBridgeRejected) as exc:
+    except CareerLoopBridgeRejected as exc:
+        # A deleted/missing CareerLoop identity must not leave a durable website
+        # mapping that administrators can continue to enumerate. The user can
+        # explicitly reconnect later if the account is restored.
+        if exc.status_code in {404, 410}:
+            await db.delete(link)
+            await db.commit()
+        raise _bridge_http_error(exc) from exc
+    except CareerLoopBridgeUnavailable as exc:
         raise _bridge_http_error(exc) from exc
     fetched_at = datetime.now(timezone.utc)
     link.last_sync_at = fetched_at
@@ -229,6 +293,27 @@ async def link_careerloop(
     }
 
 
+@router.delete("/link")
+async def unlink_careerloop(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Revoke future CareerLoop synchronisation for the current website account."""
+    website_user_id = int(current_user["sub"])
+    link = await _link_for_user(db, website_user_id)
+    if link is not None:
+        await db.delete(link)
+        await db.commit()
+    return {
+        "code": 200,
+        "message": "CareerLoop 账号连接已解除",
+        "data": {
+            "linked": False,
+            "source": "CareerLoop",
+        },
+    }
+
+
 @router.get("/passport")
 async def get_careerloop_passport(
     db: AsyncSession = Depends(get_db),
@@ -292,15 +377,11 @@ async def list_linked_students(
     db: AsyncSession = Depends(get_db),
     _admin: dict = Depends(require_admin),
 ):
-    stmt = (
-        select(ExternalAccountLink, User)
-        .join(User, User.id == ExternalAccountLink.website_user_id)
-        .where(ExternalAccountLink.provider == PROVIDER)
-    )
+    conditions = [ExternalAccountLink.provider == PROVIDER]
     keyword = q.strip()
     if keyword:
         like = f"%{keyword}%"
-        stmt = stmt.where(
+        conditions.append(
             or_(
                 User.username.like(like),
                 User.nickname.like(like),
@@ -308,6 +389,19 @@ async def list_linked_students(
                 User.target_position.like(like),
             )
         )
+    total = int(
+        await db.scalar(
+            select(func.count(ExternalAccountLink.id))
+            .join(User, User.id == ExternalAccountLink.website_user_id)
+            .where(*conditions)
+        )
+        or 0
+    )
+    stmt = (
+        select(ExternalAccountLink, User)
+        .join(User, User.id == ExternalAccountLink.website_user_id)
+        .where(*conditions)
+    )
     rows = (
         await db.execute(
             stmt.order_by(ExternalAccountLink.updated_at.desc()).limit(limit)
@@ -329,7 +423,9 @@ async def list_linked_students(
                 }
                 for link, user in rows
             ],
-            "total": len(rows),
+            "total": total,
+            "limit": limit,
+            "truncated": total > len(rows),
         },
     }
 
@@ -368,7 +464,7 @@ async def create_student_intervention(
     website_user_id: int,
     body: InterventionRequest,
     db: AsyncSession = Depends(get_db),
-    _admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_admin),
 ):
     website_user = await db.get(User, website_user_id)
     if not website_user:
@@ -417,13 +513,80 @@ async def create_student_intervention(
         "evidence": recommended["evidence"],
         "target": "/pages/agent/index",
     }
+
+    # WorkflowRun is the platform's existing actor-aware execution ledger. A
+    # durable "running" row is written before the cross-service side effect so
+    # the responsible admin and intended target remain traceable even if the
+    # upstream request or this process fails midway.
+    workflow = await _ensure_intervention_audit_workflow(db)
+    audit_run = WorkflowRun(
+        workflow_id=workflow.id,
+        user_id=int(admin["sub"]),
+        trigger_mode="admin_manual",
+        status="running",
+        input_payload={
+            "targetWebsiteUserId": website_user_id,
+            "skill": intervention["skill"],
+            "title": intervention["title"],
+            "description": intervention["description"],
+            "priority": intervention["priority"],
+            "dueDate": intervention["dueDate"],
+            "idempotencyKey": intervention["idempotencyKey"],
+            "evidence": intervention["evidence"],
+        },
+        admin_summary={
+            "workflowCode": INTERVENTION_WORKFLOW_CODE,
+            "adminUserId": int(admin["sub"]),
+            "targetWebsiteUserId": website_user_id,
+            "skill": intervention["skill"],
+            "delivered": None,
+        },
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(audit_run)
+    await db.commit()
     try:
         upstream = await careerloop_bridge.create_intervention(
             link.external_user_id,
             intervention,
         )
     except (CareerLoopBridgeUnavailable, CareerLoopBridgeRejected) as exc:
+        audit_run.status = "failed"
+        audit_run.error_message = str(exc)[:1000]
+        audit_run.output_payload = {"delivered": False}
+        audit_run.admin_summary = {
+            "workflowCode": INTERVENTION_WORKFLOW_CODE,
+            "adminUserId": int(admin["sub"]),
+            "targetWebsiteUserId": website_user_id,
+            "skill": intervention["skill"],
+            "delivered": False,
+        }
+        audit_run.finished_at = datetime.now(timezone.utc)
+        await db.commit()
         raise _bridge_http_error(exc) from exc
+
+    upstream_result = upstream if isinstance(upstream, dict) else {}
+    created = upstream_result.get("created") is not False
+    upstream_task = (
+        upstream_result.get("task")
+        if isinstance(upstream_result.get("task"), dict)
+        else {}
+    )
+    audit_run.status = "success"
+    audit_run.output_payload = {
+        "delivered": True,
+        "created": created,
+        "taskId": upstream_task.get("taskId") or upstream_result.get("taskId"),
+    }
+    audit_run.admin_summary = {
+        "workflowCode": INTERVENTION_WORKFLOW_CODE,
+        "adminUserId": int(admin["sub"]),
+        "targetWebsiteUserId": website_user_id,
+        "skill": intervention["skill"],
+        "created": created,
+    }
+    audit_run.finished_at = datetime.now(timezone.utc)
+    await db.commit()
     return {
         "code": 200,
         "message": "成长任务已下发到 CareerLoop",

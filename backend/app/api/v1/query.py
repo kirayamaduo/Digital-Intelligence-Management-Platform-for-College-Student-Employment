@@ -1,5 +1,6 @@
 """Controlled Text-to-SQL style query routes."""
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -14,6 +15,7 @@ from ...schemas.schemas import ApiResponse
 from ...services.query_service import run_data_query
 
 router = APIRouter(prefix="/api/v1/query", tags=["智能问数"])
+logger = logging.getLogger(__name__)
 
 
 class QueryRequest(BaseModel):
@@ -78,6 +80,10 @@ async def ask_data_query(
         data["id"] = log.id
         return ApiResponse(data=data)
     except Exception as exc:
+        logger.exception(
+            "Data query failed for user_id=%s",
+            _user_id(current_user),
+        )
         log = DataQueryLog(
             user_id=_user_id(current_user),
             question=body.question,
@@ -86,7 +92,9 @@ async def ask_data_query(
         )
         db.add(log)
         await db.commit()
-        return ApiResponse(code=500, message="问数执行失败", data={"error": str(exc)})
+        # The detailed exception remains in server-side logs/audit data only.
+        # Database errors can contain SQL, table names, paths or credentials.
+        return ApiResponse(code=500, message="问数执行失败，请稍后重试")
 
 
 @router.get("/my-logs", response_model=ApiResponse)

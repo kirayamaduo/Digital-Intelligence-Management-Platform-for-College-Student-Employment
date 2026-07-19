@@ -2,14 +2,14 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { authApi } from '../api/auth'
 import { clearAuthAndRedirect } from '../api/index'
+import { getAccessToken, saveAuthTokens } from '../utils/authStorage'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
   const isLoggedIn = ref(false)
 
   function _saveTokens(data: any) {
-    localStorage.setItem('access_token', data.access_token)
-    localStorage.setItem('refresh_token', data.refresh_token)
+    saveAuthTokens(data.access_token, data.refresh_token)
     isLoggedIn.value = true
   }
 
@@ -39,16 +39,20 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  function logout() {
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('refresh_token')
-    user.value = null
-    isLoggedIn.value = false
-    clearAuthAndRedirect()
+  async function logout() {
+    try {
+      await authApi.logout()
+    } catch {
+      // Local logout must still complete when the server/session is unavailable.
+    } finally {
+      user.value = null
+      isLoggedIn.value = false
+      clearAuthAndRedirect()
+    }
   }
 
   function checkAuth() {
-    const token = localStorage.getItem('access_token')
+    const token = getAccessToken()
     if (token) {
       isLoggedIn.value = true
       fetchProfile()

@@ -1,3 +1,5 @@
+import { getAccessToken } from './authStorage'
+
 type StreamHandlers = {
   onDelta?: (text: string) => void
   onSources?: (data: any) => void
@@ -22,7 +24,7 @@ function parseSseBlock(block: string) {
 }
 
 export async function streamSse(url: string, body: any, handlers: StreamHandlers = {}) {
-  const token = localStorage.getItem('access_token')
+  const token = getAccessToken()
   const res = await fetch(url, {
     method: 'POST',
     headers: {

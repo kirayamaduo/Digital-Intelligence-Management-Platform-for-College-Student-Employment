@@ -13,7 +13,7 @@
     pip install requests
     python gpu_embed_export.py ^
         --api-base http://43.138.240.228:9178 ^
-        --username admin --password admin123 ^
+        --username admin --password "$env:CAREER_ADMIN_PASSWORD" ^
         --ollama-base http://localhost:11434 --model bge-m3
 
 首次使用前，先在本机装好 Ollama 并拉取模型：

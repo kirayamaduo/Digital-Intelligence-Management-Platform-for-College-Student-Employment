@@ -93,20 +93,37 @@ mkdir -p "$LOG_DIR"
 # ---------- 生成 / 补全 backend/.env ----------
 if [ ! -f "$ENV_FILE" ]; then
     c_info "[0/3] 创建 backend/.env ..."
-    cat > "$ENV_FILE" <<'EOF'
+    DEV_SECRET="$("$PYTHON_CMD" -c 'import secrets; print(secrets.token_urlsafe(48))')"
+    cat > "$ENV_FILE" <<EOF
 APP_NAME=Career Data Agent Platform
 APP_VERSION=1.0.0
 DEBUG=true
 DATABASE_URL=sqlite+aiosqlite:///./career_platform.db
-SECRET_KEY=career-platform-dev-secret-key-change-before-production
+SECRET_KEY=$DEV_SECRET
 CORS_ORIGINS=["http://localhost:5173","http://localhost:5174","http://127.0.0.1:5173","http://127.0.0.1:5174"]
 # DEEPSEEK_API_KEY=your-key-here
 # KIMI_API_KEY=your-key-here
+# 种子账号默认不创建。需要时显式设置 RUN_SEED=true，并配置：
+# SEED_ADMIN_PASSWORD=至少12位的独立密码
+# SEED_DEMO_PASSWORD=至少12位的独立密码
 EOF
 elif ! grep -q '^DATABASE_URL=' "$ENV_FILE"; then
     c_info "[0/3] 向 backend/.env 追加 SQLite DATABASE_URL ..."
     printf '\nDATABASE_URL=sqlite+aiosqlite:///./career_platform.db\n' >> "$ENV_FILE"
 fi
+
+if ! grep -q '^DEBUG=' "$ENV_FILE"; then
+    printf '\nDEBUG=true\n' >> "$ENV_FILE"
+fi
+if ! grep -q '^SECRET_KEY=' "$ENV_FILE"; then
+    DEV_SECRET="$("$PYTHON_CMD" -c 'import secrets; print(secrets.token_urlsafe(48))')"
+    printf '\nSECRET_KEY=%s\n' "$DEV_SECRET" >> "$ENV_FILE"
+fi
+SECRET_VALUE="$(sed -n 's/^SECRET_KEY=//p' "$ENV_FILE" | tail -n 1)"
+if [ "${#SECRET_VALUE}" -lt 32 ] || [[ "${SECRET_VALUE,,}" == *change-in-production* ]] || [[ "${SECRET_VALUE,,}" == *change-before-production* ]]; then
+    fail "backend/.env 中 SECRET_KEY 缺失或不安全；请生成至少 32 位独立随机值"
+fi
+chmod 600 "$ENV_FILE"
 
 # ---------- 1. 后端 ----------
 c_info "[1/3] 准备后端 ..."
@@ -140,12 +157,15 @@ fi
 # passlib 1.7.4 与 bcrypt 5.x 不兼容，固定到 4.0.1
 pip install "bcrypt==4.0.1" -q || true
 
-if [ ! -f "career_platform.db" ]; then
-    c_info "  初始化数据库 (seed) ..."
-    python seed.py || fail "数据库初始化失败"
-else
-    c_info "  数据库已存在，跳过 seed"
-fi
+case "${RUN_SEED:-false}" in
+    true|TRUE|1|yes|YES)
+        c_info "  RUN_SEED=true：显式写入种子数据 ..."
+        python seed.py || fail "种子初始化失败（请检查 SEED_ADMIN_PASSWORD / SEED_DEMO_PASSWORD）"
+        ;;
+    *)
+        c_info "  跳过种子账号（默认）；表结构将在后端启动时自动初始化"
+        ;;
+esac
 
 free_port "$API_PORT" "后端"
 c_info "  启动后端 API (端口 $API_PORT) ..."
@@ -206,7 +226,7 @@ echo "  管理端:  http://localhost:$ADMIN_PORT"
 echo "  用户端:  http://localhost:$USER_PORT"
 echo "  API 文档: http://localhost:$API_PORT/docs"
 echo
-echo "  默认登录: admin / admin123"
+echo "  账号: 请注册，或使用显式配置创建的种子账号"
 echo "  可选: 运行 ./setup_api_key.sh 配置真实 AI 回复"
 echo
 echo "  日志目录: $LOG_DIR"

@@ -35,6 +35,9 @@ export const authApi = {
   refreshToken(refresh_token: string) {
     return api.post('/api/v1/auth/refresh', { refresh_token })
   },
+  logout() {
+    return api.post('/api/v1/auth/logout')
+  },
   // 我的 AI 画像（仅本人）
   getMyPersona() {
     return api.get('/api/v1/auth/me/persona')

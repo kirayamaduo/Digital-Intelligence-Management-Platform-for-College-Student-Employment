@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.security import get_current_user, require_admin
+from ...core.security import bump_auth_revision, get_current_user, require_admin
 from ...db.database import get_db
 from ...models.models import SystemSetting, User, UserEvent, UserRole, UserStatus
 from ...schemas.schemas import ApiResponse, UserUpdate
@@ -568,8 +568,9 @@ async def update_user(
 
     if update.nickname is not None:
         user.nickname = update.nickname
-    if update.email is not None:
+    if update.email is not None and update.email != user.email:
         user.email = update.email
+        bump_auth_revision(user)
     if update.profile is not None:
         if update.profile.major is not None:
             user.major = update.profile.major
@@ -603,7 +604,9 @@ async def update_user_status(
     except ValueError:
         return ApiResponse(code=400, message=f"无效的状态值: {body.status}")
 
-    user.status = new_status
+    if user.status != new_status:
+        user.status = new_status
+        bump_auth_revision(user)
     await db.commit()
     return ApiResponse(message=f"用户状态已变更为: {new_status.value}")
 
@@ -621,5 +624,6 @@ async def delete_user(
         return ApiResponse(code=404, message="用户不存在")
 
     user.status = UserStatus.DISABLED
+    bump_auth_revision(user)
     await db.commit()
     return ApiResponse(message="用户已禁用")

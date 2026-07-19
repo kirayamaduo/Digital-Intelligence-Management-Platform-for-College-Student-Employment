@@ -421,9 +421,8 @@ const titleMap: Record<string, [string, string]> = {
 const pageTitle = computed(() => titleMap[route.path]?.[0] || '智绘职路 · 求职工作台')
 const pageSubtitle = computed(() => titleMap[route.path]?.[1] || '')
 
-function handleLogout() {
-  authStore.logout()
-  router.push('/login')
+async function handleLogout() {
+  await authStore.logout()
 }
 
 function updateDate() {

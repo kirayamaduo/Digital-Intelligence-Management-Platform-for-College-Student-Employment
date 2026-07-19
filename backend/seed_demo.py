@@ -20,9 +20,6 @@ import sqlite3
 NOW = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 TODAY = datetime.date.today().strftime("%Y-%m-%d")
 
-# 与 seed.py 中 "123456" 用户相同的 bcrypt 哈希（密码：123456）
-_PW_HASH = "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa"
-
 # 内置示例学生（seed.py 已创建）→ 若技能为空则补齐，使技能供给/覆盖率有数据
 SEED_STUDENT_SKILLS: dict[str, list[str]] = {
     "zhangsan": ["Java", "Spring", "MySQL", "Redis", "微服务"],
@@ -103,7 +100,17 @@ def _db_path() -> str:
     return path
 
 
-def _ensure_user(cur, username, nickname, major, city, position, stage, skills) -> int:
+def _ensure_user(
+    cur,
+    username,
+    nickname,
+    major,
+    city,
+    position,
+    stage,
+    skills,
+    password_hash,
+) -> int:
     row = cur.execute("SELECT id, skills FROM users WHERE username=?", (username,)).fetchone()
     skills_json = json.dumps(skills, ensure_ascii=False)
     if row:
@@ -116,7 +123,7 @@ def _ensure_user(cur, username, nickname, major, city, position, stage, skills) 
         "INSERT INTO users (username,email,hashed_password,nickname,role,major,target_city,"
         "target_position,current_stage,skills,status,is_verified,created_at,updated_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (username, f"{username}@demo.careerplan.com", _PW_HASH, nickname, "USER",
+        (username, f"{username}@demo.careerplan.local", password_hash, nickname, "USER",
          major, city, position, stage, skills_json, "ACTIVE", 1, NOW, NOW),
     )
     return cur.lastrowid
@@ -221,6 +228,17 @@ def main(reset: bool = False) -> None:
         print("✅ 演示数据已重置")
         return
 
+    from app.core.config import settings
+    from app.core.security import hash_password
+
+    demo_password = settings.SEED_DEMO_PASSWORD or ""
+    if len(demo_password) < 12:
+        raise SystemExit(
+            "❌ 演示 seed 已安全关闭：请显式设置至少 12 位的 "
+            "SEED_DEMO_PASSWORD"
+        )
+    demo_password_hash = hash_password(demo_password)
+
     _ensure_jobs(cur)
 
     # 收集所有学生（内置 + demo_）
@@ -231,14 +249,32 @@ def main(reset: bool = False) -> None:
         ).fetchone()
         if not row:
             continue
-        uid = _ensure_user(cur, uname, row[1] or uname, "", row[3] or "成都",
-                           row[2] or "", "", skills)
+        uid = _ensure_user(
+            cur,
+            uname,
+            row[1] or uname,
+            "",
+            row[3] or "成都",
+            row[2] or "",
+            "",
+            skills,
+            demo_password_hash,
+        )
         students.append({"id": uid, "name": row[1] or uname,
                          "position": row[2] or "求职", "city": row[3] or "成都", "skills": skills})
 
     for s in DEMO_STUDENTS:
-        uid = _ensure_user(cur, s["username"], s["nickname"], s["major"], s["city"],
-                           s["position"], s["stage"], s["skills"])
+        uid = _ensure_user(
+            cur,
+            s["username"],
+            s["nickname"],
+            s["major"],
+            s["city"],
+            s["position"],
+            s["stage"],
+            s["skills"],
+            demo_password_hash,
+        )
         students.append({"id": uid, "name": s["nickname"], "position": s["position"],
                         "city": s["city"], "skills": s["skills"]})
 
@@ -274,7 +310,7 @@ def main(reset: bool = False) -> None:
     conn.close()
     print("✅ 演示数据注入完成")
     print(f"   学生总数 {tot} · 有简历 {res} · 投递记录 {app}（Offer {off}） · 参加面试 {itv} · 岗位 {job}")
-    print("   演示学生密码统一为 123456")
+    print("   演示学生密码来自 SEED_DEMO_PASSWORD，脚本不会回显")
 
 
 if __name__ == "__main__":

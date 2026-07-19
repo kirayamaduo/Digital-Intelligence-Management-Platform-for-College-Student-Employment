@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { authApi } from '../api/auth'
+import { clearAuthTokens, getAccessToken, saveAuthTokens } from '../utils/authStorage'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
@@ -14,8 +15,7 @@ export const useAuthStore = defineStore('auth', () => {
       clearAuth()
       throw new Error('管理端仅限管理员账号登录，请使用学生端访问普通用户功能')
     }
-    localStorage.setItem('access_token', data.access_token)
-    localStorage.setItem('refresh_token', data.refresh_token)
+    saveAuthTokens(data.access_token, data.refresh_token)
     isLoggedIn.value = true
     isAdmin.value = data.role === 'admin'
     await fetchProfile()
@@ -27,27 +27,35 @@ export const useAuthStore = defineStore('auth', () => {
       const res: any = await authApi.getProfile()
       user.value = res.data
       isAdmin.value = res.data?.role === 'admin'
-      if (!isAdmin.value) throw new Error('not admin')
-    } catch {
-      logout()
+      if (!isAdmin.value) logout()
+    } catch (error: any) {
+      // A transient network/5xx failure must not destroy a valid admin session.
+      // The API interceptor already attempts refresh for 401 responses.
+      const status = error?.response?.status
+      if (status === 401 || status === 403) logout()
     }
   }
 
   function clearAuth() {
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('refresh_token')
+    clearAuthTokens()
     user.value = null
     isLoggedIn.value = false
     isAdmin.value = false
   }
 
-  function logout() {
-    clearAuth()
-    window.location.href = `${import.meta.env.BASE_URL}login`
+  async function logout() {
+    try {
+      await authApi.logout()
+    } catch {
+      // Local logout must still complete when the server/session is unavailable.
+    } finally {
+      clearAuth()
+      window.location.href = `${import.meta.env.BASE_URL}login`
+    }
   }
 
   function checkAuth() {
-    const token = localStorage.getItem('access_token')
+    const token = getAccessToken()
     if (token) {
       isLoggedIn.value = true
       fetchProfile()

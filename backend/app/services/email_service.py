@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import asyncio
-import random
+import math
+import secrets
 import smtplib
 import ssl
 import time
+from collections import deque
 from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr
@@ -23,10 +25,18 @@ class _CodeEntry:
     code: str
     expires_at: float
     sent_at: float
+    failed_attempts: int = 0
 
 
 # email(lower) -> _CodeEntry  （键格式：{purpose}:{email}，注册与重置互不干扰）
 _store: dict[str, _CodeEntry] = {}
+_rate_events: dict[tuple[str, str, str], deque[float]] = {}
+
+
+class EmailCodeRateLimited(Exception):
+    def __init__(self, retry_after: int):
+        super().__init__("邮箱验证码操作过于频繁")
+        self.retry_after = max(1, int(retry_after))
 
 
 def _store_key(email: str, purpose: str = "register") -> str:
@@ -44,6 +54,57 @@ def _purge_expired() -> None:
         _store.pop(k, None)
 
 
+def _consume_rate_limit(
+    action: str,
+    email: str,
+    source_ip: str,
+    purpose: str,
+) -> None:
+    """Consume one request in independent email and source-IP buckets."""
+    now = _now()
+    window = settings.EMAIL_RATE_WINDOW_SECONDS
+    if action == "send":
+        limits = (
+            ("email", settings.EMAIL_SEND_MAX_PER_EMAIL),
+            ("ip", settings.EMAIL_SEND_MAX_PER_IP),
+        )
+    else:
+        limits = (
+            ("email", settings.EMAIL_VERIFY_MAX_PER_EMAIL),
+            ("ip", settings.EMAIL_VERIFY_MAX_PER_IP),
+        )
+
+    bucket_values = {
+        "email": email.strip().lower(),
+        "ip": (source_ip or "unknown")[:64],
+    }
+    buckets: list[deque[float]] = []
+    retry_after: list[int] = []
+    for dimension, limit in limits:
+        # Aggregate all purposes so attackers cannot rotate register/reset/
+        # change-email routes to bypass the same email or IP budget.
+        key = (action, dimension, bucket_values[dimension])
+        events = _rate_events.setdefault(key, deque())
+        cutoff = now - window
+        while events and events[0] <= cutoff:
+            events.popleft()
+        if len(events) >= limit:
+            retry_after.append(math.ceil(events[0] + window - now))
+        buckets.append(events)
+    if retry_after:
+        raise EmailCodeRateLimited(max(retry_after))
+    for events in buckets:
+        events.append(now)
+
+
+def reserve_send(email: str, source_ip: str, purpose: str = "register") -> None:
+    """Rate-limit before generating or sending any email."""
+    remain = cooldown_remaining(email, purpose)
+    if remain > 0:
+        raise EmailCodeRateLimited(remain)
+    _consume_rate_limit("send", email, source_ip, purpose)
+
+
 def cooldown_remaining(email: str, purpose: str = "register") -> int:
     """距离可再次发送还需等待的秒数（0 表示可立即发送）"""
     entry = _store.get(_store_key(email, purpose))
@@ -57,7 +118,7 @@ def generate_and_store(email: str, purpose: str = "register") -> str:
     """生成一个 6 位验证码并存储，返回验证码明文"""
     _purge_expired()
     key = _store_key(email, purpose)
-    code = f"{random.randint(0, 999999):06d}"
+    code = f"{secrets.randbelow(1_000_000):06d}"
     now = _now()
     _store[key] = _CodeEntry(
         code=code,
@@ -67,8 +128,19 @@ def generate_and_store(email: str, purpose: str = "register") -> str:
     return code
 
 
-def verify_code(email: str, code: str, purpose: str = "register") -> bool:
-    """校验验证码；成功后立即失效（一次性）"""
+def invalidate_code(email: str, purpose: str = "register") -> None:
+    """Discard a code that was generated but could not be delivered."""
+    _store.pop(_store_key(email, purpose), None)
+
+
+def verify_code(
+    email: str,
+    code: str,
+    purpose: str = "register",
+    source_ip: str = "unknown",
+) -> bool:
+    """校验一次性验证码；单码连续输错五次后立即作废。"""
+    _consume_rate_limit("verify", email, source_ip, purpose)
     _purge_expired()
     key = _store_key(email, purpose)
     entry = _store.get(key)
@@ -77,7 +149,10 @@ def verify_code(email: str, code: str, purpose: str = "register") -> bool:
     if entry.expires_at < _now():
         _store.pop(key, None)
         return False
-    if entry.code != (code or "").strip():
+    if not secrets.compare_digest(entry.code, (code or "").strip()):
+        entry.failed_attempts += 1
+        if entry.failed_attempts >= settings.EMAIL_CODE_MAX_VERIFY_ATTEMPTS:
+            _store.pop(key, None)
         return False
     _store.pop(key, None)
     return True

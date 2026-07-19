@@ -7,9 +7,11 @@
 
 | 端 | 地址 |
 |----|------|
-| 学生端（用户） | `http://43.138.240.228:9178/` |
-| 管理端 | `http://43.138.240.228:9178/admin/` |
-| 后端 API 文档 | `http://43.138.240.228:9178/docs` |
+| 学生端（用户） | `https://api.careerloop.top:9443/` |
+| 管理端 | `https://api.careerloop.top:9443/admin/` |
+| 后端健康检查 | `https://api.careerloop.top:9443/health` |
+
+生产 Nginx 明确关闭 `/docs`、`/redoc` 与 `/openapi.json`，API 文档只在受控本地开发环境开放。
 
 现有服务器账号沿用线上数据库；全新部署默认不创建演示账号，也不会写入演示岗位。
 仅在隔离的演示环境中才应显式启用种子数据，并在首次登录后立即更换默认密码。
@@ -17,15 +19,18 @@
 ## 架构
 
 ```
-公网:9178 ──> Nginx ┬─ /            -> user_frontend/dist   (学生端)
+公网:9178 ──308──> https://api.careerloop.top:9443
+公网:9443 ──> Nginx ┬─ /            -> user_frontend/dist   (学生端)
                     ├─ /admin/      -> admin_frontend/dist  (管理端, base=/admin/)
                     ├─ /api/  ──┐
                     └─ /ws/   ──┴──> 127.0.0.1:9100  (FastAPI, systemd 守护)
                                           └── SQLite: backend/career_platform.db
 ```
 
-- 端口选择：后端内部 `9100`，对外 `9178`（均避开服务器上已有服务）。
+- 端口选择：后端内部 `9100`；对外 `9443` 使用 Certbot 可信证书，`9178` 只保留为兼容重定向入口。
 - 该 Nginx 站点是**独立新增**的，不影响服务器上其它项目（careerloop / news 等）。
+- 用户端与管理端虽然同源，但分别使用 `user_*` / `admin_*` 登录态键；从旧 HTTP/IP
+  入口切换后需重新登录一次，不通过 URL 携带访问令牌迁移会话。
 
 ## 日常更新（改完代码后发布）
 
@@ -60,7 +65,7 @@ cd ~/career-platform && bash deploy/server_update.sh
 部署脚本默认不写入任何演示种子数据。仅在明确需要演示账号/样例数据时运行
 `RUN_SEED=true bash deploy/server_update.sh`。
 
-前端会先构建到临时目录，构建成功后才切换线上 `dist`；后端与公网 `/health/ready`
+前端会先构建到临时目录，构建成功后才切换线上 `dist`；后端与可信 HTTPS `/health/ready`
 任一检查失败时脚本会以失败状态退出。同步代码时会排除整个
 `backend/app/static/`，避免 `rsync --delete` 删除运行期上传文件。
 
@@ -86,7 +91,27 @@ CAREERLOOP_LINK_COOLDOWN_SECONDS=900
 
 该密钥只存在于两套后端服务，不会进入浏览器构建产物。修改后重启
 `career-platform` 服务。连接码接口同时按认证网站账号和来源 IP 两个独立
-维度限流；连续失败会进入冷却，限流器不接收也不保存连接码内容。
+维度限流；连续失败会进入冷却，限流状态持久化到 SQLite，服务重启不会清空冷却。
+限流器不接收也不保存用户提交的连接码内容。
+
+可信入口上线后，还需在 CareerLoop 服务端配置
+`CAREER_PLATFORM_PUBLIC_URL=https://api.careerloop.top:9443/passport`，并在小程序
+构建时设置 `VITE_WEBSITE_PASSPORT_URL` 为同一地址；缺少任一项时，小程序会按设计
+保持“安全入口未配置”，不会生成连接码。
+
+## HTTPS 证书续期
+
+部署脚本直接引用 Certbot 的 live 路径：
+
+```text
+/etc/letsencrypt/live/api.careerloop.top/fullchain.pem
+/etc/letsencrypt/live/api.careerloop.top/privkey.pem
+```
+
+证书续期后必须 reload Nginx 才会载入新证书。应确认服务器已有 Certbot deploy hook
+执行 `systemctl reload nginx`。部署验收使用域名连接并校验证书，不允许用 `curl -k`
+掩盖证书链或主机名错误。当前保留 `9178` 明文兼容端口，因此暂不启用 HSTS；非 80
+端口在 HSTS 升级时会保留端口，可能把 `http:9178` 错升级为没有 TLS 的 `https:9178`。
 
 ## 运维常用命令（服务器）
 
@@ -111,5 +136,7 @@ KIMI_API_KEY=sk-xxxxxx
 
 ## 端口放行
 
-对外端口 `9178` 需在**腾讯云控制台 → 轻量应用服务器 → 防火墙（安全组）**中放行（当前已放行）。
-如需更换对外端口，改 `server_update.sh` 里的 `PUBLIC_PORT` 并删除 `/etc/nginx/sites-available/career-platform` 后重跑。
+对外端口 `9443` 与兼容重定向端口 `9178` 均需在**腾讯云控制台 → 轻量应用服务器 → 防火墙（安全组）**中放行。
+如需更换入口，需同步修改 `server_update.sh` 里的 `PUBLIC_HOST` / `HTTPS_PORT`
+与证书路径，再更新 DNS、防火墙和 CareerLoop 的公网护照地址；脚本每次都会重写
+Nginx 站点，不需要手动删除旧配置。

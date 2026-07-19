@@ -5,14 +5,16 @@
 # 首次运行会自动：加 swap、建 venv、装依赖、迁移空数据库结构、写 systemd、写 nginx。
 # 之后每次运行只做：更新依赖、重建前端、重启后端、reload nginx。
 set -Eeuo pipefail
+umask 077
 
 # ===== 可配置 =====
 APP_DIR="$HOME/career-platform"
 BACKEND_PORT=9100      # 后端内部端口（仅本机）
-PUBLIC_PORT=9178       # nginx 对外端口（需在云安全组放行）
-HTTPS_PORT=9443        # nginx HTTPS 端口（自签证书，语音/摄像头等需安全上下文；需在云安全组放行）
-CERT_DIR=/etc/ssl/career-platform
-PUBLIC_IP="${PUBLIC_IP:-43.138.240.228}"
+PUBLIC_PORT=9178       # 兼容入口：只重定向到可信 HTTPS
+HTTPS_PORT=9443        # nginx 可信 HTTPS 入口（需在云安全组放行）
+PUBLIC_HOST="${PUBLIC_HOST:-api.careerloop.top}"
+TLS_CERT="${TLS_CERT:-/etc/letsencrypt/live/${PUBLIC_HOST}/fullchain.pem}"
+TLS_KEY="${TLS_KEY:-/etc/letsencrypt/live/${PUBLIC_HOST}/privkey.pem}"
 PIP_MIRROR="https://pypi.tuna.tsinghua.edu.cn/simple"
 SERVICE=career-platform
 # 线上默认绝不灌演示/种子数据；确需首次演示数据时显式 RUN_SEED=true。
@@ -24,6 +26,13 @@ cd "$APP_DIR"
 echo "============================================"
 echo " 部署目录: $APP_DIR"
 echo "============================================"
+
+# 证书由现有 Certbot 站点统一续期；这里只引用 live 符号链接，不复制私钥。
+# 在任何构建或服务修改前失败，避免退回自签名证书造成假成功。
+if ! sudo test -s "$TLS_CERT" || ! sudo test -s "$TLS_KEY"; then
+  echo "可信 HTTPS 证书不存在或不可读：$TLS_CERT / $TLS_KEY" >&2
+  exit 1
+fi
 
 mkdir -p "$BACKUP_DIR"
 if sudo test -f "$NGINX_SITE"; then
@@ -121,6 +130,24 @@ SECRET_KEY=$(openssl rand -hex 32)
 DEBUG=false
 EOF
 fi
+if ! grep -q '^SECRET_KEY=' .env; then
+  printf '\nSECRET_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
+fi
+if ! grep -q '^DEBUG=' .env; then
+  printf '\nDEBUG=false\n' >> .env
+fi
+chmod 600 .env
+
+SECRET_VALUE="$(sed -n 's/^SECRET_KEY=//p' .env | tail -n 1)"
+DEBUG_VALUE="$(sed -n 's/^DEBUG=//p' .env | tail -n 1)"
+if [ "${#SECRET_VALUE}" -lt 32 ] || [[ "${SECRET_VALUE,,}" == *change-in-production* ]] || [[ "${SECRET_VALUE,,}" == *change-before-production* ]]; then
+  echo "backend/.env 的 SECRET_KEY 缺失或不安全，拒绝部署" >&2
+  exit 1
+fi
+if [ "${DEBUG_VALUE,,}" != "false" ]; then
+  echo "生产部署要求 backend/.env 明确设置 DEBUG=false" >&2
+  exit 1
+fi
 
 # 种子数据默认关闭。数据库表由 FastAPI 启动时的 create_all + migrations 创建。
 case "${RUN_SEED,,}" in
@@ -167,6 +194,10 @@ build_and_switch_frontend() {
     echo "前端构建产物不完整：$next_dir/index.html 不存在" >&2
     return 1
   }
+  # The deployment script uses umask 077 to protect .env and backups, but
+  # Nginx still needs read/traverse access to the public frontend artifacts.
+  find "$next_dir" -type d -exec chmod 755 {} +
+  find "$next_dir" -type f -exec chmod 644 {} +
 
   if [ -d "$frontend_dir/dist" ]; then
     mv "$frontend_dir/dist" "$previous_dir"
@@ -210,22 +241,10 @@ EOF
   sudo systemctl enable ${SERVICE}
 fi
 
-# ---------- 4. 自签 HTTPS 证书（仅首次；语音/摄像头需安全上下文）----------
-if [ ! -f "$CERT_DIR/selfsigned.crt" ]; then
-  echo "==> 生成自签 HTTPS 证书 (CN/SAN=$PUBLIC_IP)"
-  sudo mkdir -p "$CERT_DIR"
-  sudo openssl req -x509 -nodes -newkey rsa:2048 -days 825 \
-    -keyout "$CERT_DIR/selfsigned.key" \
-    -out "$CERT_DIR/selfsigned.crt" \
-    -subj "/CN=$PUBLIC_IP" \
-    -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 || true
-fi
-
-# ---------- 5. nginx（每次写入，确保配置随代码更新）----------
-echo "==> 写入 nginx 站点 (HTTP ${PUBLIC_PORT} + HTTPS ${HTTPS_PORT})"
-_career_server_body() {
+# ---------- 4. nginx（每次写入，确保配置随代码更新）----------
+echo "==> 写入 nginx 站点 (HTTP ${PUBLIC_PORT} -> HTTPS ${PUBLIC_HOST}:${HTTPS_PORT})"
+_career_app_body() {
 cat <<EOF
-    server_name _;
     client_max_body_size 20m;
 
     root $APP_DIR/user_frontend/dist;
@@ -262,26 +281,37 @@ cat <<EOF
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_read_timeout 3600s;
     }
 
-    location /docs { proxy_pass http://127.0.0.1:${BACKEND_PORT}/docs; proxy_set_header Host \$host; }
-    location /openapi.json { proxy_pass http://127.0.0.1:${BACKEND_PORT}/openapi.json; }
+    location = /docs { return 404; }
+    location ^~ /docs/ { return 404; }
+    location = /redoc { return 404; }
+    location = /openapi.json { return 404; }
 EOF
 }
 
 {
   echo "server {"
   echo "    listen ${PUBLIC_PORT};"
-  echo "    # 模拟面试需摄像头/麦克风，HTTP 下浏览器会禁用 → 自动跳 HTTPS"
-  echo "    location /interview { return 301 https://\$host:${HTTPS_PORT}\$request_uri; }"
-  _career_server_body
+  echo "    server_name _;"
+  # 固定规范域名，避免访问 IP 时被重定向到证书不匹配的 IP HTTPS 地址。
+  echo "    return 308 https://${PUBLIC_HOST}:${HTTPS_PORT}\$request_uri;"
   echo "}"
   echo "server {"
   echo "    listen ${HTTPS_PORT} ssl;"
-  echo "    ssl_certificate     $CERT_DIR/selfsigned.crt;"
-  echo "    ssl_certificate_key $CERT_DIR/selfsigned.key;"
-  _career_server_body
+  echo "    server_name ${PUBLIC_HOST};"
+  echo "    ssl_certificate     ${TLS_CERT};"
+  echo "    ssl_certificate_key ${TLS_KEY};"
+  echo "    ssl_protocols TLSv1.2 TLSv1.3;"
+  echo "    add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;"
+  echo "    add_header X-Content-Type-Options \"nosniff\" always;"
+  echo "    add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;"
+  echo "    add_header Content-Security-Policy \"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'\" always;"
+  _career_app_body
   echo "}"
 } | sudo tee /etc/nginx/sites-available/career-platform >/dev/null
 sudo ln -sf /etc/nginx/sites-available/career-platform /etc/nginx/sites-enabled/career-platform
@@ -295,10 +325,10 @@ sudo systemctl reload nginx
 
 check_ready() {
   local label="$1"
-  local url="$2"
+  shift
   local attempt
   for attempt in 1 2 3 4 5 6; do
-    if curl --fail --silent --show-error --max-time 10 -o /dev/null "$url"; then
+    if curl --fail --silent --show-error --max-time 10 --noproxy '*' -o /dev/null "$@"; then
       echo "${label}：通过"
       return 0
     fi
@@ -310,18 +340,71 @@ check_ready() {
 
 echo "==> 就绪检查（路由 + 数据库 + 迁移）"
 check_ready "后端就绪检查" "http://127.0.0.1:${BACKEND_PORT}/health/ready"
-check_ready "公网就绪检查" "http://127.0.0.1:${PUBLIC_PORT}/health/ready"
+check_ready \
+  "可信 HTTPS 就绪检查" \
+  --resolve "${PUBLIC_HOST}:${HTTPS_PORT}:127.0.0.1" \
+  "https://${PUBLIC_HOST}:${HTTPS_PORT}/health/ready"
+
+docs_status="$(
+  curl --silent --show-error --max-time 10 --noproxy '*' -o /dev/null -w "%{http_code}" \
+    --resolve "${PUBLIC_HOST}:${HTTPS_PORT}:127.0.0.1" \
+    "https://${PUBLIC_HOST}:${HTTPS_PORT}/docs"
+)"
+openapi_status="$(
+  curl --silent --show-error --max-time 10 --noproxy '*' -o /dev/null -w "%{http_code}" \
+    --resolve "${PUBLIC_HOST}:${HTTPS_PORT}:127.0.0.1" \
+    "https://${PUBLIC_HOST}:${HTTPS_PORT}/openapi.json"
+)"
+if [ "$docs_status" != "404" ] || [ "$openapi_status" != "404" ]; then
+  echo "生产 API 文档暴露检查失败：docs=${docs_status}, openapi=${openapi_status}" >&2
+  false
+fi
+echo "生产 API 文档暴露检查：通过（404）"
+
+security_headers="$(
+  curl --silent --show-error --max-time 10 --noproxy '*' -D - -o /dev/null \
+    --resolve "${PUBLIC_HOST}:${HTTPS_PORT}:127.0.0.1" \
+    "https://${PUBLIC_HOST}:${HTTPS_PORT}/"
+)"
+for required_header in \
+  "strict-transport-security:" \
+  "x-content-type-options:" \
+  "referrer-policy:" \
+  "content-security-policy:"; do
+  if ! grep -qi "^${required_header}" <<<"$security_headers"; then
+    echo "安全响应头缺失：${required_header}" >&2
+    false
+  fi
+done
+echo "HTTPS 安全响应头检查：通过"
+
+redirect_status="$(
+  curl --silent --show-error --max-time 10 --noproxy '*' -o /dev/null -w "%{http_code}" \
+    "http://127.0.0.1:${PUBLIC_PORT}/health/ready"
+)"
+redirect_target="$(
+  curl --silent --show-error --max-time 10 --noproxy '*' -o /dev/null -w "%{redirect_url}" \
+    "http://127.0.0.1:${PUBLIC_PORT}/health/ready"
+)"
+expected_redirect="https://${PUBLIC_HOST}:${HTTPS_PORT}/health/ready"
+if [ "$redirect_status" != "308" ] || [ "$redirect_target" != "$expected_redirect" ]; then
+  echo "HTTP 兼容入口检查失败：${redirect_status} ${redirect_target}" >&2
+  false
+fi
+echo "HTTP 兼容入口检查：通过（308 -> ${expected_redirect}）"
 
 # 真实受保护路由应存在并拒绝匿名请求；404/200 都说明路由验收失败。
 careerloop_route_status="$(
   curl --silent --show-error --max-time 10 -o /dev/null -w "%{http_code}" \
-    "http://127.0.0.1:${PUBLIC_PORT}/api/v1/careerloop/analysis"
+    --noproxy '*' \
+    --resolve "${PUBLIC_HOST}:${HTTPS_PORT}:127.0.0.1" \
+    "https://${PUBLIC_HOST}:${HTTPS_PORT}/api/v1/careerloop/analysis"
 )"
 if [ "$careerloop_route_status" != "401" ]; then
   echo "CareerLoop 真实路由检查失败：期望匿名请求返回 401，实际 ${careerloop_route_status}" >&2
   false
 fi
-echo "CareerLoop 真实路由检查：通过（HTTP 401）"
+echo "CareerLoop 真实路由检查：通过（HTTPS 401）"
 
 # 至此才丢弃旧 dist；之前任一失败都会由 ERR trap 恢复。
 trap - ERR INT TERM
@@ -344,6 +427,6 @@ else
 fi
 
 echo "============================================"
-echo " 完成 ✅  访问 http://<公网IP>:${PUBLIC_PORT}/   管理端 /admin/"
-echo "         模拟面试(摄像头/语音): https://<公网IP>:${HTTPS_PORT}/interview"
+echo " 完成 ✅  https://${PUBLIC_HOST}:${HTTPS_PORT}/"
+echo "         管理端: https://${PUBLIC_HOST}:${HTTPS_PORT}/admin/"
 echo "============================================"

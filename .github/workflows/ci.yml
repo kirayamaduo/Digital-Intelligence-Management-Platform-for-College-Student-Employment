@@ -10,6 +10,11 @@ jobs:
   backend:
     name: Backend tests
     runs-on: ubuntu-latest
+    env:
+      DEBUG: "true"
+      SECRET_KEY: "ci-only-signing-key-0123456789abcdef0123456789abcdef"
+      SMTP_USER: "ci-mailer@example.invalid"
+      SMTP_PASSWORD: "ci-only-not-a-real-smtp-password"
     defaults:
       run:
         working-directory: backend
@@ -27,6 +32,9 @@ jobs:
 
       - name: Integration smoke test
         run: python tests/check_integration.py
+
+      - name: Backend unit tests
+        run: python -m unittest discover -s tests -p "test_*.py"
 
   frontend:
     name: Frontend build (${{ matrix.app }})

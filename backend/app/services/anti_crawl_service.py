@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.config import settings
 from ..models.models import WorkflowDefinition, WorkflowRun
 from .workflow_service import ANTI_CRAWL_WORKFLOW_CODE
 
@@ -343,7 +344,11 @@ async def test_proxy(proxy_url: str, targets: Optional[list[str]] = None) -> dic
     for target in urls:
         start = _now()
         try:
-            async with httpx.AsyncClient(timeout=10, verify=False, proxy=proxy_url or None) as client:
+            async with httpx.AsyncClient(
+                timeout=10,
+                verify=settings.scraper_tls_verify,
+                proxy=proxy_url or None,
+            ) as client:
                 resp = await client.get(target, headers={"User-Agent": "Mozilla/5.0"})
             elapsed = (_now() - start).total_seconds()
             results.append({

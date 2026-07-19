@@ -70,20 +70,21 @@
         <div class="runs-table-wrap">
           <table class="data-table">
             <thead>
-              <tr><th>ID</th><th>触发</th><th>状态</th><th>命中</th><th>时间</th></tr>
+              <tr><th>ID</th><th>触发</th><th>操作者</th><th>状态</th><th>摘要</th><th>时间</th></tr>
             </thead>
             <tbody>
               <tr v-for="run in runs" :key="run.id">
                 <td>{{ run.id }}</td>
                 <td>{{ triggerText(run.trigger_mode) }}</td>
+                <td>{{ run.user_id ? `账号 #${run.user_id}` : '系统' }}</td>
                 <td>
                   {{ run.status }}
                   <span v-if="run.admin_summary?.skipped_steps" class="run-partial-tag" title="部分节点尚未接入真实执行逻辑">部分演示</span>
                 </td>
-                <td>{{ run.admin_summary?.rag_hit_count || 0 }} 政策 / {{ run.admin_summary?.job_hit_count || 0 }} 岗位</td>
+                <td>{{ runSummary(run) }}</td>
                 <td>{{ formatDate(run.created_at) }}</td>
               </tr>
-              <tr v-if="!runs.length"><td colspan="5" class="empty-cell">暂无运行记录</td></tr>
+              <tr v-if="!runs.length"><td colspan="6" class="empty-cell">暂无运行记录</td></tr>
             </tbody>
           </table>
         </div>
@@ -123,7 +124,7 @@
             <button
               class="btn"
               :disabled="!canRun(activeWorkflow)"
-              :title="canRun(activeWorkflow) ? '' : '工作流未启用（草稿/已停用），请先编辑并保存为启用状态后再试运行'"
+              :title="runDisabledHint(activeWorkflow)"
               @click="runWorkflow"
             >试运行</button>
             <button class="btn" @click="duplicateWorkflow(activeWorkflow)">复制为新版本</button>
@@ -329,11 +330,12 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import mermaid from 'mermaid'
 import api from '../../api'
+import { sanitizeMermaidSvg } from '../../utils/mermaidSecurity'
 import { formatBeijingTime } from '../../utils/time'
 
 mermaid.initialize({
   startOnLoad: false,
-  securityLevel: 'loose',
+  securityLevel: 'strict',
   theme: 'base',
   themeVariables: {
     primaryColor: '#f7f7f4',
@@ -463,6 +465,19 @@ async function fetchRuns() {
   runs.value = res.data || []
 }
 
+function runSummary(run: any) {
+  const summary = run?.admin_summary || {}
+  if (summary.workflowCode === 'careerloop_intervention_workflow_v1') {
+    const outcome = run.status === 'running'
+      ? '下发中 / 待确认'
+      : (run.status === 'success'
+          ? (summary.created === false ? '幂等复用' : '已下发')
+          : '下发失败')
+    return `CareerLoop 学生 #${summary.targetWebsiteUserId} · ${summary.skill || '成长任务'} · ${outcome}`
+  }
+  return `${summary.rag_hit_count || 0} 政策 / ${summary.job_hit_count || 0} 岗位`
+}
+
 async function refreshAll() {
   message.value = ''
   const results = await Promise.allSettled([fetchStatus(), fetchWorkflows(), fetchRuns()])
@@ -483,7 +498,7 @@ async function renderMermaid(code: string, key = 'preview') {
   try {
     const id = `workflow_${key.replace(/[^a-zA-Z0-9_]/g, '_')}_${renderSeq++}`
     const { svg } = await mermaid.render(id, code)
-    return svg
+    return sanitizeMermaidSvg(svg)
   } catch {
     return `<pre>${escapeHtml(code)}</pre>`
   }
@@ -647,7 +662,15 @@ async function bindWorkflowAgent(item: any) {
 }
 
 function canRun(item: any) {
-  return item?.status === 'active'
+  return item?.status === 'active' && item?.definition?.execution_mode !== 'external_endpoint'
+}
+
+function runDisabledHint(item: any) {
+  if (canRun(item)) return ''
+  if (item?.definition?.execution_mode === 'external_endpoint') {
+    return '该工作流由学生成长洞察页的真实业务入口触发，不支持通用试运行。'
+  }
+  return '工作流未启用（草稿/已停用），请先编辑并保存为启用状态后再试运行。'
 }
 
 async function deleteWorkflow(item: any) {
@@ -683,6 +706,9 @@ function needsWorkflowAgent(item: any) {
 }
 
 function triggerClosure(mode: string) {
+  if (mode === 'admin_manual' && activeWorkflow.value?.definition?.execution_mode === 'external_endpoint') {
+    return { status: 'ready', text: '成长洞察业务入口已接入', hint: '由下发成长任务按钮触发并留下审计记录。' }
+  }
   const ready: Record<string, string> = {
     admin_manual: '后台试运行已接入',
     event_sink: '画像事件链路已接入',

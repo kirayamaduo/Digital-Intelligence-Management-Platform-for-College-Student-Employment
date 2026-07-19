@@ -146,10 +146,7 @@
     <div class="card section-card">
       <div class="card-header">
         <span class="card-title">技能管理 (Skills)</span>
-        <div class="header-actions">
-          <button class="btn btn-sm" @click="showSkillGenerator = true">AI 生成技能</button>
-          <button class="btn btn-sm btn-primary" @click="openSkillDialog">+ 注册新技能</button>
-        </div>
+        <span class="field-help">安全模式：仅展示代码库内经过审核的预注册技能</span>
       </div>
       <table class="data-table">
         <thead>
@@ -172,60 +169,6 @@
         </tbody>
       </table>
 
-      <div v-if="showSkillGenerator" class="dialog-overlay" @click.self="showSkillGenerator = false">
-        <div class="card skill-dialog">
-          <div class="card-header">
-            <span class="card-title">AI 生成技能草稿</span>
-            <button class="btn btn-text" @click="showSkillGenerator = false">关闭</button>
-          </div>
-          <div class="form-group">
-            <label class="form-label">业务需求</label>
-            <textarea v-model="skillPrompt" class="form-input" rows="5"
-              placeholder="例如：生成一个技能，输入用户搜索记录和画像，返回下一步推荐内容、推荐理由和风险提示。"></textarea>
-          </div>
-          <div v-if="skillGenMessage" class="skill-hint">{{ skillGenMessage }}</div>
-          <div class="dialog-actions">
-            <button type="button" class="btn" @click="showSkillGenerator = false">取消</button>
-            <button type="button" class="btn btn-primary" :disabled="skillGenerating || !skillPrompt.trim()" @click="generateSkillDraft">
-              {{ skillGenerating ? '生成中...' : '生成可编辑草稿' }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="showAddSkill" class="dialog-overlay" @click.self="showAddSkill = false">
-        <div class="card skill-dialog large">
-          <div class="card-header">
-            <span class="card-title">注册新技能</span>
-            <button class="btn btn-text" @click="showAddSkill = false">关闭</button>
-          </div>
-          <form @submit.prevent="registerSkill">
-            <div class="form-group">
-              <label class="form-label">技能名称</label>
-              <input v-model="skillForm.name" class="form-input" required placeholder="例如：recommend_next_action" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">描述</label>
-              <input v-model="skillForm.description" class="form-input" required placeholder="这个技能做什么" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">参数 JSON Schema</label>
-              <textarea v-model="skillForm.parameters" class="form-input" rows="6"
-                placeholder='{"type":"object","properties":{"query":{"type":"string","description":"用户输入"}},"required":["query"]}'></textarea>
-            </div>
-            <div class="form-group">
-              <label class="form-label">处理逻辑（Python 代码）</label>
-              <textarea v-model="skillForm.code" class="form-input code-area" rows="9"
-                placeholder='async def handler(query: str) -> dict:&#10;    return {"result": query}'></textarea>
-              <div class="field-help">定义一个 async handler 函数，接收 parameters 中定义的参数，返回 dict。</div>
-            </div>
-            <div class="dialog-actions">
-              <button type="button" class="btn" @click="showAddSkill = false">取消</button>
-              <button type="submit" class="btn btn-primary">注册</button>
-            </div>
-          </form>
-        </div>
-      </div>
     </div>
 
     <div class="card section-card">
@@ -301,12 +244,6 @@ const matchSaved = ref(false)
 
 const skills = ref<any[]>([])
 const logs = ref<any[]>([])
-const showAddSkill = ref(false)
-const showSkillGenerator = ref(false)
-const skillPrompt = ref('')
-const skillGenerating = ref(false)
-const skillGenMessage = ref('')
-const skillForm = ref({ name: '', description: '', parameters: '', code: '' })
 
 async function fetchSettings() {
   try {
@@ -413,58 +350,6 @@ async function saveMatchingRules() {
     })
     matchSaved.value = true
     setTimeout(() => { matchSaved.value = false }, 2000)
-  } catch {}
-}
-
-function resetSkillForm() {
-  skillForm.value = { name: '', description: '', parameters: '', code: '' }
-}
-
-function openSkillDialog() {
-  resetSkillForm()
-  showAddSkill.value = true
-}
-
-async function generateSkillDraft() {
-  if (!skillPrompt.value.trim() || skillGenerating.value) return
-  skillGenerating.value = true
-  skillGenMessage.value = ''
-  try {
-    const res: any = await api.post('/api/v1/admin/skills/draft', { prompt: skillPrompt.value })
-    if (res.code && res.code !== 200) {
-      skillGenMessage.value = res.message || '技能草稿生成失败'
-      return
-    }
-    const draft = res.data || {}
-    skillForm.value = {
-      name: draft.name || '',
-      description: draft.description || '',
-      parameters: JSON.stringify(draft.parameters || {}, null, 2),
-      code: draft.code || '',
-    }
-    skillGenMessage.value = res.message || '已生成技能草稿'
-    showSkillGenerator.value = false
-    showAddSkill.value = true
-  } catch {
-    skillGenMessage.value = '技能草稿生成失败'
-  } finally {
-    skillGenerating.value = false
-  }
-}
-
-async function registerSkill() {
-  try {
-    let params = {}
-    try { params = JSON.parse(skillForm.value.parameters) } catch {}
-    await api.post('/api/v1/admin/skills', {
-      name: skillForm.value.name,
-      description: skillForm.value.description,
-      parameters: params,
-      code: skillForm.value.code,
-    })
-    showAddSkill.value = false
-    resetSkillForm()
-    fetchSkills()
   } catch {}
 }
 

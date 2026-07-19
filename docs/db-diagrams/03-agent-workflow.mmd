@@ -1,0 +1,54 @@
+erDiagram
+    users ||--o{ agent_conversations : "1:N"
+    agents ||--o{ agent_conversations : "1:N"
+    agent_conversations ||--o{ agent_messages : "1:N"
+    workflow_definitions ||--o{ workflow_runs : "1:N"
+    users ||--o{ workflow_runs : "1:N"
+
+    agents {
+        int id PK
+        string name
+        string role_type "policy_analyst/data_analyst"
+        text system_prompt
+        json skills
+        string model
+        float temperature
+        string status
+    }
+    agent_conversations {
+        int id PK
+        int user_id FK
+        int agent_id FK
+        string title
+        datetime last_message_at
+    }
+    agent_messages {
+        int id PK
+        int conversation_id FK
+        string role "user/assistant"
+        text content
+        json tools
+    }
+    workflow_definitions {
+        int id PK
+        string code UK
+        string name
+        string workflow_type "integration/persona/rag/system"
+        string source "coze/builtin/imported"
+        string version
+        json trigger_modes
+        json definition
+        text mermaid
+        string status
+    }
+    workflow_runs {
+        int id PK
+        int workflow_id FK
+        int user_id FK
+        string trigger_mode
+        int room_id
+        string status
+        json input_payload
+        json output_payload
+        json admin_summary
+    }

@@ -91,8 +91,10 @@ source .venv/Scripts/activate    # Windows Git Bash
 # 安装依赖（仅第一次）
 pip install -r requirements.txt -q
 
-# 首次运行需初始化数据库（创建管理员账号、频道、岗位数据等）
-# seed.py 不依赖后端运行，直接写入 SQLite
+# 数据表会在启动时自动创建；种子账号默认不创建。
+# 如确需比赛演示数据，显式提供两个独立强密码：
+SEED_ADMIN_PASSWORD='至少12位独立强密码' \
+SEED_DEMO_PASSWORD='另一至少12位独立强密码' \
 python seed.py --quick
 
 # 启动 API 服务
@@ -139,21 +141,14 @@ curl -s -o /dev/null -w "用户端: HTTP %{http_code}" http://localhost:5174/  &
 | 服务 | 地址 | 默认账号 |
 |------|------|----------|
 | **用户端** | http://localhost:5174 | 注册即可使用 |
-| **管理端** | http://localhost:5173 | `admin / admin123` |
+| **管理端** | http://localhost:5173 | 显式配置的管理员账号 |
 | **API 文档** | http://localhost:9000/docs | — |
 
 > 用户端和管理端可同时使用，共享同一套后端数据。
 
-### 🔑 预设账号
+### 🔑 账号安全
 
-| 账号 | 密码 | 角色 | 画像 |
-|------|------|------|------|
-| `admin` | `admin123` | 管理员 | 计算机·成都·前端 |
-| `zhangsan` | `123456` | 普通用户 | 软件工程·成都·Java后端 |
-| `lisi` | `123456` | 普通用户 | 电子信息·绵阳·嵌入式 |
-| `wangwu` | `123456` | 普通用户 | 计科·成都·产品经理 |
-| `zhaoliu` | `123456` | 普通用户 | 数学·重庆·数据科学 |
-| `sunqi` | `123456` | 普通用户 | 英语·成都·运营 |
+项目不再内置或公开任何账号密码。普通用户通过邮箱验证码注册；管理员及演示账号仅在显式执行 `seed.py` 且提供环境变量密码时创建，脚本不会回显密码。历史部署升级后，先 dry-run 并核对一次性脚本 `backend/scripts/rotate_legacy_seed_accounts.py`，再由运维人员显式应用，轮换管理员并禁用旧演示账号。
 
 ### ⚙️ 可选配置
 
@@ -381,7 +376,7 @@ CareerPlan/
 
 ## 📊 种子数据
 
-执行 `python seed.py` 后自动初始化：
+显式配置种子密码并执行 `python seed.py` 后初始化：
 
 | 数据 | 数量 | 说明 |
 |------|------|------|

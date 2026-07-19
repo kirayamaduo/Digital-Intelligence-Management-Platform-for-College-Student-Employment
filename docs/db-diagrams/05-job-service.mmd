@@ -1,0 +1,80 @@
+erDiagram
+    users ||--o{ resumes : "1:N"
+    users ||--o{ job_applications : "1:N"
+    users ||--o{ favorites : "1:N"
+    users ||--o{ crawl_requests : "1:N"
+    users ||--o{ interview_sessions : "1:N"
+    users ||--o{ career_assessments : "1:N"
+    users ||--o{ notifications : "1:N"
+    users ||--o{ user_feedbacks : "1:N"
+    dwd_job_posts ||--o{ job_applications : "1:N"
+    resumes ||--o{ job_applications : "1:N"
+    data_sources ||--o{ crawl_requests : "1:N"
+
+    resumes {
+        int id PK
+        int user_id FK
+        string title
+        string real_name
+        string intended_position
+        text content "结构化JSON文本"
+        int ai_score
+        text ai_feedback
+    }
+    job_applications {
+        int id PK
+        int user_id FK
+        int job_id FK
+        int resume_id FK
+        string status "saved/applied/interview/offer/rejected"
+        json timeline
+    }
+    favorites {
+        int id PK
+        int user_id FK
+        string target_type "job/article"
+        int target_id
+    }
+    crawl_requests {
+        int id PK
+        int user_id FK
+        string url
+        string status "pending/approved/running/done/failed"
+        string risk_level
+        int source_id FK
+        string origin "api/chat/query"
+    }
+    interview_sessions {
+        int id PK
+        int user_id FK
+        string target_position
+        int job_id
+        string status "ongoing/finished"
+        json panel
+        json transcript
+        json report
+        int overall_score
+    }
+    career_assessments {
+        int id PK
+        int user_id FK
+        json answers
+        json dimensions
+        json directions
+        text ai_report
+    }
+    notifications {
+        int id PK
+        int user_id FK
+        string type "system/crawl/moderation/interview"
+        string title
+        text content
+        string link
+        boolean is_read
+    }
+    user_feedbacks {
+        int id PK
+        int user_id FK
+        string category "general/bug/feature"
+        text content
+    }

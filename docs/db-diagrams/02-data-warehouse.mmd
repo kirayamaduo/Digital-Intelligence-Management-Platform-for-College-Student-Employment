@@ -1,0 +1,85 @@
+erDiagram
+    data_sources ||--o{ collection_tasks : "1:N"
+    data_sources ||--o{ ods_collected_records : "1:N"
+    data_sources ||--o{ cleaning_tasks : "1:N"
+    data_sources ||--o{ dws_source_daily_stats : "1:N"
+    collection_tasks ||--o{ ods_collected_records : "1:N"
+    collection_tasks ||--o{ cleaning_tasks : "1:N"
+
+    data_sources {
+        int id PK
+        string name
+        string url
+        string scraper_type "static/api/rss"
+        string frequency "hourly/daily/weekly"
+        json selector_config
+        json headers
+        string status
+        datetime last_run_at
+    }
+    collection_tasks {
+        int id PK
+        int source_id FK
+        string status "pending/running/success/failed"
+        datetime started_at
+        datetime finished_at
+        int records_found
+        int records_inserted
+        text error_message
+    }
+    ods_collected_records {
+        int id PK
+        int source_id FK
+        int task_id FK
+        text raw_content
+        string url
+        string etag
+        boolean processed
+    }
+    cleaning_tasks {
+        int id PK
+        int source_id FK
+        int task_id FK
+        string data_type
+        string title
+        string status "pending/planning/resolved/ignored"
+        string priority
+        json samples
+    }
+    dws_source_daily_stats {
+        int id PK
+        date stat_date
+        int source_id FK
+        string source_name
+        int success_count
+        int fail_count
+        int new_records
+    }
+    dwd_job_posts {
+        int id PK
+        string title
+        string company
+        float salary_min
+        float salary_max
+        string city
+        string education
+        string experience
+        string category
+        date publish_date
+    }
+    dwd_career_articles {
+        int id PK
+        string title
+        text summary
+        text content
+        json tags
+        date publish_date
+    }
+    dws_location_stats {
+        int id PK
+        date stat_date
+        string city
+        int job_count
+        float longitude
+        float latitude
+    }

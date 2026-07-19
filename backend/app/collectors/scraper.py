@@ -102,7 +102,12 @@ async def _fetch_html_with_fallback(
     for proxy in attempts:
         tried_proxy = tried_proxy or bool(proxy)
         try:
-            async with httpx.AsyncClient(timeout=timeout, verify=False, proxy=proxy, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                verify=settings.scraper_tls_verify,
+                proxy=proxy,
+                follow_redirects=True,
+            ) as client:
                 resp = await client.get(url, headers=request_headers)
                 resp.encoding = resp.encoding or "utf-8"
                 return {
@@ -177,7 +182,11 @@ SCOPE_CONFIGS = {
 
 async def fetch_page(url: str, headers: Optional[dict] = None, *, proxy: Optional[str] = None) -> str:
     """抓取页面HTML（单次直连，不做代理回退；需要回退逻辑用 `_fetch_html_with_fallback`）"""
-    async with httpx.AsyncClient(timeout=_effective_timeout(), verify=False, proxy=proxy) as client:
+    async with httpx.AsyncClient(
+        timeout=_effective_timeout(),
+        verify=settings.scraper_tls_verify,
+        proxy=proxy,
+    ) as client:
         resp = await client.get(
             url,
             headers=headers or {"User-Agent": settings.DEFAULT_USER_AGENT},
@@ -422,7 +431,11 @@ async def _add_article_records(source: DataSource, db: AsyncSession, articles: l
 async def _scrape_rss_articles(source: DataSource, db: AsyncSession) -> dict:
     """Generic RSS/Atom feed adapter for domestic official sites."""
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=False) as client:
+        async with httpx.AsyncClient(
+            timeout=20,
+            follow_redirects=True,
+            verify=settings.scraper_tls_verify,
+        ) as client:
             r = await client.get(source.url, headers={"User-Agent": settings.DEFAULT_USER_AGENT, "Accept": "application/rss+xml,application/atom+xml,application/xml,text/xml"})
         r.encoding = r.encoding or "utf-8"
         soup = BeautifulSoup(r.text, "xml")

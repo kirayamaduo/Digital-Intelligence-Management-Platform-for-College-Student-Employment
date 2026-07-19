@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+import logging
 import os
 
 from .core.config import settings
@@ -27,6 +28,12 @@ from sqlalchemy import select, text
 import re
 from datetime import datetime, timezone
 from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+
+class WebSocketClientError(Exception):
+    """A deliberately client-safe WebSocket error message."""
 
 
 async def persist_chat_message(
@@ -129,22 +136,29 @@ async def persist_chat_message(
         return msg.id, msg.created_at, moderation_result
 
 
-async def authenticate_ws_user(websocket: WebSocket, auth_data: dict) -> tuple[int, str, str, str]:
-    token = websocket.query_params.get("token") or auth_data.get("token")
+async def authenticate_ws_user(auth_data: dict) -> tuple[int, str, str, str]:
+    # Credentials belong in the first WebSocket frame. Query strings are logged
+    # by reverse proxies and can leak otherwise valid bearer tokens.
+    token = auth_data.get("token")
     if not token:
-        raise ValueError("未提供认证令牌")
+        raise WebSocketClientError("未提供认证令牌")
 
-    payload = decode_token(token)
+    try:
+        payload = decode_token(token)
+    except HTTPException as exc:
+        raise WebSocketClientError("Token无效或已过期") from exc
     if payload.get("type") != "access":
-        raise ValueError("Token类型错误")
+        raise WebSocketClientError("Token类型错误")
 
     user_id = int(payload["sub"])
     async with async_session_factory() as session:
         user = await session.get(User, user_id)
         if not user:
-            raise ValueError("用户不存在")
+            raise WebSocketClientError("用户不存在")
         if user.status != UserStatus.ACTIVE:
-            raise ValueError("账号不可用")
+            raise WebSocketClientError("账号不可用")
+        if int(payload.get("rev", 0)) != int(user.auth_revision or 0):
+            raise WebSocketClientError("登录状态已失效，请重新登录")
         return user.id, user.username, user.role.value, (user.avatar or "")
 
 
@@ -152,7 +166,7 @@ async def ensure_ws_room_access(room_id: int, user_id: int, role: str) -> None:
     async with async_session_factory() as session:
         room = await session.get(ChatRoom, room_id)
         if not room or not room.is_active:
-            raise ValueError("聊天室不存在或已停用")
+            raise WebSocketClientError("聊天室不存在或已停用")
         if role == UserRole.ADMIN.value:
             return
         result = await session.execute(
@@ -162,7 +176,7 @@ async def ensure_ws_room_access(room_id: int, user_id: int, role: str) -> None:
             )
         )
         if result.scalar_one_or_none() is None:
-            raise ValueError("请先加入该讨论群")
+            raise WebSocketClientError("请先加入该讨论群")
 
 
 async def _get_room_type(room_id: int) -> str:
@@ -335,10 +349,18 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
             return
 
         try:
-            user_id, username, role, avatar = await authenticate_ws_user(websocket, auth_data)
+            user_id, username, role, avatar = await authenticate_ws_user(auth_data)
             await ensure_ws_room_access(room_id, user_id, role)
-        except Exception as exc:
+        except WebSocketClientError as exc:
             await websocket.send_json({"type": "error", "message": str(exc)})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        except Exception:
+            logger.warning(
+                "WebSocket chat authentication/access rejected",
+                exc_info=True,
+            )
+            await websocket.send_json({"type": "error", "message": "认证失败或无权访问该会话"})
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
         
@@ -711,12 +733,16 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
     except WebSocketDisconnect:
         if user_id is not None:
             manager.disconnect(websocket, room_id)
-    except Exception as e:
+    except Exception:
         if user_id is not None:
             manager.disconnect(websocket, room_id)
-        print(f"WebSocket error: {e}")
+        logger.exception(
+            "WebSocket chat failure room_id=%s user_id=%s",
+            room_id,
+            user_id,
+        )
         try:
-            await websocket.send_json({"type": "error", "message": f"服务异常: {str(e)[:100]}"})
+            await websocket.send_json({"type": "error", "message": "服务异常，请稍后重试"})
         except Exception:
             pass
 
@@ -736,7 +762,7 @@ async def websocket_relay_agent(websocket: WebSocket):
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
-        token = auth_data.get("token") or websocket.query_params.get("token")
+        token = auth_data.get("token")
         if not token:
             await websocket.send_json({"type": "error", "message": "未提供认证令牌"})
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
@@ -746,15 +772,20 @@ async def websocket_relay_agent(websocket: WebSocket):
             try:
                 payload = decode_token(token)
             except HTTPException as exc:
-                raise ValueError(exc.detail or "Token无效或已过期")
+                raise WebSocketClientError("Token无效或已过期") from exc
             if payload.get("type") != "relay":
-                raise ValueError("Token类型错误")
+                raise WebSocketClientError("Token类型错误")
             current_version = int(runtime_settings.get("relay_token_version", 0) or 0)
             if current_version <= 0 or int(payload.get("ver", -1)) != current_version:
-                raise ValueError("令牌已被重置，请在设置页重新生成")
+                raise WebSocketClientError("令牌已被重置，请在设置页重新生成")
             user_id = int(payload["sub"])
-        except Exception as exc:
-            await websocket.send_json({"type": "error", "message": str(exc) or "认证失败"})
+        except WebSocketClientError as exc:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        except Exception:
+            logger.warning("Relay WebSocket authentication rejected", exc_info=True)
+            await websocket.send_json({"type": "error", "message": "认证失败"})
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
@@ -780,8 +811,8 @@ async def websocket_relay_agent(websocket: WebSocket):
                     })
     except WebSocketDisconnect:
         pass
-    except Exception as e:
-        print(f"[relay-agent] WebSocket error: {e}")
+    except Exception:
+        logger.exception("[relay-agent] WebSocket failure")
     finally:
         if conn_id:
             relay_service.registry.unregister(conn_id)
@@ -834,13 +865,14 @@ async def readiness():
         async with async_session_factory() as session:
             await session.execute(text("SELECT 1"))
             await session.execute(text("SELECT COUNT(*) FROM external_account_links"))
+            await session.execute(text("SELECT COUNT(*) FROM careerloop_link_limit_states"))
             migration_applied = (
                 await session.execute(
                     text(
                         "SELECT COUNT(*) FROM schema_migrations "
                         "WHERE revision = :revision"
                     ),
-                    {"revision": "20260719_05_external_account_links"},
+                    {"revision": "20260719_07_careerloop_link_limit_states"},
                 )
             ).scalar_one()
     except Exception as exc:  # noqa: BLE001

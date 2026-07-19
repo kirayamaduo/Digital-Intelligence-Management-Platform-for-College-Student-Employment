@@ -1,0 +1,66 @@
+erDiagram
+    users ||--o{ chat_room_members : "1:N"
+    users ||--o{ chat_messages : "1:N"
+    users ||--o{ uploaded_files : "1:N"
+    users ||--o{ friendships : "发起/接收"
+    chat_rooms ||--o{ chat_room_members : "1:N"
+    chat_rooms ||--o{ chat_messages : "1:N"
+    chat_messages ||--o{ chat_messages : "回复(自关联)"
+    chat_messages ||--o{ moderation_records : "1:N"
+
+    chat_rooms {
+        int id PK
+        string name
+        string description
+        string room_type "group/match_group"
+        json tags
+        string announcement
+        boolean is_active
+    }
+    chat_room_members {
+        int id PK
+        int room_id FK
+        int user_id FK
+        datetime joined_at
+        boolean is_muted
+    }
+    chat_messages {
+        int id PK
+        int room_id FK
+        int user_id FK
+        text content
+        string message_type "text/image/file"
+        string attachment_url
+        int reply_to_id FK
+        boolean is_recalled
+        datetime hidden_at
+        string hidden_reason
+    }
+    uploaded_files {
+        int id PK
+        string sha256 UK "内容去重"
+        string url
+        string original_name
+        string content_type
+        int size
+        string category "file/image"
+        int ref_count "引用计数"
+        int uploader_id FK
+    }
+    moderation_records {
+        int id PK
+        int message_id FK
+        string risk_level "normal/low/medium/high"
+        string risk_category
+        text analysis
+        boolean reviewed
+        string action_taken
+    }
+    friendships {
+        int id PK
+        int from_user_id FK
+        int to_user_id FK
+        string status "pending/accepted/rejected"
+        string from_remark
+        string to_remark
+    }

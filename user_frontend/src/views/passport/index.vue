@@ -74,7 +74,10 @@
           <span>·</span>
           本次同步 {{ formatTime(analysis.fetchedAt) }}
         </div>
-        <button class="btn btn-sm" :disabled="loading" @click="loadAnalysis">刷新</button>
+        <button class="btn btn-sm" :disabled="loading || unlinking" @click="loadAnalysis">刷新</button>
+        <button class="btn btn-sm unlink-button" :disabled="unlinking || loading" @click="unlinkAccount">
+          {{ unlinking ? '解除中…' : '解除连接' }}
+        </button>
       </section>
 
       <section class="stat-grid">
@@ -177,19 +180,31 @@ import api from '../../api'
 
 const loading = ref(true)
 const linking = ref(false)
+const unlinking = ref(false)
 const linkCode = ref('')
 const error = ref('')
 const loadFailed = ref(false)
 const analysis = ref<any>({ linked: false })
+let analysisRequestVersion = 0
 
 const linked = computed(() => Boolean(analysis.value?.linked))
 const passport = computed(() => analysis.value?.passport || {})
 const market = computed(() => analysis.value?.market || {})
 const readiness = computed(() => passport.value?.readiness || {})
-const visibleTasks = computed(() => [
-  ...(passport.value?.openTasks || []),
-  ...(passport.value?.recentInterventions || []),
-].slice(0, 6))
+const visibleTasks = computed(() => {
+  const seen = new Set<string>()
+  return [
+    ...(passport.value?.openTasks || []),
+    ...(passport.value?.recentInterventions || []),
+  ].filter((task: any) => {
+    const key = task?.taskId != null
+      ? `task:${task.taskId}`
+      : `fallback:${task?.title || ''}|${task?.dueDate || ''}|${task?.status || ''}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).slice(0, 6)
+})
 
 function sanitizeCode() {
   linkCode.value = linkCode.value.replace(/\D/g, '').slice(0, 8)
@@ -221,17 +236,23 @@ function educationText(value: any) {
 }
 
 async function loadAnalysis() {
+  if (unlinking.value) return
+  const requestVersion = ++analysisRequestVersion
   loading.value = true
   error.value = ''
   loadFailed.value = false
   try {
     const response: any = await api.get('/api/v1/careerloop/analysis')
-    analysis.value = response?.data || { linked: false }
+    if (requestVersion === analysisRequestVersion) {
+      analysis.value = response?.data || { linked: false }
+    }
   } catch (err: any) {
-    error.value = apiMessage(err, '成长护照暂时无法读取，请稍后重试')
-    loadFailed.value = true
+    if (requestVersion === analysisRequestVersion) {
+      error.value = apiMessage(err, '成长护照暂时无法读取，请稍后重试')
+      loadFailed.value = true
+    }
   } finally {
-    loading.value = false
+    if (requestVersion === analysisRequestVersion) loading.value = false
   }
 }
 
@@ -247,6 +268,30 @@ async function linkAccount() {
     error.value = apiMessage(err, '连接失败，请确认连接码仍然有效')
   } finally {
     linking.value = false
+  }
+}
+
+async function unlinkAccount() {
+  if (unlinking.value || loading.value) return
+  const confirmed = window.confirm(
+    '解除后，网站和高校端将无法继续读取 CareerLoop 成长护照。已下发到小程序的任务不会自动删除。确定解除吗？'
+  )
+  if (!confirmed) return
+  const requestVersion = ++analysisRequestVersion
+  unlinking.value = true
+  error.value = ''
+  try {
+    await api.delete('/api/v1/careerloop/link')
+    if (requestVersion === analysisRequestVersion) {
+      analysis.value = { linked: false }
+      loadFailed.value = false
+    }
+  } catch (err: any) {
+    if (requestVersion === analysisRequestVersion) {
+      error.value = apiMessage(err, '暂时无法解除连接，请稍后重试')
+    }
+  } finally {
+    if (requestVersion === analysisRequestVersion) unlinking.value = false
   }
 }
 
@@ -280,6 +325,7 @@ onMounted(loadAnalysis)
 .source-strip > div:first-child { display: flex; align-items: center; gap: 8px; }
 .source-time { margin-left: auto; color: var(--text-tertiary); }
 .source-time span { padding: 0 5px; }
+.unlink-button { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 42%, var(--border-color)); }
 .stat-value.accent { color: var(--accent-vermilion); }
 .profile-list { margin: 0; }
 .profile-list > div { display: grid; grid-template-columns: 92px 1fr; padding: 11px 0; border-bottom: 1px solid var(--border-light); }

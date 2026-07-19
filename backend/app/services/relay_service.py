@@ -30,8 +30,23 @@ class RelayRegistry:
         self._pending: dict[str, asyncio.Future] = {}
 
     def register(self, websocket: WebSocket, agent_name: str, user_id: Optional[int]) -> str:
+        # Reconnecting the same helper must not leave two selectable registry
+        # entries during the brief overlap between the new and old sockets.
+        normalized_name = agent_name or "未命名助手"
+        stale_ids = [
+            existing_id
+            for existing_id, connection in self._connections.items()
+            if connection.user_id == user_id
+            and connection.agent_name == normalized_name
+        ]
+        for existing_id in stale_ids:
+            self._connections.pop(existing_id, None)
         conn_id = uuid.uuid4().hex
-        self._connections[conn_id] = _AgentConnection(websocket, agent_name, user_id)
+        self._connections[conn_id] = _AgentConnection(
+            websocket,
+            normalized_name,
+            user_id,
+        )
         return conn_id
 
     def unregister(self, conn_id: str) -> None:

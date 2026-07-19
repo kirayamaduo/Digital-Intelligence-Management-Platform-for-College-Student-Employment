@@ -35,8 +35,11 @@ copy .env.example .env
 ```
 
 3. 编辑 `.env`，填入：
-   - `RELAY_SERVER_URL`：`wss://<服务器IP>:9443/ws/relay-agent`
+   - `RELAY_SERVER_URL`：`wss://api.careerloop.top:9443/ws/relay-agent`
    - `RELAY_TOKEN`：上一步复制的令牌
+
+   线上证书由受信任 CA 签发，`INSECURE_SKIP_VERIFY` 必须保持 `false`。如果本机
+   旧 `.env` 仍使用服务器 IP 或 `true`，请一并改掉，不能依靠跳过证书校验连接生产环境。
 
 `.env` 不会被提交到 git（已在项目 `.gitignore` 中忽略），令牌只保存在本机。
 

@@ -32,6 +32,10 @@ class User(Base):
     role = Column(Enum(UserRole), default=UserRole.USER, nullable=False)
     status = Column(Enum(UserStatus), default=UserStatus.ACTIVE, nullable=False)
     is_verified = Column(Boolean, default=False)
+    # Every security-sensitive account change increments this value.  Access
+    # and refresh tokens carry the revision they were issued against, so old
+    # sessions cannot be renewed after logout/password/status/role changes.
+    auth_revision = Column(Integer, default=0, server_default="0", nullable=False)
 
     # 用户画像-职业偏好
     major = Column(String(100), default="")
@@ -78,6 +82,23 @@ class ExternalAccountLink(Base):
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class CareerLoopLinkLimitState(Base):
+    """Persistent rate-limit state for CareerLoop one-time-code attempts.
+
+    Only opaque limiter tokens and timestamps are stored. The submitted
+    one-time code never reaches this table.
+    """
+    __tablename__ = "careerloop_link_limit_states"
+
+    key_type = Column(String(16), primary_key=True)
+    key_value = Column(String(120), primary_key=True)
+    attempts = Column(JSON, default=list, nullable=False)
+    consecutive_failures = Column(Integer, default=0, nullable=False)
+    last_failure_at = Column(Float, default=0.0, nullable=False)
+    cooldown_until = Column(Float, default=0.0, nullable=False)
+    last_seen = Column(Float, default=0.0, nullable=False, index=True)
 
 
 class LoginLog(Base):

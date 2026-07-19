@@ -71,6 +71,13 @@ def _ensure_columns(sync_conn):
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN avatar VARCHAR(500) DEFAULT ''"))
         except Exception as exc:  # noqa: BLE001
             print(f"[init_db] add users.avatar 跳过: {exc}")
+    if "auth_revision" not in user_cols:
+        try:
+            sync_conn.execute(text(
+                "ALTER TABLE users ADD COLUMN auth_revision INTEGER NOT NULL DEFAULT 0"
+            ))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[init_db] add users.auth_revision 跳过: {exc}")
 
     # chat_messages：发图 / 撤回 / 引用回复 所需列
     try:

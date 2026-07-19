@@ -42,6 +42,13 @@ args = parser.parse_args()
 DB_URL, DB_PATH = _make_db_url(args.keep_db)
 os.environ["DATABASE_URL"] = DB_URL
 os.environ.setdefault("DEBUG", "false")
+os.environ.setdefault(
+    "SECRET_KEY",
+    "verification-only-key-0123456789abcdef0123456789abcdef",
+)
+
+TEST_ADMIN_PASSWORD = "verification-only-admin-password"
+TEST_STUDENT_PASSWORD = "verification-only-student-password"
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import select, text  # noqa: E402
@@ -86,7 +93,7 @@ async def seed_and_verify() -> None:
         admin = User(
             username="admin",
             email="admin@example.com",
-            hashed_password=hash_password("admin123"),
+            hashed_password=hash_password(TEST_ADMIN_PASSWORD),
             nickname="管理员",
             role=UserRole.ADMIN,
             major="计算机科学与技术",
@@ -97,7 +104,7 @@ async def seed_and_verify() -> None:
         student = User(
             username="liuming",
             email="liuming@example.com",
-            hashed_password=hash_password("123456"),
+            hashed_password=hash_password(TEST_STUDENT_PASSWORD),
             nickname="刘明",
             role=UserRole.USER,
             major="信息管理与信息系统",
@@ -236,7 +243,7 @@ def verify_admin_status_api() -> None:
     with TestClient(app) as client:
         login = client.post(
             "/api/v1/auth/login",
-            json={"username": "admin", "password": "admin123"},
+            json={"username": "admin", "password": TEST_ADMIN_PASSWORD},
         ).json()
         token = (login.get("data") or {}).get("access_token")
         check("admin login", bool(token), str(login)[:160])

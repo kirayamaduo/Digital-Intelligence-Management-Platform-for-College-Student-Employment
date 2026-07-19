@@ -1,12 +1,14 @@
 """Auth routes — /api/v1/auth"""
 
 from datetime import datetime, timezone
+import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.security import (
+    bump_auth_revision,
     create_token_pair,
     decode_token,
     get_current_user,
@@ -36,60 +38,145 @@ from ...schemas.schemas import (
     UserOut,
 )
 from ...services import email_service
+from ...services.auth_login_limiter import LoginRateLimited, auth_login_limiter
 from ...services.upload_service import UploadError, delete_local_upload, save_image
 
 router = APIRouter(prefix="/api/v1/auth", tags=["认证"])
+logger = logging.getLogger(__name__)
+
+
+def _require_smtp_enabled() -> None:
+    """Verification-dependent mutations must never degrade to no verification."""
+    if not settings.smtp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="邮件验证服务暂不可用，请联系管理员",
+        )
+
+
+def _request_source_ip(request: Request) -> str:
+    # Do not trust X-Forwarded-For directly: callers can spoof it unless a
+    # trusted-proxy middleware has first sanitized it.
+    return (request.client.host if request.client else "unknown")[:45]
+
+
+def _reserve_email_send(email: str, request: Request, purpose: str) -> None:
+    try:
+        email_service.reserve_send(
+            email,
+            _request_source_ip(request),
+            purpose=purpose,
+        )
+    except email_service.EmailCodeRateLimited as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="邮箱验证码操作过于频繁，请稍后再试",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+
+
+def _verify_email_code(
+    email: str,
+    code: str,
+    request: Request,
+    purpose: str,
+) -> bool:
+    try:
+        return email_service.verify_code(
+            email,
+            code,
+            purpose=purpose,
+            source_ip=_request_source_ip(request),
+        )
+    except email_service.EmailCodeRateLimited as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="验证码校验次数过多，请稍后再试",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
 
 
 @router.post("/send-email-code", response_model=ApiResponse)
-async def send_email_code(req: SendEmailCodeRequest, db: AsyncSession = Depends(get_db)):
+async def send_email_code(
+    req: SendEmailCodeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """发送注册邮箱验证码到真实邮箱"""
     email = str(req.email).strip().lower()
+    _require_smtp_enabled()
+    _reserve_email_send(email, request, "register")
 
-    # 邮箱已注册则无需再发
     result = await db.execute(select(User).where(User.email == email))
-    if result.scalar_one_or_none():
-        return ApiResponse(code=400, message="该邮箱已被注册")
+    existing_user = result.scalar_one_or_none()
 
-    if not settings.smtp_enabled:
-        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
+    # The public response is intentionally identical for registered and new
+    # addresses, preventing the endpoint from becoming an account directory.
+    if not existing_user:
+        code = email_service.generate_and_store(email, purpose="register")
+        try:
+            await email_service.send_code_email(email, code, purpose="register")
+        except Exception as exc:  # noqa: BLE001
+            email_service.invalidate_code(email, purpose="register")
+            logger.exception("registration verification email delivery failed")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="验证码发送失败，请稍后重试",
+            ) from exc
 
-    remain = email_service.cooldown_remaining(email)
-    if remain > 0:
-        return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
-
-    code = email_service.generate_and_store(email, purpose="register")
-    try:
-        await email_service.send_code_email(email, code, purpose="register")
-    except Exception as exc:  # noqa: BLE001
-        return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
-
-    return ApiResponse(message="验证码已发送，请查收邮箱（注意垃圾箱）")
+    return ApiResponse(message="如该邮箱可用于注册，验证码将发送至邮箱")
 
 
 @router.post("/login", response_model=ApiResponse)
-async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(
+    req: LoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """用户登录"""
-    result = await db.execute(select(User).where(User.username == req.username))
-    user = result.scalar_one_or_none()
+    source_ip = _request_source_ip(request)
+    try:
+        attempt = await auth_login_limiter.begin(req.username, source_ip)
+    except LoginRateLimited as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="登录失败次数过多，请稍后再试",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
 
-    if not user or not verify_password(req.password, user.hashed_password):
-        return ApiResponse(code=401, message="用户名或密码错误")
+    try:
+        username = (req.username or "").strip()
+        result = await db.execute(select(User).where(User.username == username))
+        user = result.scalar_one_or_none()
 
-    if user.status != UserStatus.ACTIVE:
-        return ApiResponse(code=403, message="账号已被禁用")
+        if not user or not verify_password(req.password, user.hashed_password):
+            await auth_login_limiter.mark_failure(attempt)
+            return ApiResponse(code=401, message="用户名或密码错误")
 
-    # 记录登录日志
-    log = LoginLog(
-        user_id=user.id,
-        ip_address=None,
-        user_agent=None,
+        if user.status != UserStatus.ACTIVE:
+            await auth_login_limiter.mark_success(attempt)
+            return ApiResponse(code=403, message="账号已被禁用")
+
+        # 记录登录日志。IP 只取 ASGI 已确认的连接端地址，不直接信任可伪造请求头。
+        log = LoginLog(
+            user_id=user.id,
+            ip_address=source_ip,
+            user_agent=(request.headers.get("user-agent") or "")[:255],
+        )
+        user.last_login_at = datetime.now(timezone.utc)
+        db.add(log)
+        await db.commit()
+    except Exception:
+        await auth_login_limiter.cancel(attempt)
+        raise
+
+    await auth_login_limiter.mark_success(attempt)
+
+    access_token, refresh_token = create_token_pair(
+        user.id,
+        user.role.value,
+        user.auth_revision,
     )
-    user.last_login_at = datetime.now(timezone.utc)
-    db.add(log)
-    await db.commit()
-
-    access_token, refresh_token = create_token_pair(user.id, user.role.value)
     return ApiResponse(
         message="登录成功",
         data={
@@ -103,9 +190,14 @@ async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/register", response_model=ApiResponse)
-async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register(
+    req: RegisterRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """用户注册（需通过真实邮箱验证码校验）"""
     email = str(req.email).strip().lower()
+    _require_smtp_enabled()
 
     # 检查用户名
     result = await db.execute(select(User).where(User.username == req.username))
@@ -118,7 +210,7 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
         return ApiResponse(code=400, message="邮箱已被注册")
 
     # 校验邮箱验证码
-    if settings.smtp_enabled and not email_service.verify_code(email, req.code, purpose="register"):
+    if not _verify_email_code(email, req.code, request, "register"):
         return ApiResponse(code=400, message="验证码错误或已过期")
 
     user = User(
@@ -133,7 +225,11 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(user)
 
-    access_token, refresh_token = create_token_pair(user.id, user.role.value)
+    access_token, refresh_token = create_token_pair(
+        user.id,
+        user.role.value,
+        user.auth_revision,
+    )
     return ApiResponse(
         message="注册成功",
         data={
@@ -147,51 +243,52 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/send-reset-code", response_model=ApiResponse)
-async def send_reset_code(req: SendEmailCodeRequest, db: AsyncSession = Depends(get_db)):
+async def send_reset_code(
+    req: SendEmailCodeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """忘记密码：向已注册邮箱发送重置验证码"""
     email = str(req.email).strip().lower()
+    _require_smtp_enabled()
+    _reserve_email_send(email, request, "reset")
 
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
-    if not user:
-        return ApiResponse(code=404, message="该邮箱未注册")
-    if user.status != UserStatus.ACTIVE:
-        return ApiResponse(code=403, message="账号已被禁用，请联系管理员")
 
-    if not settings.smtp_enabled:
-        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
+    if user and user.status == UserStatus.ACTIVE:
+        code = email_service.generate_and_store(email, purpose="reset")
+        try:
+            await email_service.send_code_email(email, code, purpose="reset")
+        except Exception as exc:  # noqa: BLE001
+            email_service.invalidate_code(email, purpose="reset")
+            logger.exception("password reset verification email delivery failed")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="验证码发送失败，请稍后重试",
+            ) from exc
 
-    remain = email_service.cooldown_remaining(email, purpose="reset")
-    if remain > 0:
-        return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
-
-    code = email_service.generate_and_store(email, purpose="reset")
-    try:
-        await email_service.send_code_email(email, code, purpose="reset")
-    except Exception as exc:  # noqa: BLE001
-        return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
-
-    return ApiResponse(message="重置验证码已发送，请查收邮箱（注意垃圾箱）")
+    return ApiResponse(message="如该邮箱已注册且账号可用，重置验证码将发送至邮箱")
 
 
 @router.post("/reset-password", response_model=ApiResponse)
-async def reset_password(req: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def reset_password(
+    req: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """忘记密码：校验邮箱验证码并重设密码"""
     email = str(req.email).strip().lower()
 
+    _require_smtp_enabled()
+    code_valid = _verify_email_code(email, req.code, request, "reset")
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
-    if not user:
-        return ApiResponse(code=404, message="该邮箱未注册")
-    if user.status != UserStatus.ACTIVE:
-        return ApiResponse(code=403, message="账号已被禁用，请联系管理员")
-
-    if not settings.smtp_enabled:
-        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
-    if not email_service.verify_code(email, req.code, purpose="reset"):
-        return ApiResponse(code=400, message="验证码错误或已过期")
+    if not code_valid or not user or user.status != UserStatus.ACTIVE:
+        return ApiResponse(code=400, message="邮箱或验证码错误、已过期或账号不可用")
 
     user.hashed_password = hash_password(req.new_password)
+    bump_auth_revision(user)
     user.updated_at = datetime.now(timezone.utc)
     await db.commit()
 
@@ -199,16 +296,42 @@ async def reset_password(req: ResetPasswordRequest, db: AsyncSession = Depends(g
 
 
 @router.post("/refresh", response_model=ApiResponse)
-async def refresh_token(req: RefreshRequest):
-    """刷新 access token"""
+async def refresh_token(
+    req: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """刷新 access token；账号与会话版本必须仍然有效。"""
     payload = decode_token(req.refresh_token)
     if payload.get("type") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Token 类型错误"
         )
 
+    try:
+        user_id = int(payload["sub"])
+        token_revision = int(payload.get("rev", 0))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token 载荷无效",
+        ) from exc
+
+    user = await db.get(User, user_id)
+    if not user or user.status != UserStatus.ACTIVE:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="账号不存在或不可用",
+        )
+    if token_revision != int(user.auth_revision or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录状态已失效，请重新登录",
+        )
+
     access_token, refresh_token = create_token_pair(
-        int(payload["sub"]), payload.get("role", "user")
+        user.id,
+        user.role.value,
+        user.auth_revision,
     )
     return ApiResponse(
         message="刷新成功",
@@ -217,6 +340,20 @@ async def refresh_token(req: RefreshRequest):
             "refresh_token": refresh_token,
         },
     )
+
+
+@router.post("/logout", response_model=ApiResponse)
+async def logout(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """服务端注销当前账号的全部既有登录会话。"""
+    user = await db.get(User, int(current_user["sub"]))
+    if user:
+        bump_auth_revision(user)
+        user.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+    return ApiResponse(message="已安全退出")
 
 
 @router.get("/me", response_model=ApiResponse)
@@ -437,6 +574,7 @@ async def change_password(
         return ApiResponse(code=400, message="新密码不能与原密码相同")
 
     user.hashed_password = hash_password(new_pwd)
+    bump_auth_revision(user)
     user.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return ApiResponse(message="密码已修改，请牢记新密码")
@@ -445,11 +583,14 @@ async def change_password(
 @router.post("/me/send-email-change-code", response_model=ApiResponse)
 async def send_email_change_code(
     req: SendEmailCodeRequest,
+    request: Request,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """向要更换的新邮箱发送验证码。"""
     email = str(req.email).strip().lower()
+    _require_smtp_enabled()
+    _reserve_email_send(email, request, "change_email")
 
     user = (
         await db.execute(select(User).where(User.id == int(current_user["sub"])))
@@ -462,22 +603,18 @@ async def send_email_change_code(
     exists = (
         await db.execute(select(User.id).where(User.email == email))
     ).scalar_one_or_none()
-    if exists:
-        return ApiResponse(code=400, message="该邮箱已被其他账号使用")
-
-    if not settings.smtp_enabled:
-        return ApiResponse(code=503, message="邮件服务未配置，请联系管理员")
-
-    remain = email_service.cooldown_remaining(email, purpose="change_email")
-    if remain > 0:
-        return ApiResponse(code=429, message=f"发送过于频繁，请 {remain} 秒后再试")
-
-    code = email_service.generate_and_store(email, purpose="change_email")
-    try:
-        await email_service.send_code_email(email, code, purpose="change_email")
-    except Exception as exc:  # noqa: BLE001
-        return ApiResponse(code=500, message=f"验证码发送失败：{exc}")
-    return ApiResponse(message="验证码已发送至新邮箱，请查收")
+    if not exists:
+        code = email_service.generate_and_store(email, purpose="change_email")
+        try:
+            await email_service.send_code_email(email, code, purpose="change_email")
+        except Exception as exc:  # noqa: BLE001
+            email_service.invalidate_code(email, purpose="change_email")
+            logger.exception("email-change verification delivery failed")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="验证码发送失败，请稍后重试",
+            ) from exc
+    return ApiResponse(message="如该邮箱可绑定，验证码将发送至新邮箱")
 
 
 class ChangeEmailRequest(BaseModel):
@@ -488,11 +625,13 @@ class ChangeEmailRequest(BaseModel):
 @router.post("/me/change-email", response_model=ApiResponse)
 async def change_email(
     req: ChangeEmailRequest,
+    request: Request,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """校验验证码并更换邮箱。"""
     email = str(req.email).strip().lower()
+    _require_smtp_enabled()
 
     user = (
         await db.execute(select(User).where(User.id == int(current_user["sub"])))
@@ -505,12 +644,11 @@ async def change_email(
     ).scalar_one_or_none()
     if exists:
         return ApiResponse(code=400, message="该邮箱已被其他账号使用")
-    if settings.smtp_enabled and not email_service.verify_code(
-        email, req.code, purpose="change_email"
-    ):
+    if not _verify_email_code(email, req.code, request, "change_email"):
         return ApiResponse(code=400, message="验证码错误或已过期")
 
     user.email = email
+    bump_auth_revision(user)
     user.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return ApiResponse(message="邮箱已更新")

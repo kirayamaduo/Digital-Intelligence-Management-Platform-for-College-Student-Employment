@@ -39,9 +39,16 @@ def unwrap_spring_result(payload: Any) -> Any:
     except (TypeError, ValueError) as exc:
         raise CareerLoopBridgeUnavailable("CareerLoop 返回了无法识别的数据") from exc
     if code != 200:
+        # The Spring exception handler deliberately returns the Result envelope
+        # with HTTP 200 for business exceptions, including code=5xx. Preserve
+        # that service-failure meaning so callers do not blame or rate-limit a
+        # student for Redis/database outages.
+        if code >= 500:
+            raise CareerLoopBridgeUnavailable("CareerLoop 暂时不可用，请稍后重试")
         message = str(payload.get("message") or "CareerLoop 拒绝了本次请求")
-        status_code = code if 400 <= code < 500 else 400
-        raise CareerLoopBridgeRejected(message, status_code)
+        if 400 <= code < 500:
+            raise CareerLoopBridgeRejected(message, code)
+        raise CareerLoopBridgeUnavailable("CareerLoop 返回了无法识别的数据")
     return payload.get("data")
 
 

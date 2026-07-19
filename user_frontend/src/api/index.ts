@@ -1,5 +1,12 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { toast } from '../utils/toast'
+import {
+  clearAuthTokens,
+  getAccessToken,
+  getAuthRevision,
+  getRefreshToken,
+  saveAuthTokens,
+} from '../utils/authStorage'
 
 /** 判断是否为断网/超时等网络层错误（无 HTTP 响应），用于全站统一提示。 */
 function isNetworkLevelError(error: AxiosError): boolean {
@@ -23,8 +30,7 @@ type RetryConfig = InternalAxiosRequestConfig & { _retry?: boolean }
 let refreshing: Promise<string | null> | null = null
 
 export function clearAuthAndRedirect() {
-  localStorage.removeItem('access_token')
-  localStorage.removeItem('refresh_token')
+  clearAuthTokens()
   const base = import.meta.env.BASE_URL || '/'
   const loginPath = base.endsWith('/') ? `${base}login` : `${base}/login`
   if (!window.location.pathname.replace(/\/$/, '').endsWith('/login')) {
@@ -40,8 +46,9 @@ function shouldAttemptRefresh(url?: string): boolean {
 }
 
 async function refreshAccessToken(): Promise<string | null> {
-  const refresh_token = localStorage.getItem('refresh_token')
+  const refresh_token = getRefreshToken()
   if (!refresh_token) return null
+  const revision = getAuthRevision()
 
   try {
     // 用独立 axios 调用，避免进入本实例的 401 拦截造成递归
@@ -53,10 +60,10 @@ async function refreshAccessToken(): Promise<string | null> {
     const data = body?.data ?? body
     const access_token = data?.access_token as string | undefined
     if (!access_token) return null
-    localStorage.setItem('access_token', access_token)
-    if (data.refresh_token) {
-      localStorage.setItem('refresh_token', data.refresh_token)
-    }
+    // A logout or a different-account login that happened while this request
+    // was in flight must win over the stale refresh response.
+    if (getAuthRevision() !== revision || getRefreshToken() !== refresh_token) return null
+    saveAuthTokens(access_token, data.refresh_token)
     return access_token
   } catch {
     return null
@@ -73,7 +80,7 @@ function getRefreshPromise(): Promise<string | null> {
 }
 
 api.interceptors.request.use(config => {
-  const token = localStorage.getItem('access_token')
+  const token = getAccessToken()
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -91,7 +98,11 @@ api.interceptors.response.use(
         { dedupeKey: 'net-error' },
       )
     }
-    if (error.response?.status !== 401 || !config || config._retry) {
+    if (error.response?.status !== 401 || !config) {
+      return Promise.reject(error)
+    }
+    if (config._retry) {
+      clearAuthAndRedirect()
       return Promise.reject(error)
     }
     if (!shouldAttemptRefresh(config.url)) {

@@ -169,6 +169,7 @@
 import { ref, onMounted, onUnmounted, nextTick, computed } from 'vue'
 import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
+import { getAccessToken } from '../../utils/authStorage'
 
 const authStore = useAuthStore()
 const rooms = ref<any[]>([])
@@ -376,7 +377,7 @@ async function fetchRoomDetail(roomId: number) {
 }
 
 function connectWS(roomId: number) {
-  const token = localStorage.getItem('access_token')
+  const token = getAccessToken()
   if (!token) return
   const userId = authStore.user?.id || userProfile.value?.id || currentUserId.value
   currentUserId.value = userId
@@ -385,7 +386,7 @@ function connectWS(roomId: number) {
     ws = null
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat/${roomId}?token=${encodeURIComponent(token)}`)
+  ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat/${roomId}`)
   ws.onopen = () => {
     wsConnected.value = true
     ws?.send(JSON.stringify({ type: 'auth', token }))

@@ -6,6 +6,7 @@ if os.path.exists(DB):
     os.remove(DB)
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{DB.replace(os.sep,'/')}"
 os.environ["DEBUG"] = "false"
+os.environ["SECRET_KEY"] = "model-config-only-key-0123456789abcdef0123456789abcdef"
 # 确保无 key 环境（验证 demo 回退与 key 状态）
 os.environ.pop("DEEPSEEK_API_KEY", None)
 os.environ.pop("KIMI_API_KEY", None)
@@ -19,6 +20,7 @@ from app.models.models import User, UserRole, UserStatus
 from app.core.security import hash_password
 
 results = []
+TEST_ADMIN_PASSWORD = "model-config-only-admin-password"
 def ck(n, c, d=""):
     results.append((n, bool(c))); print(f"[{'PASS' if c else 'FAIL'}] {n}" + (f" — {d}" if d else ""))
 
@@ -27,12 +29,12 @@ with TestClient(app) as tc:
 
     async def mkadmin():
         async with async_session_factory() as s:
-            s.add(User(username="admin", email="a@a.com", hashed_password=hash_password("admin123"),
+            s.add(User(username="admin", email="a@a.com", hashed_password=hash_password(TEST_ADMIN_PASSWORD),
                        nickname="A", role=UserRole.ADMIN, status=UserStatus.ACTIVE, is_verified=True))
             await s.commit()
     loop.run_until_complete(mkadmin())
 
-    la = tc.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"}).json()
+    la = tc.post("/api/v1/auth/login", json={"username": "admin", "password": TEST_ADMIN_PASSWORD}).json()
     h = {"Authorization": f"Bearer {la['data']['access_token']}"}
 
     g = tc.get("/api/v1/admin/settings", headers=h).json()["data"]

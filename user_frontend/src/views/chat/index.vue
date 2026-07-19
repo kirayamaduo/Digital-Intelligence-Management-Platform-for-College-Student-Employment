@@ -189,6 +189,7 @@ import api from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import { renderAiMarkdown } from '../../utils/markdown'
 import { toast } from '../../utils/toast'
+import { getAccessToken } from '../../utils/authStorage'
 import UserAvatar from '../../components/UserAvatar.vue'
 
 const route = useRoute()
@@ -311,11 +312,11 @@ async function joinRoom(room: any) {
 }
 
 function connectWS(roomId: number) {
-  const token = localStorage.getItem('access_token')
+  const token = getAccessToken()
   if (!token) return
   if (ws) { ws.close(); ws = null }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat/${roomId}?token=${encodeURIComponent(token)}`)
+  ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat/${roomId}`)
   ws.onopen = () => { wsConnected.value = true; ws?.send(JSON.stringify({ type: 'auth', token })) }
   ws.onmessage = (event) => {
     const data = JSON.parse(event.data)

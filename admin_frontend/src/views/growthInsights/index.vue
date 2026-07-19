@@ -16,9 +16,13 @@
       <aside class="card student-panel">
         <div class="card-header">
           <span class="card-title">已连接学生</span>
-          <button class="btn btn-sm" :disabled="studentsLoading" @click="loadStudents">刷新</button>
+          <button class="btn btn-sm" :disabled="studentsLoading || sending" @click="loadStudents">刷新</button>
         </div>
-        <input v-model="keyword" class="form-input" placeholder="搜索姓名、专业、方向" @keyup.enter="loadStudents" />
+        <input v-model="keyword" class="form-input" :disabled="sending || studentsLoading" placeholder="搜索姓名、专业、方向" @keyup.enter="loadStudents" />
+        <div v-if="!studentsLoading && studentTotal" class="student-list-meta">
+          <span>已加载 {{ students.length }} / {{ studentTotal }} 名学生</span>
+          <strong v-if="studentListTruncated">当前仅展示最近连接的 200 人，请输入关键词缩小范围。</strong>
+        </div>
         <div v-if="studentsLoading" class="panel-state">读取连接关系中…</div>
         <div v-else-if="!students.length" class="panel-state">
           暂无已连接学生。学生需先在网站成长护照中输入小程序连接码。
@@ -28,6 +32,7 @@
           :key="student.websiteUserId"
           class="student-item"
           :class="{ active: selectedId === student.websiteUserId }"
+          :disabled="sending"
           @click="selectStudent(student.websiteUserId)"
         >
           <span class="student-avatar">{{ (student.nickname || student.username || '学').slice(0, 1) }}</span>
@@ -209,6 +214,8 @@ import api from '../../api'
 
 const students = ref<any[]>([])
 const studentsLoading = ref(false)
+const studentTotal = ref(0)
+const studentListTruncated = ref(false)
 const selectedId = ref<number | null>(null)
 const analysisLoading = ref(false)
 const analysis = ref<any>(null)
@@ -217,6 +224,7 @@ const pageError = ref('')
 const sending = ref(false)
 const sendNotice = ref('')
 const sendError = ref('')
+let analysisRequestVersion = 0
 
 const form = reactive({
   skill: '',
@@ -229,10 +237,20 @@ const form = reactive({
 const user = computed(() => analysis.value?.websiteUser || {})
 const passport = computed(() => analysis.value?.passport || {})
 const market = computed(() => analysis.value?.market || {})
-const taskHistory = computed(() => [
-  ...(passport.value.openTasks || []),
-  ...(passport.value.recentInterventions || []),
-].slice(0, 8))
+const taskHistory = computed(() => {
+  const seen = new Set<string>()
+  return [
+    ...(passport.value.openTasks || []),
+    ...(passport.value.recentInterventions || []),
+  ].filter((task: any) => {
+    const key = task?.taskId != null
+      ? `task:${task.taskId}`
+      : `fallback:${task?.title || ''}|${task?.dueDate || ''}|${task?.status || ''}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).slice(0, 8)
+})
 const selectedGap = computed(() =>
   (market.value.skillGaps || []).find((item: any) => item.skill === form.skill)
 )
@@ -260,6 +278,7 @@ function formatTime(value: string | null | undefined) {
 }
 
 async function loadStudents() {
+  if (sending.value || studentsLoading.value) return
   studentsLoading.value = true
   pageError.value = ''
   try {
@@ -267,6 +286,10 @@ async function loadStudents() {
       params: { q: keyword.value.trim(), limit: 200 },
     })
     students.value = response?.data?.items || []
+    studentTotal.value = Number(response?.data?.total ?? students.value.length)
+    studentListTruncated.value = Boolean(
+      response?.data?.truncated ?? studentTotal.value > students.value.length
+    )
     if (selectedId.value && !students.value.some(item => item.websiteUserId === selectedId.value)) {
       selectedId.value = null
       analysis.value = null
@@ -282,6 +305,8 @@ async function loadStudents() {
 }
 
 async function selectStudent(id: number) {
+  if (sending.value && selectedId.value !== id) return false
+  const requestVersion = ++analysisRequestVersion
   selectedId.value = id
   analysisLoading.value = true
   analysis.value = null
@@ -290,12 +315,16 @@ async function selectStudent(id: number) {
   sendError.value = ''
   try {
     const response: any = await api.get(`/api/v1/admin/careerloop/students/${id}/analysis`)
+    if (requestVersion !== analysisRequestVersion || selectedId.value !== id) return false
     analysis.value = response?.data || null
     applySuggestion()
+    return true
   } catch (err: any) {
+    if (requestVersion !== analysisRequestVersion || selectedId.value !== id) return false
     pageError.value = apiMessage(err, '学生成长分析读取失败')
+    return false
   } finally {
-    analysisLoading.value = false
+    if (requestVersion === analysisRequestVersion) analysisLoading.value = false
   }
 }
 
@@ -324,20 +353,29 @@ function resetTaskCopy() {
 
 async function sendIntervention() {
   if (!selectedId.value || sending.value) return
+  const targetId = selectedId.value
   sending.value = true
   sendNotice.value = ''
   sendError.value = ''
   try {
-    await api.post(`/api/v1/admin/careerloop/students/${selectedId.value}/interventions`, {
+    const response: any = await api.post(`/api/v1/admin/careerloop/students/${targetId}/interventions`, {
       skill: form.skill,
       title: form.title,
       description: form.description,
       priority: form.priority,
       dueDate: form.dueDate,
     })
-    sendNotice.value = '任务已下发。相同建议重复提交会由跨端幂等键返回同一任务。'
-    await selectStudent(selectedId.value)
-    sendNotice.value = '任务已下发，并已刷新 CareerLoop 执行状态。'
+    if (selectedId.value === targetId) {
+      const refreshed = await selectStudent(targetId)
+      const alreadyExists = response?.data?.careerloop?.created === false
+      sendNotice.value = refreshed
+        ? (alreadyExists
+            ? '相同成长任务已存在，未重复下发；执行状态已刷新。'
+            : '任务已下发，并已刷新 CareerLoop 执行状态。')
+        : (alreadyExists
+            ? '相同成长任务已存在，但执行状态刷新失败，请稍后重试。'
+            : '任务已下发，但执行状态刷新失败，请稍后重试。')
+    }
   } catch (err: any) {
     sendError.value = apiMessage(err, '成长任务下发失败，请稍后重试')
   } finally {
@@ -361,8 +399,11 @@ onMounted(loadStudents)
 .workspace { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 22px; align-items: start; }
 .student-panel { position: sticky; top: 20px; max-height: calc(100vh - 40px); overflow: auto; }
 .panel-state { padding: 28px 6px; color: var(--text-tertiary); font-size: 13px; line-height: 1.7; }
+.student-list-meta { display: flex; flex-direction: column; gap: 4px; padding: 8px 2px 5px; color: var(--text-tertiary); font-size: 11px; line-height: 1.5; }
+.student-list-meta strong { color: var(--accent-vermilion); font-weight: 500; }
 .student-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 8px; border: 0; border-bottom: 1px solid var(--border-light); background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
 .student-item:hover, .student-item.active { background: var(--bg-secondary); }
+.student-item:disabled { cursor: wait; opacity: .72; }
 .student-item.active { border-left: 3px solid var(--accent-indigo); padding-left: 9px; }
 .student-avatar { width: 34px; height: 34px; display: grid; place-items: center; flex: 0 0 auto; border: 1px solid var(--border-color); color: var(--accent-indigo); font-family: var(--font-serif); }
 .student-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }

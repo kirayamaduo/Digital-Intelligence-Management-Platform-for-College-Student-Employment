@@ -1,0 +1,28 @@
+erDiagram
+    users ||--o{ login_logs : "1:N"
+    users {
+        int id PK
+        string username UK "唯一, 索引"
+        string email UK "唯一"
+        string hashed_password
+        string nickname
+        string avatar
+        enum role "admin/user"
+        enum status "active/disabled/banned"
+        boolean is_verified
+        string major "画像-专业"
+        string target_position "画像-目标岗位"
+        string target_city "画像-目标城市"
+        string current_stage "画像-阶段"
+        json skills "技能关键词"
+        datetime created_at
+        datetime updated_at
+        datetime last_login_at
+    }
+    login_logs {
+        int id PK
+        int user_id FK
+        string ip_address
+        string user_agent
+        datetime login_time
+    }

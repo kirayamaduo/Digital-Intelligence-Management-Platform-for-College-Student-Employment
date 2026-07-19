@@ -171,9 +171,8 @@ const pageTitle = computed(() => {
   return map[route.path] || '智绘职路 · 高校就业智脑'
 })
 
-function handleLogout() {
-  authStore.logout()
-  router.push('/login')
+async function handleLogout() {
+  await authStore.logout()
 }
 
 function updateDate() {

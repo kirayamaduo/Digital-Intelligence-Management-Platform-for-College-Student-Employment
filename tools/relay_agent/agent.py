@@ -39,9 +39,9 @@ except ImportError:
 RELAY_SERVER_URL = os.environ.get("RELAY_SERVER_URL", "").strip()
 RELAY_TOKEN = os.environ.get("RELAY_TOKEN", "").strip()
 AGENT_NAME = os.environ.get("AGENT_NAME", "").strip() or socket.gethostname()
-# 服务器目前用的是自签名 HTTPS 证书（9443端口），与管理后台"模拟面试"功能走的是同一套证书，
-# 所以这里默认跳过证书校验；如果日后换成受信任 CA 证书，可以把这个改成 false。
-INSECURE_SKIP_VERIFY = os.environ.get("INSECURE_SKIP_VERIFY", "true").strip().lower() != "false"
+# 线上 9443 使用 api.careerloop.top 的受信任证书。证书校验默认开启；
+# 跳过校验只保留给明确知情的隔离开发环境，绝不能作为生产默认值。
+INSECURE_SKIP_VERIFY = os.environ.get("INSECURE_SKIP_VERIFY", "false").strip().lower() == "true"
 HEARTBEAT_SECONDS = 25
 RECONNECT_MIN_SECONDS = 3
 RECONNECT_MAX_SECONDS = 60
@@ -50,7 +50,7 @@ RECONNECT_MAX_SECONDS = 60
 def _build_ssl_context() -> ssl.SSLContext | None:
     parsed = urlparse(RELAY_SERVER_URL)
     if parsed.scheme != "wss":
-        return None
+        raise RuntimeError("RELAY_SERVER_URL 必须使用 wss://")
     ctx = ssl.create_default_context()
     if INSECURE_SKIP_VERIFY:
         ctx.check_hostname = False
@@ -90,29 +90,60 @@ async def _handle_fetch(ws, task: dict) -> None:
 
 async def _run_once() -> None:
     ssl_context = _build_ssl_context()
-    async with websockets.connect(RELAY_SERVER_URL, ssl=ssl_context, max_size=20 * 1024 * 1024) as ws:
-        await ws.send(json.dumps({"type": "auth", "token": RELAY_TOKEN, "agent_name": AGENT_NAME}))
-        ack_raw = await ws.recv()
-        ack = json.loads(ack_raw)
-        if ack.get("type") != "auth_ok":
-            raise RuntimeError(f"认证失败：{ack.get('message') or ack}（请检查令牌是否已在设置页被重置）")
-        print(f"[auth] 已连接，助手名：{AGENT_NAME}")
+    active_fetches: dict[str, asyncio.Task] = {}
 
-        while True:
-            try:
-                raw = await asyncio.wait_for(ws.recv(), timeout=HEARTBEAT_SECONDS)
-            except asyncio.TimeoutError:
-                await ws.send(json.dumps({"type": "ping"}))
-                continue
-            try:
-                data = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            msg_type = data.get("type")
-            if msg_type == "fetch":
-                asyncio.create_task(_handle_fetch(ws, data))
-            elif msg_type == "error":
-                print(f"[server] {data.get('message')}")
+    def finish_fetch(request_id: str, task: asyncio.Task) -> None:
+        if active_fetches.get(request_id) is task:
+            active_fetches.pop(request_id, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            print(f"[fetch] task failed: {type(exc).__name__}: {str(exc)[:200]}")
+
+    try:
+        async with websockets.connect(RELAY_SERVER_URL, ssl=ssl_context, max_size=20 * 1024 * 1024) as ws:
+            await ws.send(json.dumps({"type": "auth", "token": RELAY_TOKEN, "agent_name": AGENT_NAME}))
+            ack_raw = await ws.recv()
+            ack = json.loads(ack_raw)
+            if ack.get("type") != "auth_ok":
+                raise RuntimeError(f"认证失败：{ack.get('message') or ack}（请检查令牌是否已在设置页被重置）")
+            print(f"[auth] 已连接，助手名：{AGENT_NAME}")
+
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=HEARTBEAT_SECONDS)
+                except asyncio.TimeoutError:
+                    await ws.send(json.dumps({"type": "ping"}))
+                    continue
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                msg_type = data.get("type")
+                if msg_type == "fetch":
+                    request_id = str(data.get("request_id") or "")
+                    if not request_id or request_id in active_fetches:
+                        continue
+                    task = asyncio.create_task(
+                        _handle_fetch(ws, data),
+                        name=f"relay-fetch-{request_id[:12]}",
+                    )
+                    active_fetches[request_id] = task
+                    task.add_done_callback(
+                        lambda done, rid=request_id: finish_fetch(rid, done)
+                    )
+                elif msg_type == "error":
+                    print(f"[server] {data.get('message')}")
+    finally:
+        # A reconnect gets a new WebSocket. Never leave work from the previous
+        # connection running and attempting to write into a stale socket.
+        tasks = list(active_fetches.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        active_fetches.clear()
 
 
 async def main() -> None:

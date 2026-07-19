@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from ...db.database import get_db
 from ...models.models import ModerationRecord, ChatMessage, ChatRoomMember, User as UserModel, UserStatus
-from ...core.security import require_admin
+from ...core.security import bump_auth_revision, require_admin
 
 router = APIRouter(prefix="/api/v1/moderation", tags=["Moderation"])
 
@@ -178,7 +178,9 @@ async def take_action(
         if member:
             member.is_muted = True
     elif action_type == "ban" and sender:
-        sender.status = UserStatus.BANNED
+        if sender.status != UserStatus.BANNED:
+            sender.status = UserStatus.BANNED
+            bump_auth_revision(sender)
 
     record.reviewed = True
     record.action_taken = action_type

@@ -1,9 +1,12 @@
 """数字员工 - 技能注册表"""
-from typing import Any, Callable, Awaitable, Optional
-from dataclasses import dataclass, field
-import json
+from typing import Callable, Awaitable, Optional
+from dataclasses import dataclass
 
 SkillFunc = Callable[..., Awaitable[dict]]
+
+
+class DynamicSkillRegistrationDisabled(RuntimeError):
+    """Runtime source-code registration is intentionally unsupported."""
 
 
 @dataclass
@@ -76,38 +79,14 @@ class SkillRegistry:
         parameters_schema: dict,
         code: str = "",
     ):
-        """Register a dynamically-defined skill from admin UI.
+        """Reject runtime code registration.
 
-        ``code`` should contain a Python async function ``handler``
-        that accepts parameters matching ``parameters_schema``.
+        Skills are executable server capabilities and therefore must be
+        reviewed, committed and imported from ``builtin_skills.py``.  Keeping
+        this method as a hard failure also protects non-HTTP callers.
         """
-        if code:
-            # Compile and wrap the user code
-            namespace: dict[str, Any] = {}
-            exec(compile(code, f"<skill:{name}>", "exec"), namespace)
-
-            if "handler" not in namespace:
-                # Wrap in an auto-generated handler
-                async def auto_handler(**kw: Any) -> dict:
-                    # Try calling a user-defined handler
-                    return {"result": f"Skill '{name}' executed with {kw}"}
-
-                handler: SkillFunc = auto_handler
-            else:
-                handler = namespace["handler"]
-        else:
-            # 没有代码的占位技能
-            async def placeholder(**kw: Any) -> dict:
-                return {"result": f"技能 '{name}' 被调用，参数: {kw}", "note": "无处理逻辑，请联系管理员配置代码"}
-
-            handler = placeholder
-
-        # Wrap in SkillDefinition
-        self._skills[name] = SkillDefinition(
-            name=name,
-            description=description,
-            parameters_schema=parameters_schema,
-            handler=handler,
+        raise DynamicSkillRegistrationDisabled(
+            "动态技能注册已禁用；仅允许代码库内预注册技能"
         )
 
     def unregister(self, name: str):

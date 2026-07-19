@@ -1,0 +1,76 @@
+erDiagram
+    users ||--o{ llm_usage_logs : "1:N"
+    users ||--o{ data_query_logs : "1:N"
+    users ||--o{ user_events : "1:N"
+    knowledge_chunks ||--|| knowledge_vectors : "1:1"
+
+    cleaning_rules {
+        int id PK
+        string name
+        string field "作用字段"
+        string rule_type "replace/regex/map/remove/classify"
+        string pattern
+        string replacement
+        json mapping
+        int priority
+        boolean enabled
+    }
+    system_settings {
+        string key PK
+        json value
+        datetime updated_at
+    }
+    vector_records {
+        int id PK
+        string ref_type "user/job/article/room"
+        int ref_id
+        text text
+        json vector
+        int dim
+        string backend "hash/ollama:model"
+    }
+    llm_usage_logs {
+        int id PK
+        int user_id FK
+        string provider
+        string model
+        string source
+        int prompt_tokens
+        int completion_tokens
+        int total_tokens
+        float cost_yuan
+    }
+    data_query_logs {
+        int id PK
+        int user_id FK
+        text question
+        text generated_sql
+        json result_preview
+        string chart_type
+        string status
+    }
+    user_events {
+        int id PK
+        int user_id FK
+        string event_type
+        text content
+        string source
+        json metadata
+        boolean processed
+    }
+    knowledge_chunks {
+        int id PK
+        string source_type "job/article/ods/user_event"
+        int source_id
+        int chunk_index
+        string title
+        text content
+        string content_hash
+    }
+    knowledge_vectors {
+        int id PK
+        int chunk_id FK
+        json vector
+        int dim
+        string embedding_model
+    }

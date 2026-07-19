@@ -2,12 +2,12 @@
 """
 seed.py — 生产环境初始化脚本
 
-第一次部署或重置数据库后执行，创建全部默认数据。
+仅在显式提供种子账号密码后执行，创建全部默认数据。
 区别于 mock 数据：这些是平台启动所需的「默认配置」，
 包括管理员账号、清洗规则、初始频道、数字员工等。
 
-用法:  python seed.py          # 初始化所有数据
-       python seed.py --quick   # 仅初始化基础数据（用户+规则+频道）
+用法:  SEED_ADMIN_PASSWORD='...' SEED_DEMO_PASSWORD='...' python seed.py
+       SEED_ADMIN_PASSWORD='...' SEED_DEMO_PASSWORD='...' python seed.py --quick
 """
 import asyncio, sqlite3, json, datetime, sys, os, argparse
 
@@ -16,30 +16,54 @@ now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 today = datetime.date.today().isoformat()
 
 # ========================================================================
-# 1. 默认用户（生产启动账号）
-# 密码已用 bcrypt 预哈希，seed.py 不依赖后端运行
+# 1. 种子用户资料（不包含密码或预计算的公开密码哈希）
 # ========================================================================
-SEED_USERS = [
-    # (username, email, password (raw), hashed_password, role, nickname, major, city, position, stage)
-    ("admin",    "admin@careerplan.com", "admin123",
-     "$2b$12$1/Df4BZbqf7Bh.Cj2Ux1GeonEHpftlPUWDiuaqRQO0XsssDqYCQEy",
-     "ADMIN", "管理员",   "计算机科学与技术", "成都", "前端开发工程师",   "应届生"),
-    ("zhangsan", "zs@careerplan.com",    "123456",
-     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
-     "USER",  "张明",     "软件工程",         "成都", "Java后端",          "应届生"),
-    ("lisi",     "ls@careerplan.com",    "123456",
-     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
-     "USER",  "李华",     "电子信息工程",     "绵阳", "嵌入式开发",        "大三"),
-    ("wangwu",   "ww@careerplan.com",    "123456",
-     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
-     "USER",  "王磊",     "计算机科学与技术", "成都", "产品经理",          "研一"),
-    ("zhaoliu",  "zl@careerplan.com",    "123456",
-     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
-     "USER",  "赵阳",     "数学与应用数学",   "重庆", "数据科学",          "应届生"),
-    ("sunqi",    "sq@careerplan.com",    "123456",
-     "$2b$12$wgL.w7wufZjoKMY5NT/jJ.spCR4vrKzSVmT6Td9WBLBUyKxWw7AIa",
-     "USER",  "孙晓",     "英语",             "成都", "运营",              "大四"),
+SEED_USER_PROFILES = [
+    # (username, email, role, nickname, major, city, position, stage)
+    ("admin",    "admin@careerplan.local", "ADMIN", "管理员", "计算机科学与技术", "成都", "前端开发工程师", "应届生"),
+    ("zhangsan", "zs@careerplan.local",    "USER",  "张明",   "软件工程",         "成都", "Java后端",        "应届生"),
+    ("lisi",     "ls@careerplan.local",    "USER",  "李华",   "电子信息工程",     "绵阳", "嵌入式开发",      "大三"),
+    ("wangwu",   "ww@careerplan.local",    "USER",  "王磊",   "计算机科学与技术", "成都", "产品经理",        "研一"),
+    ("zhaoliu",  "zl@careerplan.local",    "USER",  "赵阳",   "数学与应用数学",   "重庆", "数据科学",        "应届生"),
+    ("sunqi",    "sq@careerplan.local",    "USER",  "孙晓",   "英语",             "成都", "运营",            "大四"),
 ]
+
+
+def build_seed_users() -> tuple[list[tuple], str, str]:
+    """Build password hashes only from explicit, non-default configuration."""
+    from app.core.config import settings
+    from app.core.security import hash_password
+
+    admin_password = settings.SEED_ADMIN_PASSWORD or ""
+    demo_password = settings.SEED_DEMO_PASSWORD or ""
+    if len(admin_password) < 12 or len(demo_password) < 12:
+        raise RuntimeError(
+            "seed 已安全关闭：请显式设置至少 12 位的 "
+            "SEED_ADMIN_PASSWORD 与 SEED_DEMO_PASSWORD"
+        )
+
+    admin_username = (settings.SEED_ADMIN_USERNAME or "admin").strip()
+    admin_email = (settings.SEED_ADMIN_EMAIL or "admin@careerplan.local").strip().lower()
+    rows: list[tuple] = []
+    for username, email, role, nickname, major, city, position, stage in SEED_USER_PROFILES:
+        if role == "ADMIN":
+            username = admin_username
+            email = admin_email
+            password = admin_password
+        else:
+            password = demo_password
+        rows.append((
+            username,
+            email,
+            hash_password(password),
+            role,
+            nickname,
+            major,
+            city,
+            position,
+            stage,
+        ))
+    return rows, admin_username, admin_password
 
 # ========================================================================
 # 2. 数字员工 Agent
@@ -134,7 +158,7 @@ SEED_ROOMS = [
 # 5. 频道消息样例
 # ========================================================================
 SEED_MESSAGES = [
-    # (room_id, user_index, content)  — user_index 对应 SEED_USERS 的下标
+    # (room_id, user_index, content)  — user_index 对应 SEED_USER_PROFILES 的下标
     (1, 0, "欢迎来到成都前端求职圈！我是管理员，大家有问题随时提问。"),
     (1, 1, "大家好，请问成都现在哪些公司前端岗位比较多？"),
     (1, 2, "字节和腾讯云在成都都有团队，待遇还不错。"),
@@ -262,6 +286,7 @@ SEED_CITY_STATS = [
 async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000"):
     """运行种子数据初始化。不依赖后端 API 运行，所有数据直接写入 SQLite。"""
     import datetime as _dt
+    seed_users, seed_admin_username, seed_admin_password = build_seed_users()
     
     # 创建数据库表（使用 SQLAlchemy，异步引擎需用 run_sync）
     from sqlalchemy import create_engine
@@ -279,8 +304,8 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
     
     # 1. 注册用户（直接插入含 bcrypt 哈希的 SQL，不经过 API）
     print("\n📝 注册用户...")
-    for row in SEED_USERS:
-        username, email, raw_pw, hashed_pw, role, nickname, major, city, position, stage = row
+    for row in seed_users:
+        username, email, hashed_pw, role, nickname, major, city, position, stage = row
         # 检查是否已存在
         exists = cur.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
         if exists:
@@ -295,13 +320,13 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
     
     # 2. 更新用户画像（确保所有用户字段完整）
     print("\n👤 更新用户画像...")
-    for row in SEED_USERS:
-        username, email, raw_pw, hashed_pw, role, nickname, major, city, position, stage = row
+    for row in seed_users:
+        username, email, hashed_pw, role, nickname, major, city, position, stage = row
         cur.execute(
             "UPDATE users SET role=?, major=?, target_city=?, target_position=?, current_stage=?, nickname=? WHERE username=?",
             (role, major, city, position, stage, nickname, username)
         )
-    print(f"  ✅ {len(SEED_USERS)} 用户已更新")
+    print(f"  ✅ {len(seed_users)} 用户已更新")
     
     # 2. 数字员工
     if not quick:
@@ -407,7 +432,13 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
         try:
             import httpx
             async with httpx.AsyncClient(base_url=api_base, timeout=30) as c2:
-                r = await c2.post("/api/v1/auth/login", json={"username":"admin","password":"admin123"})
+                r = await c2.post(
+                    "/api/v1/auth/login",
+                    json={
+                        "username": seed_admin_username,
+                        "password": seed_admin_password,
+                    },
+                )
                 if r.status_code == 200:
                     hdrs = {"Authorization": f"Bearer {r.json()['data']['access_token']}"}
                     clean = await c2.post("/api/v1/datacollection/cleaning/run", json={}, headers=hdrs)
@@ -432,7 +463,7 @@ async def run_seed(quick: bool = False, api_base: str = "http://localhost:9000")
     print(f"  ODS 原始:    {cur.execute('SELECT COUNT(*) FROM ods_collected_records').fetchone()[0]}")
     print(f"  DWD 岗位:    {cur.execute('SELECT COUNT(*) FROM dwd_job_posts').fetchone()[0]}")
     conn.close()
-    print(f"\n  🔑 admin / admin123")
+    print("\n  🔐 种子账号密码来自环境配置，脚本不会回显")
     print(f"{'='*50}")
 
 

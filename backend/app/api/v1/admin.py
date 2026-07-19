@@ -1,8 +1,7 @@
 """系统设置 API 路由"""
-import json
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
@@ -40,126 +39,16 @@ class SkillDraftRequest(BaseModel):
     prompt: str
 
 
-def _slugify_skill_name(value: str) -> str:
-    text = re.sub(r"[^a-zA-Z0-9_]+", "_", value.strip().lower()).strip("_")
-    if not text:
-        text = "custom_skill"
-    if not re.match(r"^[a-zA-Z_]", text):
-        text = f"skill_{text}"
-    return text[:60]
-
-
-def _extract_json_object(text: str) -> dict | None:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.IGNORECASE).strip()
-        cleaned = re.sub(r"```$", "", cleaned).strip()
-    try:
-        value = json.loads(cleaned)
-        return value if isinstance(value, dict) else None
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", cleaned, re.S)
-        if not match:
-            return None
-        try:
-            value = json.loads(match.group(0))
-            return value if isinstance(value, dict) else None
-        except json.JSONDecodeError:
-            return None
-
-
-def _fallback_skill_draft(prompt: str) -> dict:
-    compact = re.sub(r"\s+", " ", prompt).strip()
-    code = (
-        "async def handler(query: str = \"\", **kwargs) -> dict:\n"
-        f"    \"\"\"AI skill draft generated from: {compact[:120]}\"\"\"\n"
-        "    return {\n"
-        "        \"result\": query,\n"
-        "        \"extra\": kwargs,\n"
-        "        \"note\": \"This is an editable draft. Replace with real business logic before production use.\",\n"
-        "    }\n"
-    )
-    return {
-        "name": _slugify_skill_name(compact[:42]),
-        "description": f"Editable skill draft generated from admin request: {compact}",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "User request or business input",
-                }
-            },
-            "required": ["query"],
-        },
-        "code": code,
-    }
-
-
-def _is_safe_skill_code(code: str) -> bool:
-    lowered = code.lower()
-    blocked_terms = (
-        "import os",
-        "import sys",
-        "subprocess",
-        "open(",
-        "eval(",
-        "exec(",
-        "__import__",
-        "socket",
-        "requests",
-        "httpx",
-        "urllib",
-        "shutil",
-        "pathlib",
-    )
-    return "async def handler" in lowered and not any(term in lowered for term in blocked_terms)
-
-
 @router.post("/skills/draft")
 async def draft_skill(
     body: SkillDraftRequest,
     admin: dict = Depends(require_admin),
 ):
-    """Generate an editable dynamic-skill draft for admin review."""
-    prompt = body.prompt.strip()
-    if not prompt:
-        return {"code": 400, "message": "Please describe the skill to generate"}
-
-    draft = _fallback_skill_draft(prompt)
-    try:
-        llm_text = await llm_service.chat(
-            messages=[{
-                "role": "user",
-                "content": (
-                    "You are a Skill generator for an admin console. Return only one JSON object with fields: "
-                    "name, description, parameters, code. "
-                    "name must be snake_case and valid as a Python identifier. "
-                    "parameters must be a JSON Schema object. "
-                    "code must define exactly one async Python function named handler that returns a dict. "
-                    "Do not use file IO, network IO, subprocesses, eval, exec, imports, or Markdown. "
-                    "Keep the generated code as a safe editable draft, not production side effects.\n"
-                    f"Admin request: {prompt}"
-                ),
-            }],
-            temperature=0.2,
-            source="skill_builder",
-        )
-        parsed = _extract_json_object(llm_text or "") if llm_text else None
-        if isinstance(parsed, dict):
-            candidate = {
-                "name": _slugify_skill_name(str(parsed.get("name") or draft["name"])),
-                "description": str(parsed.get("description") or draft["description"]),
-                "parameters": parsed.get("parameters") if isinstance(parsed.get("parameters"), dict) else draft["parameters"],
-                "code": str(parsed.get("code") or draft["code"]),
-            }
-            if _is_safe_skill_code(candidate["code"]):
-                compile(candidate["code"], "<skill_draft>", "exec")
-                return {"code": 200, "message": "Skill draft generated", "data": candidate}
-    except Exception as exc:  # noqa: BLE001
-        draft["description"] += f" (AI draft fallback used: {exc})"
-
-    return {"code": 200, "message": "Skill draft generated from template", "data": draft}
+    """Runtime executable-code drafting is disabled in this build."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="动态技能已禁用；仅允许代码库内经过审核的预注册技能",
+    )
 
 
 @router.post("/skills")
@@ -167,30 +56,11 @@ async def register_skill(
     body: SkillRegisterRequest,
     admin: dict = Depends(require_admin),
 ):
-    """注册新技能到SkillRegistry
-    
-    如果已存在同名技能则跳过。code 字段为 Python async handler 源码，
-    函数签名必须为: async def handler(**kwargs) -> dict
-    """
-    if registry.get_skill(body.name):
-        return {"code": 400, "message": f"技能 '{body.name}' 已存在"}
-
-    # 编译验证Python代码
-    if body.code:
-        try:
-            compile(body.code, "<skill>", "exec")
-        except SyntaxError as e:
-            return {"code": 400, "message": f"代码语法错误: {e}"}
-
-    # 注册到registry
-    registry.register_dynamic(
-        name=body.name,
-        description=body.description,
-        parameters_schema=body.parameters,
-        code=body.code,
+    """Reject every runtime skill registration, including admin requests."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="动态技能注册已禁用；仅允许代码库内经过审核的预注册技能",
     )
-
-    return {"code": 200, "message": f"技能 '{body.name}' 注册成功"}
 
 
 @router.delete("/skills/{skill_name}")
@@ -198,11 +68,11 @@ async def unregister_skill(
     skill_name: str,
     admin: dict = Depends(require_admin),
 ):
-    """删除已注册的技能"""
-    if not registry.get_skill(skill_name):
-        raise HTTPException(status_code=404, detail=f"技能 '{skill_name}' 不存在")
-    registry.unregister(skill_name)
-    return {"code": 200, "message": f"技能 '{skill_name}' 已删除"}
+    """The runtime registry is immutable outside reviewed source code."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="运行期技能变更已禁用",
+    )
 
 
 # ----- 系统设置（持久化到 system_settings 表）-----

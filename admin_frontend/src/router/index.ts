@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { clearAuthTokens, getAccessToken } from '../utils/authStorage'
 
 function tokenRole(token: string | null) {
   if (!token) return ''
@@ -16,8 +17,7 @@ function tokenRole(token: string | null) {
 }
 
 function clearAuth() {
-  localStorage.removeItem('access_token')
-  localStorage.removeItem('refresh_token')
+  clearAuthTokens()
 }
 
 const routes = [
@@ -72,7 +72,7 @@ router.beforeEach((to, _from, next) => {
     next()
     return
   }
-  const token = localStorage.getItem('access_token')
+  const token = getAccessToken()
   if (!token) {
     next('/login')
     return

@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title CareerPlan Launcher
 
@@ -50,15 +50,19 @@ if errorlevel 1 (
 
 if not exist "%ENV_FILE%" (
     echo [0/3] Creating backend .env...
+    for /f "delims=" %%S in ('%PYTHON_CMD% -c "import secrets; print(secrets.token_urlsafe(48))"') do set "DEV_SECRET=%%S"
     > "%ENV_FILE%" (
         echo APP_NAME=Career Data Agent Platform
         echo APP_VERSION=1.0.0
         echo DEBUG=true
         echo DATABASE_URL=sqlite+aiosqlite:///./career_platform.db
-        echo SECRET_KEY=career-platform-dev-secret-key-change-before-production
+        echo SECRET_KEY=!DEV_SECRET!
         echo CORS_ORIGINS=["http://localhost:5173","http://localhost:5174","http://127.0.0.1:5173","http://127.0.0.1:5174"]
         echo # DEEPSEEK_API_KEY=your-key-here
         echo # KIMI_API_KEY=your-key-here
+        echo # Seed accounts are disabled by default. Set RUN_SEED=true plus:
+        echo # SEED_ADMIN_PASSWORD=at-least-12-characters
+        echo # SEED_DEMO_PASSWORD=at-least-12-characters
     )
 ) else (
     findstr /b /c:"DATABASE_URL=" "%ENV_FILE%" >nul 2>nul
@@ -67,6 +71,21 @@ if not exist "%ENV_FILE%" (
         >> "%ENV_FILE%" echo.
         >> "%ENV_FILE%" echo DATABASE_URL=sqlite+aiosqlite:///./career_platform.db
     )
+)
+
+findstr /b /c:"DEBUG=" "%ENV_FILE%" >nul 2>nul
+if errorlevel 1 >> "%ENV_FILE%" echo DEBUG=true
+
+findstr /b /c:"SECRET_KEY=" "%ENV_FILE%" >nul 2>nul
+if errorlevel 1 (
+    for /f "delims=" %%S in ('%PYTHON_CMD% -c "import secrets; print(secrets.token_urlsafe(48))"') do set "DEV_SECRET=%%S"
+    >> "%ENV_FILE%" echo SECRET_KEY=!DEV_SECRET!
+)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$line = Get-Content -LiteralPath $env:ENV_FILE | Where-Object { $_ -match '^SECRET_KEY=' } | Select-Object -Last 1; if (-not $line) { exit 1 }; $value = $line.Substring(11); if ($value.Length -lt 32 -or $value -match 'change-(in|before)-production') { exit 1 }"
+if errorlevel 1 (
+    echo [ERROR] backend .env SECRET_KEY is missing or unsafe. Generate a unique random value.
+    pause
+    exit /b 1
 )
 
 REM ---- 1. Backend ----
@@ -87,24 +106,15 @@ if errorlevel 1 goto :fail
 pip install -r requirements.txt -q
 if errorlevel 1 goto :fail
 
-if not exist "career_platform.db" (
-    echo   Seeding database...
+if /I "%RUN_SEED%"=="true" (
+    echo   RUN_SEED=true: seeding database with explicit credentials...
     python seed.py
-    if errorlevel 1 goto :fail
-) else (
-    python -c "import sqlite3,sys; conn=sqlite3.connect('career_platform.db'); cur=conn.cursor(); users=cur.execute('select count(*) from users').fetchone()[0] if cur.execute(\"select name from sqlite_master where type='table' and name='users'\").fetchone() else 0; sources=cur.execute('select count(*) from data_sources').fetchone()[0] if cur.execute(\"select name from sqlite_master where type='table' and name='data_sources'\").fetchone() else 0; conn.close(); print(f'  DB check: users={users}, sources={sources}'); sys.exit(0 if users > 0 and sources >= 10 else 2)"
-    if errorlevel 2 (
-        echo   Existing DB is empty or incomplete, backing it up and reseeding...
-        for /f "tokens=1-3 delims=/ " %%a in ("%date%") do set "DB_DATE=%%a%%b%%c"
-        for /f "tokens=1-3 delims=:." %%a in ("%time%") do set "DB_TIME=%%a%%b%%c"
-        ren "career_platform.db" "career_platform.empty.%DB_DATE%_%DB_TIME%.bak"
-        if exist "career_platform.db-wal" del /f /q "career_platform.db-wal" >nul 2>nul
-        if exist "career_platform.db-shm" del /f /q "career_platform.db-shm" >nul 2>nul
-        python seed.py
-        if errorlevel 1 goto :fail
-    ) else (
-        echo   DB exists and has seed data, skip seed
+    if errorlevel 1 (
+        echo   [ERROR] Seed failed. Configure SEED_ADMIN_PASSWORD and SEED_DEMO_PASSWORD.
+        goto :fail
     )
+) else (
+    echo   Seed accounts disabled by default; schema initializes on backend startup.
 )
 
 echo   Freeing API port %API_PORT%...
@@ -170,7 +180,7 @@ echo   Admin: http://localhost:%ADMIN_PORT%
 echo   User:  http://localhost:%USER_PORT%
 echo   API:   http://localhost:%API_PORT%/docs
 echo.
-echo   Login: admin / admin123
+echo   Account: register normally or use explicitly configured seed credentials.
 echo   Optional: run setup_api_key.bat to enable real AI replies.
 echo.
 echo   Press any key to close...

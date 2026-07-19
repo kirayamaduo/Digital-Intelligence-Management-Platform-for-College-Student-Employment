@@ -14,11 +14,19 @@ DB_FILE = os.path.join(os.path.dirname(__file__), "_it_test.db")
 if os.path.exists(DB_FILE):
     os.remove(DB_FILE)
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{DB_FILE.replace(os.sep, '/')}"
+os.environ.setdefault("DEBUG", "true")
+os.environ.setdefault(
+    "SECRET_KEY",
+    "integration-only-key-0123456789abcdef0123456789abcdef",
+)
+os.environ.setdefault("SMTP_USER", "integration@example.invalid")
+os.environ.setdefault("SMTP_PASSWORD", "integration-only-not-a-real-password")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from app.main import app  # noqa: E402
 from app.db.database import async_session_factory  # noqa: E402
 from app.models.models import DwdJobPost, DwdCareerArticles, Agent  # noqa: E402
+from app.services import email_service  # noqa: E402
 from datetime import date  # noqa: E402
 
 results = []
@@ -50,7 +58,8 @@ def main():
         asyncio.run(seed())
 
         # 1. 注册 A
-        ra = c.post("/api/v1/auth/register", json={"username": "geoff", "email": "geoff@test.com", "password": "secret123", "nickname": "林晓"}).json()
+        code_a = email_service.generate_and_store("geoff@test.com", purpose="register")
+        ra = c.post("/api/v1/auth/register", json={"username": "geoff", "email": "geoff@test.com", "password": "secret123", "nickname": "林晓", "code": code_a}).json()
         check("注册用户A", ra.get("code") == 200 and ra["data"].get("access_token"), ra.get("message"))
         tokA = ra["data"]["access_token"]; hA = {"Authorization": f"Bearer {tokA}"}
         uidA = ra["data"]["user_id"]
@@ -62,7 +71,8 @@ def main():
         check("读取画像技能字段", me["data"].get("skills") == ["Vue", "TypeScript"], str(me["data"].get("skills")))
 
         # 3. 注册 B（相似画像）
-        rb = c.post("/api/v1/auth/register", json={"username": "amy", "email": "amy@test.com", "password": "secret123", "nickname": "陈同学"}).json()
+        code_b = email_service.generate_and_store("amy@test.com", purpose="register")
+        rb = c.post("/api/v1/auth/register", json={"username": "amy", "email": "amy@test.com", "password": "secret123", "nickname": "陈同学", "code": code_b}).json()
         tokB = rb["data"]["access_token"]; hB = {"Authorization": f"Bearer {tokB}"}
         uidB = rb["data"]["user_id"]
         c.put("/api/v1/auth/me", json={"major": "计算机科学与技术", "target_city": "成都", "target_position": "前端开发工程师", "skills": ["Vue", "React"]}, headers=hB)
@@ -93,7 +103,7 @@ def main():
         check("B 加入群", jn.get("code") == 200, jn.get("message"))
         # WS 群聊
         try:
-            with c.websocket_connect(f"/ws/chat/{rid}?token={tokA}") as ws:
+            with c.websocket_connect(f"/ws/chat/{rid}") as ws:
                 ws.send_json({"type": "auth", "token": tokA})
                 _sys = ws.receive_json()  # 系统“加入”广播
                 ws.send_json({"type": "message", "content": "大家好，有成都前端机会吗"})
@@ -121,7 +131,7 @@ def main():
         check("单聊列表", any(x["id"] == drid for x in dlist["data"]))
         check("单聊不在公共群列表", all(r["id"] != drid for r in c.get("/api/v1/chat/rooms", headers=hA).json()["data"]))
         try:
-            with c.websocket_connect(f"/ws/chat/{drid}?token={tokA}") as ws:
+            with c.websocket_connect(f"/ws/chat/{drid}") as ws:
                 ws.send_json({"type": "auth", "token": tokA})
                 ws.send_json({"type": "message", "content": "你好，想请教内推"})
                 got = None
