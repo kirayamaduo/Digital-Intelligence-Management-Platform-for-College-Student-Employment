@@ -5,8 +5,8 @@
     <!-- 侧边栏 -->
     <aside class="sidebar" :class="{ open: sidebarOpen }">
       <div class="sidebar-brand">
-        <h2 class="brand-title">数智职导</h2>
-        <p class="brand-subtitle">学生 · 求职服务中心</p>
+        <h2 class="brand-title">智绘职路</h2>
+        <p class="brand-subtitle">学生 · 求职工作台</p>
       </div>
       <nav class="sidebar-nav">
         <div v-for="group in menuGroups" :key="group.title" class="nav-group">
@@ -53,7 +53,7 @@
         <button class="hamburger" @click="sidebarOpen = true" aria-label="打开菜单">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
-        <span class="mobile-brand">数智职导</span>
+        <span class="mobile-brand">智绘职路 · 求职工作台</span>
       </div>
       <div class="content-header">
         <div>
@@ -382,6 +382,7 @@ const menuGroups: { title: string; items: NavItem[] }[] = [
   {
     title: '我的',
     items: [
+      { path: '/passport', label: '成长护照', icon: ic('<path d="M5 4.5h11a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2z"/><path d="M8.5 9h6M8.5 13h4"/><path d="M15 4.5v15"/>') },
       // 个人画像：用户
       { path: '/profile', label: '个人画像', icon: ic('<circle cx="12" cy="8" r="3.4"/><path d="M5.5 20c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/>') },
       { path: '/favorites', label: '我的收藏', icon: ic('<path d="M12 20.5l-1.1-1C6.5 15.2 3.5 12.4 3.5 8.9 3.5 6.3 5.5 4.2 8 4.2c1.4 0 2.7.7 3.5 1.7.8-1 2.1-1.7 3.5-1.7 2.5 0 4.5 2.1 4.5 4.7 0 3.5-3 6.3-7.5 10.6z"/>') },
@@ -412,11 +413,12 @@ const titleMap: Record<string, [string, string]> = {
   '/chat': ['讨论交流', '群聊 · 群内 @数字员工 · 内容自动审核'],
   '/recommend': ['智能推荐', '基于画像相似度的讨论组撮合'],
   '/friends': ['好友', '搜索同学 · 好友申请 · 通讯录'],
+  '/passport': ['成长护照', 'CareerLoop 成长证据 × 真实岗位市场验证'],
   '/profile': ['个人画像', '画像是推荐、问数与社交撮合的基础'],
   '/favorites': ['我的收藏', '收藏岗位与政策资讯 · 稍后查阅'],
 }
 
-const pageTitle = computed(() => titleMap[route.path]?.[0] || '数智管理用户中心')
+const pageTitle = computed(() => titleMap[route.path]?.[0] || '智绘职路 · 求职工作台')
 const pageSubtitle = computed(() => titleMap[route.path]?.[1] || '')
 
 function handleLogout() {

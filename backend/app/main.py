@@ -22,8 +22,8 @@ from .services.ws_manager import manager
 from .services import relay_service
 from .core import runtime_settings
 from .skills import builtin_skills  # noqa: register built-in skills at startup
-from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment, search, career, workflows
-from sqlalchemy import select
+from .api.v1 import auth, users, datacollection, agents, dashboard, chat, moderation, admin, recommend, cleaning_rules, query, portal, resume, knowledge, interview, notifications, friends, applications, favorites, llm_usage, assessment, search, career, workflows, careerloop
+from sqlalchemy import select, text
 import re
 from datetime import datetime, timezone
 from typing import Optional
@@ -224,12 +224,10 @@ async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     # Startup
     print(f"🚀 {settings.APP_NAME} v{settings.APP_VERSION} starting...")
-    try:
-        await init_db()
-        print("✅ 数据库表已就绪")
-    except Exception as e:
-        print(f"⚠️ 数据库初始化警告: {e}")
-        print("   -- 请确保MySQL已启动，或使用SQLite fallback模式")
+    # Schema migration is a hard startup gate. A partially initialized service
+    # must never become healthy or bypass deployment rollback.
+    await init_db()
+    print("✅ 数据库表与迁移已就绪")
 
     # 载入持久化系统设置（provider/模型/匹配规则等）
     try:
@@ -315,6 +313,8 @@ app.include_router(assessment.router)
 app.include_router(search.router)
 app.include_router(career.router)
 app.include_router(workflows.router)
+app.include_router(careerloop.router)
+app.include_router(careerloop.admin_router)
 
 
 # ---------- WebSocket 端点 ----------
@@ -812,3 +812,54 @@ async def root():
 @app.get("/health")
 async def health():
     return {"status": "healthy", "timestamp": str(__import__("datetime").datetime.now())}
+
+
+@app.get("/health/ready")
+async def readiness():
+    """Deployment readiness: database, required migration and real routes."""
+    required_routes = {
+        "/api/v1/careerloop/link",
+        "/api/v1/careerloop/analysis",
+        "/api/v1/admin/careerloop/students/{website_user_id}/interventions",
+    }
+    registered_routes = {route.path for route in app.routes}
+    missing_routes = sorted(required_routes - registered_routes)
+    if missing_routes:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="required routes are not ready",
+        )
+
+    try:
+        async with async_session_factory() as session:
+            await session.execute(text("SELECT 1"))
+            await session.execute(text("SELECT COUNT(*) FROM external_account_links"))
+            migration_applied = (
+                await session.execute(
+                    text(
+                        "SELECT COUNT(*) FROM schema_migrations "
+                        "WHERE revision = :revision"
+                    ),
+                    {"revision": "20260719_05_external_account_links"},
+                )
+            ).scalar_one()
+    except Exception as exc:  # noqa: BLE001
+        # Do not expose driver details or database paths to the public probe.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="database is not ready",
+        ) from exc
+
+    if int(migration_applied or 0) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="required migration is not ready",
+        )
+    return {
+        "status": "ready",
+        "checks": {
+            "database": "ok",
+            "careerloopMigration": "ok",
+            "careerloopRoutes": "ok",
+        },
+    }

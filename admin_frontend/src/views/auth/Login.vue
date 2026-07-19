@@ -15,8 +15,8 @@
     <div class="login-container">
       <div class="login-brand">
         <span class="brand-tag">管理后台</span>
-        <h1 class="brand-title">数智职导</h1>
-        <p class="brand-subtitle">数据 · AI 中台 · 运营管理</p>
+        <h1 class="brand-title">智绘职路</h1>
+        <p class="brand-subtitle">高校就业智脑 · 运营管理</p>
       </div>
       
       <form class="login-form" @submit.prevent="handleLogin">

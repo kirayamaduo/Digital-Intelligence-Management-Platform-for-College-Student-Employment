@@ -2,9 +2,9 @@
 # server_update.sh — 在【服务器】上运行的部署/更新脚本（幂等）
 # 用法：cd ~/career-platform && bash deploy/server_update.sh
 #
-# 首次运行会自动：加 swap、建 venv、装依赖、初始化数据库、写 systemd、写 nginx。
+# 首次运行会自动：加 swap、建 venv、装依赖、迁移空数据库结构、写 systemd、写 nginx。
 # 之后每次运行只做：更新依赖、重建前端、重启后端、reload nginx。
-set -euo pipefail
+set -Eeuo pipefail
 
 # ===== 可配置 =====
 APP_DIR="$HOME/career-platform"
@@ -15,11 +15,74 @@ CERT_DIR=/etc/ssl/career-platform
 PUBLIC_IP="${PUBLIC_IP:-43.138.240.228}"
 PIP_MIRROR="https://pypi.tuna.tsinghua.edu.cn/simple"
 SERVICE=career-platform
+# 线上默认绝不灌演示/种子数据；确需首次演示数据时显式 RUN_SEED=true。
+RUN_SEED="${RUN_SEED:-false}"
+BACKUP_DIR="$APP_DIR/.deploy-backup"
+NGINX_SITE=/etc/nginx/sites-available/career-platform
 
 cd "$APP_DIR"
 echo "============================================"
 echo " 部署目录: $APP_DIR"
 echo "============================================"
+
+mkdir -p "$BACKUP_DIR"
+if sudo test -f "$NGINX_SITE"; then
+  sudo cp "$NGINX_SITE" "$BACKUP_DIR/nginx.conf"
+  sudo chown "$USER":"$(id -gn)" "$BACKUP_DIR/nginx.conf"
+fi
+
+restore_frontend_dist() {
+  local frontend_dir="$1"
+  rm -rf "$frontend_dir/.dist-next"
+  if [ -d "$frontend_dir/.dist-previous" ]; then
+    rm -rf "$frontend_dir/dist"
+    mv "$frontend_dir/.dist-previous" "$frontend_dir/dist"
+  fi
+}
+
+restore_backend_snapshot() {
+  if [ ! -d "$BACKUP_DIR/backend/app" ]; then
+    echo "⚠️ 未找到上一版后端快照，只恢复前端产物" >&2
+    return 0
+  fi
+  echo "==> 恢复上一版后端代码（保留 .env / 数据库 / venv / static）"
+  rsync -a --delete \
+    --exclude 'venv' --exclude '.venv' --exclude '__pycache__' \
+    --exclude '.env' --exclude '*.db*' --exclude 'app/static/' \
+    "$BACKUP_DIR/backend/" "$APP_DIR/backend/"
+}
+
+rollback_deployment() {
+  local exit_code="${1:-1}"
+  local failed_line="${2:-unknown}"
+  trap - ERR INT TERM
+  set +e
+  echo
+  echo "❌ 部署在第 ${failed_line} 行失败，开始自动恢复上一版本" >&2
+
+  restore_frontend_dist "$APP_DIR/user_frontend"
+  restore_frontend_dist "$APP_DIR/admin_frontend"
+
+  if systemctl list-unit-files "${SERVICE}.service" >/dev/null 2>&1; then
+    sudo systemctl stop "$SERVICE"
+  fi
+  restore_backend_snapshot
+
+  if [ -f "$BACKUP_DIR/nginx.conf" ]; then
+    sudo cp "$BACKUP_DIR/nginx.conf" "$NGINX_SITE"
+  fi
+  if systemctl list-unit-files "${SERVICE}.service" >/dev/null 2>&1; then
+    sudo systemctl restart "$SERVICE"
+  fi
+  if sudo nginx -t; then
+    sudo systemctl reload nginx
+  fi
+  echo "⚠️ 代码与前端已回滚；已执行的数据库迁移不会自动反向删除" >&2
+  exit "$exit_code"
+}
+
+trap 'rollback_deployment $? $LINENO' ERR
+trap 'rollback_deployment 130 $LINENO' INT TERM
 
 # ---------- 0. swap（仅首次）----------
 if ! swapon --show | grep -q swapfile && [ ! -f /swapfile ]; then
@@ -59,15 +122,21 @@ DEBUG=false
 EOF
 fi
 
-# 数据库：不存在才初始化（避免覆盖线上数据）
-if [ ! -f career_platform.db ]; then
-  echo "==> 初始化数据库 (seed.py)"
+# 种子数据默认关闭。数据库表由 FastAPI 启动时的 create_all + migrations 创建。
+case "${RUN_SEED,,}" in
+true|1|yes)
+  echo "==> RUN_SEED=true：写入演示种子数据"
   export DATABASE_URL="sqlite+aiosqlite:///./career_platform.db"
-  python seed.py || true
-fi
-echo "==> 补充种子数据 (seed_m2 / seed_districts)"
-python seed_m2.py 2>/dev/null || true
-python seed_districts.py 2>/dev/null || true
+  if [ ! -f career_platform.db ]; then
+    python seed.py
+  fi
+  python seed_m2.py
+  python seed_districts.py
+  ;;
+*)
+  echo "==> 跳过种子数据（默认；如需演示数据显式 RUN_SEED=true）"
+  ;;
+esac
 
 # Browser Harness（browser_public/browser_job 数据源渲染依赖）：幂等安装，缺失才装
 if [ ! -d "$HOME/.cache/ms-playwright" ] || [ -z "$(ls -A "$HOME/.cache/ms-playwright" 2>/dev/null)" ]; then
@@ -79,15 +148,43 @@ fi
 deactivate
 
 # ---------- 2. 前端构建 ----------
-echo "==> 构建用户端"
-cd "$APP_DIR/user_frontend"
-npm install --no-audit --no-fund --silent
-npx vite build
+# 先构建到临时目录，成功后再切换，避免构建失败破坏当前线上 dist。
+build_and_switch_frontend() {
+  local frontend_dir="$1"
+  local base_path="${2:-}"
+  local next_dir="$frontend_dir/.dist-next"
+  local previous_dir="$frontend_dir/.dist-previous"
 
-echo "==> 构建管理端 (base=/admin/)"
-cd "$APP_DIR/admin_frontend"
-npm install --no-audit --no-fund --silent
-npx vite build --base=/admin/
+  cd "$frontend_dir"
+  npm install --no-audit --no-fund --silent
+  rm -rf "$next_dir" "$previous_dir"
+  if [ -n "$base_path" ]; then
+    npm run build -- --base="$base_path" --outDir="$next_dir"
+  else
+    npm run build -- --outDir="$next_dir"
+  fi
+  [ -f "$next_dir/index.html" ] || {
+    echo "前端构建产物不完整：$next_dir/index.html 不存在" >&2
+    return 1
+  }
+
+  if [ -d "$frontend_dir/dist" ]; then
+    mv "$frontend_dir/dist" "$previous_dir"
+  fi
+  if ! mv "$next_dir" "$frontend_dir/dist"; then
+    if [ ! -d "$frontend_dir/dist" ] && [ -d "$previous_dir" ]; then
+      mv "$previous_dir" "$frontend_dir/dist"
+    fi
+    echo "前端产物切换失败，已尝试恢复上一版本" >&2
+    return 1
+  fi
+}
+
+echo "==> 构建并切换用户端"
+build_and_switch_frontend "$APP_DIR/user_frontend"
+
+echo "==> 构建并切换管理端 (base=/admin/)"
+build_and_switch_frontend "$APP_DIR/admin_frontend" "/admin/"
 
 # ---------- 3. systemd（仅首次）----------
 if [ ! -f /etc/systemd/system/${SERVICE}.service ]; then
@@ -135,6 +232,7 @@ cat <<EOF
     index index.html;
     location / { try_files \$uri \$uri/ /index.html; }
 
+    location = /admin { return 301 /admin/; }
     location /admin/ {
         alias $APP_DIR/admin_frontend/dist/;
         try_files \$uri \$uri/ /admin/index.html;
@@ -151,6 +249,10 @@ cat <<EOF
 
     location = /health {
         proxy_pass http://127.0.0.1:${BACKEND_PORT}/health;
+        proxy_set_header Host \$host;
+    }
+    location = /health/ready {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT}/health/ready;
         proxy_set_header Host \$host;
     }
 
@@ -188,12 +290,59 @@ chmod o+x "$HOME"
 # ---------- 5. 重启 ----------
 echo "==> 重启后端 + reload nginx"
 sudo systemctl restart ${SERVICE}
-sudo nginx -t && sudo systemctl reload nginx
+sudo nginx -t
+sudo systemctl reload nginx
 
-sleep 3
-echo "==> 健康检查"
-curl -s -o /dev/null -w "后端 HTTP %{http_code}\n" "http://127.0.0.1:${BACKEND_PORT}/" || true
-curl -s -o /dev/null -w "公网入口 HTTP %{http_code}\n" "http://127.0.0.1:${PUBLIC_PORT}/" || true
+check_ready() {
+  local label="$1"
+  local url="$2"
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if curl --fail --silent --show-error --max-time 10 -o /dev/null "$url"; then
+      echo "${label}：通过"
+      return 0
+    fi
+    [ "$attempt" -lt 6 ] && sleep 2
+  done
+  echo "${label}：失败" >&2
+  return 1
+}
+
+echo "==> 就绪检查（路由 + 数据库 + 迁移）"
+check_ready "后端就绪检查" "http://127.0.0.1:${BACKEND_PORT}/health/ready"
+check_ready "公网就绪检查" "http://127.0.0.1:${PUBLIC_PORT}/health/ready"
+
+# 真实受保护路由应存在并拒绝匿名请求；404/200 都说明路由验收失败。
+careerloop_route_status="$(
+  curl --silent --show-error --max-time 10 -o /dev/null -w "%{http_code}" \
+    "http://127.0.0.1:${PUBLIC_PORT}/api/v1/careerloop/analysis"
+)"
+if [ "$careerloop_route_status" != "401" ]; then
+  echo "CareerLoop 真实路由检查失败：期望匿名请求返回 401，实际 ${careerloop_route_status}" >&2
+  false
+fi
+echo "CareerLoop 真实路由检查：通过（HTTP 401）"
+
+# 至此才丢弃旧 dist；之前任一失败都会由 ERR trap 恢复。
+trap - ERR INT TERM
+rm -rf \
+  "$APP_DIR/user_frontend/.dist-previous" \
+  "$APP_DIR/user_frontend/.dist-next" \
+  "$APP_DIR/admin_frontend/.dist-previous" \
+  "$APP_DIR/admin_frontend/.dist-next"
+
+# 为直接在服务器更新的场景保存本次已验收版本，失败不影响当前服务。
+rm -rf "$BACKUP_DIR/backend-next"
+if rsync -a --delete \
+  --exclude 'venv' --exclude '.venv' --exclude '__pycache__' \
+  --exclude '.env' --exclude '*.db*' --exclude 'app/static/' \
+  "$APP_DIR/backend/" "$BACKUP_DIR/backend-next/"; then
+  rm -rf "$BACKUP_DIR/backend"
+  mv "$BACKUP_DIR/backend-next" "$BACKUP_DIR/backend"
+else
+  echo "⚠️ 本次版本快照保存失败；当前服务已通过验收，不执行回滚" >&2
+fi
+
 echo "============================================"
 echo " 完成 ✅  访问 http://<公网IP>:${PUBLIC_PORT}/   管理端 /admin/"
 echo "         模拟面试(摄像头/语音): https://<公网IP>:${HTTPS_PORT}/interview"

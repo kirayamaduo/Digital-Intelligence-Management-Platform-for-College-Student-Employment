@@ -31,6 +31,7 @@ const routes = [
       { path: 'chat', name: 'Chat', component: () => import('../views/chat/index.vue') },
       { path: 'recommend', name: 'Recommend', component: () => import('../views/recommend/index.vue') },
       { path: 'friends', name: 'Friends', component: () => import('../views/friends/index.vue') },
+      { path: 'passport', name: 'Passport', component: () => import('../views/passport/index.vue') },
       { path: 'profile', name: 'Profile', component: () => import('../views/profile/index.vue') },
     ]
   }

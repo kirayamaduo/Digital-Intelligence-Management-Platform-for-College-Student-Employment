@@ -11,7 +11,8 @@
 | 管理端 | `http://43.138.240.228:9178/admin/` |
 | 后端 API 文档 | `http://43.138.240.228:9178/docs` |
 
-默认账号：`admin / admin123`（管理员）、`zhangsan / 123456`（普通用户）。
+现有服务器账号沿用线上数据库；全新部署默认不创建演示账号，也不会写入演示岗位。
+仅在隔离的演示环境中才应显式启用种子数据，并在首次登录后立即更换默认密码。
 
 ## 架构
 
@@ -55,7 +56,37 @@ bash deploy/push.sh
 cd ~/career-platform && bash deploy/server_update.sh
 ```
 
-`server_update.sh` 幂等：首次会自动加 swap、建 venv、初始化数据库、写 systemd 与 nginx 配置；之后只重建+重启。
+`server_update.sh` 幂等：首次会自动加 swap、建 venv、由后端迁移创建空数据库结构、写 systemd 与 nginx 配置；之后只重建+重启。
+部署脚本默认不写入任何演示种子数据。仅在明确需要演示账号/样例数据时运行
+`RUN_SEED=true bash deploy/server_update.sh`。
+
+前端会先构建到临时目录，构建成功后才切换线上 `dist`；后端与公网 `/health/ready`
+任一检查失败时脚本会以失败状态退出。同步代码时会排除整个
+`backend/app/static/`，避免 `rsync --delete` 删除运行期上传文件。
+
+推送前会把当前线上后端保存到 `.deploy-backup/backend`。新版本的旧前端
+`dist` 会一直保留到 `/health/ready` 完成数据库、迁移标记和 CareerLoop
+路由检查；任一阶段失败会自动恢复双前端、后端快照和上一版 Nginx 配置，
+并重启上一版后端。已执行的数据库迁移不会反向删除，因此新增迁移必须保持
+向后兼容和非破坏性。
+
+## CareerLoop 跨端桥接
+
+在服务器 `backend/.env` 中配置与 Spring 服务一致的独立桥接密钥：
+
+```dotenv
+CAREERLOOP_BRIDGE_BASE_URL=http://127.0.0.1:8080/internal/career-platform/v1
+CAREERLOOP_BRIDGE_KEY=请使用独立的高强度随机密钥
+CAREERLOOP_BRIDGE_TIMEOUT_SECONDS=5
+CAREERLOOP_LINK_WINDOW_SECONDS=600
+CAREERLOOP_LINK_MAX_ATTEMPTS=8
+CAREERLOOP_LINK_FAILURE_THRESHOLD=5
+CAREERLOOP_LINK_COOLDOWN_SECONDS=900
+```
+
+该密钥只存在于两套后端服务，不会进入浏览器构建产物。修改后重启
+`career-platform` 服务。连接码接口同时按认证网站账号和来源 IP 两个独立
+维度限流；连续失败会进入冷却，限流器不接收也不保存连接码内容。
 
 ## 运维常用命令（服务器）
 

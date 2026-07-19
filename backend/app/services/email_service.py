@@ -86,17 +86,17 @@ def verify_code(email: str, code: str, purpose: str = "register") -> bool:
 def _build_message(to_email: str, code: str, purpose: str = "register") -> MIMEText:
     minutes = max(1, settings.EMAIL_CODE_TTL // 60)
     if purpose == "reset":
-        title = "数智职导 重置密码验证码"
-        heading = "数智职导 · 重置密码"
-        intro = "您正在重置「大学生就业数智管理平台」学生端账号密码，验证码如下："
+        title = "智绘职路 CareerLoop 重置密码验证码"
+        heading = "智绘职路 CareerLoop · 重置密码"
+        intro = "您正在重置「智绘职路 CareerLoop 求职工作台」账号密码，验证码如下："
     elif purpose == "change_email":
-        title = "数智职导 更换邮箱验证码"
-        heading = "数智职导 · 更换绑定邮箱"
-        intro = "您正在为「大学生就业数智管理平台」学生端账号更换绑定邮箱，验证码如下："
+        title = "智绘职路 CareerLoop 更换邮箱验证码"
+        heading = "智绘职路 CareerLoop · 更换绑定邮箱"
+        intro = "您正在为「智绘职路 CareerLoop 求职工作台」账号更换绑定邮箱，验证码如下："
     else:
-        title = "数智职导 注册验证码"
-        heading = "数智职导 · 邮箱验证"
-        intro = "您正在注册「大学生就业数智管理平台」学生端账号，验证码如下："
+        title = "智绘职路 CareerLoop 注册验证码"
+        heading = "智绘职路 CareerLoop · 邮箱验证"
+        intro = "您正在注册「智绘职路 CareerLoop 求职工作台」账号，验证码如下："
     html = f"""
     <div style="max-width:480px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1f2329;">
       <h2 style="margin:0 0 8px;font-size:20px;">{heading}</h2>

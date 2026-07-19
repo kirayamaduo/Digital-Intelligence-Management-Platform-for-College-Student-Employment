@@ -14,8 +14,8 @@
 
     <div class="auth-card">
       <div class="auth-brand">
-        <h1>数 智 职 导</h1>
-        <p>大学生求职全流程 AI 服务 · 学生端</p>
+        <h1>智 绘 职 路</h1>
+        <p>大学生求职全流程 AI 服务 · 求职工作台</p>
       </div>
 
       <div class="card">

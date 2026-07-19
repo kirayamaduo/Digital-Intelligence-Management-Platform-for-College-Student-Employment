@@ -6,7 +6,7 @@
         <span class="bs-chip">讨论群 {{ overview.total_rooms }}</span>
       </div>
       <div class="bs-title-wrap">
-        <h1 class="bs-title">数智职导 · 大学生就业数据大屏</h1>
+        <h1 class="bs-title">智绘职路 · 高校就业智脑数据大屏</h1>
         <span class="bs-title-rule"></span>
       </div>
       <div class="bs-header-side right">

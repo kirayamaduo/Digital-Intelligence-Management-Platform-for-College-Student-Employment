@@ -47,6 +47,39 @@ class User(Base):
     login_logs = relationship("LoginLog", back_populates="user", lazy="selectin")
 
 
+class ExternalAccountLink(Base):
+    """网站账号与外部产品账号的服务端映射。
+
+    浏览器只提交一次性连接码；external_user_id 只能由受信任的服务端桥接响应写入。
+    """
+    __tablename__ = "external_account_links"
+    __table_args__ = (
+        UniqueConstraint("website_user_id", "provider", name="uq_external_link_website_provider"),
+        UniqueConstraint("provider", "external_user_id", name="uq_external_link_provider_user"),
+        Index("idx_external_link_provider_user", "provider", "external_user_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    website_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider = Column(String(40), nullable=False, default="careerloop")
+    external_user_id = Column(String(120), nullable=False)
+    external_display_name = Column(String(100), default="")
+    linked_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    verified_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    last_sync_at = Column(DateTime, nullable=True)
+    updated_at = Column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
 class LoginLog(Base):
     __tablename__ = "login_logs"
 

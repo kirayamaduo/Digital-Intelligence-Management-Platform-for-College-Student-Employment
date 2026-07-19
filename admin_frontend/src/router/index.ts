@@ -41,6 +41,7 @@ const routes = [
     children: [
       { path: 'dashboard', name: 'Dashboard', component: () => import('../views/dashboard/index.vue') },
       { path: 'users', name: 'Users', component: () => import('../views/users/index.vue') },
+      { path: 'growth-insights', name: 'GrowthInsights', component: () => import('../views/growthInsights/index.vue') },
       { path: 'operations', name: 'Operations', component: () => import('../views/operations/index.vue') },
       { path: 'datacollection', name: 'DataCollection', component: () => import('../views/datacollection/index.vue') },
       { path: 'agents', name: 'Agents', component: () => import('../views/agents/index.vue') },

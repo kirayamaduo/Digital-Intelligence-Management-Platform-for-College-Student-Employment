@@ -7,7 +7,7 @@
 
       <!-- Step 1: 欢迎 -->
       <div v-if="step === 1" class="ob-body">
-        <h2 class="ob-title">欢迎使用数智职导</h2>
+        <h2 class="ob-title">欢迎使用智绘职路</h2>
         <p class="ob-desc">大学生求职全流程 AI 服务平台 —— 从看岗位、改简历、模拟面试到政策问答，数字员工全程陪伴。</p>
         <ul class="ob-list">
           <li>浏览真实岗位与政策资讯</li>

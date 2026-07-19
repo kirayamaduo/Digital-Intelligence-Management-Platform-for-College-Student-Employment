@@ -21,13 +21,25 @@ if [ -n "${SSHPASS:-}" ] && command -v sshpass >/dev/null 2>&1; then
   PREFIX="sshpass -e"
 fi
 
+echo "==> 保存当前线上后端快照（用于失败回滚）"
+$PREFIX $SSH "${SERVER_USER}@${SERVER_IP}" "
+  set -e
+  if [ -d ${REMOTE_DIR}/backend/app ]; then
+    mkdir -p ${REMOTE_DIR}/.deploy-backup/backend
+    rsync -a --delete \
+      --exclude 'venv' --exclude '.venv' --exclude '__pycache__' \
+      --exclude '.env' --exclude '*.db*' --exclude 'app/static/' \
+      ${REMOTE_DIR}/backend/ ${REMOTE_DIR}/.deploy-backup/backend/
+  fi
+"
+
 echo "==> 同步代码到 ${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}"
 $PREFIX rsync -az --delete \
   --exclude 'venv' --exclude '.venv' --exclude 'node_modules' --exclude 'logs' \
-  --exclude '*.db' --exclude '.git' --exclude 'dist' --exclude '.DS_Store' \
+  --exclude '*.db*' --exclude '.git' --exclude 'dist' --exclude '.dist-*' --exclude '.DS_Store' \
   --exclude '.env' --exclude '.playwright-cli' \
-  --exclude '/backend/app/static/chat_uploads' \
-  --exclude '/backend/app/static/avatars' \
+  --exclude '/.deploy-backup/' \
+  --exclude '/backend/app/static/' \
   -e "$RSYNC_RSH" \
   ./ "${SERVER_USER}@${SERVER_IP}:${REMOTE_DIR}/"
 

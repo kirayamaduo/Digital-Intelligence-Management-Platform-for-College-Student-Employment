@@ -179,12 +179,11 @@ async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_columns)
-        try:
-            from migrations.migrate import run_migrations
+        # 迁移失败必须阻断应用启动；吞掉异常会让 systemd 显示运行但实际
+        # schema 不完整，也会绕过部署阶段的自动回滚。
+        from migrations.migrate import run_migrations
 
-            await conn.run_sync(run_migrations)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[init_db] migrations skipped: {exc}")
+        await conn.run_sync(run_migrations)
 
 
 async def close_db():

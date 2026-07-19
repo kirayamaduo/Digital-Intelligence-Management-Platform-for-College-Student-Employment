@@ -360,12 +360,14 @@ async def recommend_jobs(
     exclude_ids: set[int] | None = None,
     candidate_pool: int = 200,
     extra_keywords: list[str] | None = None,
+    use_cached_user_vector: bool = True,
 ) -> list[dict[str, Any]]:
     """为用户返回按适配分排序的岗位列表（含技能缺口与匹配原因）。
 
     - 先取最新 `candidate_pool` 个岗位作为候选（控制离线打分成本），逐个打分后按分数排序取前 limit。
     - 语义向量：优先复用已缓存的用户/岗位向量（可能是 Ollama 真实语义向量），否则现算哈希向量兜底，
       保证两边口径一致；与 recommend.py / portal.recommended-users 的策略一致。
+    - 跨端临时画像应传 ``use_cached_user_vector=False``，避免误用网站账号先前缓存的旧画像向量。
     """
     exclude_ids = exclude_ids or set()
 
@@ -381,13 +383,15 @@ async def recommend_jobs(
     user_skills_norm = normalize_user_skills(user.skills if isinstance(user.skills, list) else [])
 
     # 用户向量：优先缓存的真实语义向量，否则哈希向量兜底
-    user_stored = (
-        await db.execute(
-            select(VectorRecord.vector, VectorRecord.backend).where(
-                VectorRecord.ref_type == "user", VectorRecord.ref_id == user.id
+    user_stored = None
+    if use_cached_user_vector:
+        user_stored = (
+            await db.execute(
+                select(VectorRecord.vector, VectorRecord.backend).where(
+                    VectorRecord.ref_type == "user", VectorRecord.ref_id == user.id
+                )
             )
-        )
-    ).first()
+        ).first()
 
     def _is_semantic(backend: str | None) -> bool:
         return bool(backend) and backend != "hash"

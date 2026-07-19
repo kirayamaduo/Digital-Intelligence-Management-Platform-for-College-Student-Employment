@@ -42,6 +42,15 @@ class Settings(BaseSettings):
     DEEPSEEK_API_BASE: str = "https://api.deepseek.com/v1"
     KIMI_API_KEY: Optional[str] = None
 
+    # CareerLoop 跨端桥接（仅服务端访问，密钥不得下发到浏览器）
+    CAREERLOOP_BRIDGE_BASE_URL: str = "http://127.0.0.1:8080/internal/career-platform/v1"
+    CAREERLOOP_BRIDGE_KEY: Optional[str] = None
+    CAREERLOOP_BRIDGE_TIMEOUT_SECONDS: float = 5.0
+    CAREERLOOP_LINK_WINDOW_SECONDS: int = 600
+    CAREERLOOP_LINK_MAX_ATTEMPTS: int = 8
+    CAREERLOOP_LINK_FAILURE_THRESHOLD: int = 5
+    CAREERLOOP_LINK_COOLDOWN_SECONDS: int = 900
+
     # Ollama 本地大模型（OpenAI 兼容接口，默认 http://localhost:11434/v1）
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
     OLLAMA_MODEL: str = "qwen2.5:7b"
@@ -52,7 +61,7 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 465  # 465=SSL, 587=STARTTLS
     SMTP_USER: Optional[str] = None      # 发件邮箱，如 3218778592@qq.com
     SMTP_PASSWORD: Optional[str] = None  # QQ 邮箱授权码（非登录密码）
-    SMTP_FROM_NAME: str = "数智职导"
+    SMTP_FROM_NAME: str = "智绘职路 CareerLoop"
     EMAIL_CODE_TTL: int = 300            # 验证码有效期（秒）
     EMAIL_CODE_COOLDOWN: int = 60        # 同一邮箱重复发送的最短间隔（秒）
 
