@@ -336,6 +336,9 @@ import { formatBeijingTime } from '../../utils/time'
 mermaid.initialize({
   startOnLoad: false,
   securityLevel: 'strict',
+  // 语法错误时不要往 document.body 注入 "Syntax error in text" 错误图，
+  // 否则该节点不随路由销毁，会一直浮在其他页面上
+  suppressErrorRendering: true,
   theme: 'base',
   themeVariables: {
     primaryColor: '#f7f7f4',
@@ -495,11 +498,14 @@ async function renderWorkflowDiagrams() {
 }
 
 async function renderMermaid(code: string, key = 'preview') {
+  const id = `workflow_${key.replace(/[^a-zA-Z0-9_]/g, '_')}_${renderSeq++}`
   try {
-    const id = `workflow_${key.replace(/[^a-zA-Z0-9_]/g, '_')}_${renderSeq++}`
     const { svg } = await mermaid.render(id, code)
     return sanitizeMermaidSvg(svg)
   } catch {
+    // 渲染失败时清掉 mermaid 遗留在 body 上的临时节点，避免错误图残留在页面上
+    document.getElementById(id)?.remove()
+    document.getElementById(`d${id}`)?.remove()
     return `<pre>${escapeHtml(code)}</pre>`
   }
 }
